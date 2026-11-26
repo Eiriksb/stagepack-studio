@@ -495,7 +495,7 @@ fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         header[116..124].copy_from_slice(b"0000000\0");
         header[124..136].copy_from_slice(format!("{:011o}\0", bytes.len()).as_bytes());
         header[136..148].copy_from_slice(b"00000000000\0");
-        header[156] = b'0';
+        header[156] = if name.ends_with('/') { b'5' } else { b'0' };
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         header[148..156].copy_from_slice(b"        ");
@@ -509,10 +509,23 @@ fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// The names of a packed image's config and layer, as an engine's `save` names them.
+const CONFIG: &str = "blobs/sha256/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const LAYER: &str = "blobs/sha256/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+/// A manifest.json naming `tags`, for [`CONFIG`] and [`LAYER`].
+fn manifest_for(tags: &[&str]) -> Vec<u8> {
+    serde_json::json!([{ "Config": CONFIG, "RepoTags": tags, "Layers": [LAYER] }]).to_string().into_bytes()
+}
+
+/// A tar holding `manifest`, the config, and a layer of `layer`.
+fn good_tar(manifest: &[u8], layer: &[u8]) -> Vec<u8> {
+    tar_of(&[("blobs/", b""), ("blobs/sha256/", b""), (CONFIG, br#"{"id":"sha256:loaded"}"#), (LAYER, layer), ("manifest.json", manifest)])
+}
+
 /// A packed image, compressed, whose manifest names `tags`.
 fn image_archive(tags: &[&str]) -> Vec<u8> {
-    let manifest = serde_json::json!([{ "Config": "config.json", "RepoTags": tags, "Layers": ["layer.tar"] }]).to_string();
-    compressed(&tar_of(&[("manifest.json", manifest.as_bytes()), ("config.json", br#"{"id":"sha256:loaded"}"#), ("layer.tar", &[7u8; 2048])]))
+    compressed(&good_tar(&manifest_for(tags), &[7u8; 2048]))
 }
 
 /// Writes `archive` into the folder talk at `folder` as its packed image, for `recipe`.
@@ -1057,8 +1070,11 @@ fn a_recipe_changed_after_its_yes_is_not_built() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The packed image's tar is read more strictly than the engine reads it: what the engine could
-// read as a manifest.json the scan didn't is refused, before anything is loaded.
+// The engine never reads the talk's tar: the app reads it, strictly, and writes a fresh one of its
+// own into `load`. Each way a tar could make the engine read what the app didn't is refused, by
+// its own rule, before anything is loaded, or can't reach the engine at all.
+
+use stagepack_studio::demo::tar::{self as image_tar, Refusal};
 
 /// One tar entry, as written byte for byte.
 struct Raw {
@@ -1068,32 +1084,44 @@ struct Raw {
     link: String,
     /// The eight bytes of magic and version.
     magic: [u8; 8],
-    /// What goes in bytes 345..500: a ustar prefix, or a GNU header's times.
-    prefix: Vec<u8>,
+    /// What goes in bytes 345..512: a ustar prefix, a GNU header's times, a STAR trailer.
+    tail: Vec<(usize, Vec<u8>)>,
 }
 
 fn raw(name: &str, kind: u8, data: &[u8]) -> Raw {
-    Raw { name: name.to_string(), kind, data: data.to_vec(), link: String::new(), magic: *b"ustar\x0000", prefix: Vec::new() }
+    Raw { name: name.to_string(), kind, data: data.to_vec(), link: String::new(), magic: *b"ustar\x0000", tail: Vec::new() }
+}
+
+fn link(name: &str, to: &str) -> Raw {
+    let mut entry = raw(name, b'2', b"");
+    entry.link = to.to_string();
+    entry
+}
+
+fn header_of(entry: &Raw) -> [u8; 512] {
+    let mut header = [0u8; 512];
+    header[..entry.name.len()].copy_from_slice(entry.name.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", entry.data.len()).as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[156] = entry.kind;
+    header[157..157 + entry.link.len()].copy_from_slice(entry.link.as_bytes());
+    header[257..265].copy_from_slice(&entry.magic);
+    for (at, bytes) in &entry.tail {
+        header[*at..*at + bytes.len()].copy_from_slice(bytes);
+    }
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    header
 }
 
 fn raw_tar(entries: &[Raw]) -> Vec<u8> {
     let mut out = Vec::new();
     for entry in entries {
-        let mut header = [0u8; 512];
-        header[..entry.name.len()].copy_from_slice(entry.name.as_bytes());
-        header[100..108].copy_from_slice(b"0000644\0");
-        header[108..116].copy_from_slice(b"0000000\0");
-        header[116..124].copy_from_slice(b"0000000\0");
-        header[124..136].copy_from_slice(format!("{:011o}\0", entry.data.len()).as_bytes());
-        header[136..148].copy_from_slice(b"00000000000\0");
-        header[156] = entry.kind;
-        header[157..157 + entry.link.len()].copy_from_slice(entry.link.as_bytes());
-        header[257..265].copy_from_slice(&entry.magic);
-        header[345..345 + entry.prefix.len()].copy_from_slice(&entry.prefix);
-        header[148..156].copy_from_slice(b"        ");
-        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
-        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-        out.extend_from_slice(&header);
+        out.extend_from_slice(&header_of(entry));
         out.extend_from_slice(&entry.data);
         out.resize(out.len().div_ceil(512) * 512, 0);
     }
@@ -1115,8 +1143,17 @@ fn pax(records: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-fn manifest_for(tags: &[&str]) -> Vec<u8> {
-    serde_json::json!([{ "Config": "blobs/sha256/c0", "RepoTags": tags, "Layers": ["blobs/sha256/l0"] }]).to_string().into_bytes()
+/// The blobs a good manifest needs, as raw entries.
+fn blobs() -> Vec<Raw> {
+    vec![raw("blobs/", b'5', b""), raw("blobs/sha256/", b'5', b""), raw(CONFIG, b'0', br#"{"id":"sha256:loaded"}"#), raw(LAYER, b'0', &[7u8; 700])]
+}
+
+/// The blobs, `extra`, and a good manifest last.
+fn with_good(extra: Vec<Raw>) -> Vec<u8> {
+    let mut entries = blobs();
+    entries.extend(extra);
+    entries.push(raw("manifest.json", b'0', &manifest_for(&[&tag_of_recipe()])));
+    raw_tar(&entries)
 }
 
 /// Loads the packed image `tar` for `recipe` with its own yes, and says what came of it.
@@ -1132,8 +1169,16 @@ fn load_tar(stand: &Stand, tar: &[u8]) -> (Result<(), String>, Recipe) {
     (result, recipe)
 }
 
-/// `tar` is refused before the engine's `load` sees it.
-fn refused(what: &str, tar: Vec<u8>) {
+/// What the app would write into `load` for `tar`, or which rule refused it.
+fn rewritten(tar: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let mut out = Vec::new();
+    image_tar::rewrite(&mut &tar[..], &tag_of_recipe(), &mut out, &std::sync::atomic::AtomicBool::new(false))?;
+    Ok(out)
+}
+
+/// `tar` is refused by `rule`, and before the engine's `load` sees it.
+fn refused(what: &str, tar: Vec<u8>, rule: Refusal) {
+    assert_eq!(rewritten(&tar).err(), Some(rule), "{what}");
     let stand = Stand::new(&[]);
     let (result, _) = load_tar(&stand, &tar);
     assert_eq!(result, Err(NOT_THE_RECIPES_IMAGE.to_string()), "{what}");
@@ -1145,115 +1190,251 @@ fn tag_of_recipe() -> String {
     write_recipe(folder.path(), RECIPE).tag()
 }
 
-#[test]
-fn a_pax_path_is_refused_duplicated_or_not() {
-    let good = manifest_for(&[&tag_of_recipe()]);
-    let bad = manifest_for(&["busybox:latest"]);
-    refused(
-        "a pax path, twice",
-        raw_tar(&[
-            raw("manifest.json", b'0', &good),
-            raw("PaxHeaders/x", b'x', &pax(&[("path", "elsewhere"), ("path", "manifest.json")])),
-            raw("x", b'0', &bad),
-        ]),
-    );
-    refused("a pax path at all", raw_tar(&[raw("manifest.json", b'0', &good), raw("PaxHeaders/x", b'x', &pax(&[("path", "other")])), raw("x", b'0', b"{}")]));
-    refused("a key twice", raw_tar(&[raw("PaxHeaders/m", b'x', &pax(&[("mtime", "1"), ("mtime", "2")])), raw("manifest.json", b'0', &good)]));
-    refused("a GNU key", raw_tar(&[raw("PaxHeaders/m", b'x', &pax(&[("GNU.sparse.name", "manifest.json")])), raw("x", b'0', &bad), raw("manifest.json", b'0', &good)]));
-    refused("a record that isn't one", raw_tar(&[raw("PaxHeaders/m", b'x', b"99 mtime=1\n"), raw("manifest.json", b'0', &good)]));
+/// The entries of a tar the app wrote: each one's name, kind, mode, link and data, read as plainly
+/// as it was written.
+fn entries_written(tar: &[u8]) -> Vec<(String, u8, String, String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    loop {
+        let header = &tar[at..at + 512];
+        if header.iter().all(|&b| b == 0) {
+            assert!(tar[at..].iter().all(|&b| b == 0) && tar.len() - at == 1024, "two zero blocks, then nothing");
+            break;
+        }
+        let text = |field: &[u8]| String::from_utf8(field.iter().copied().take_while(|&b| b != 0).collect()).unwrap();
+        assert_eq!(&header[257..265], b"ustar\x0000");
+        assert!(header[345..512].iter().all(|&b| b == 0), "no prefix");
+        assert_eq!(text(&header[108..116]), "0000000");
+        assert_eq!(text(&header[136..148]), "00000000000");
+        let size = usize::from_str_radix(&text(&header[124..136]), 8).unwrap();
+        found.push((text(&header[..100]), header[156], text(&header[100..108]), text(&header[157..257]), tar[at + 512..at + 512 + size].to_vec()));
+        at += 512 + size.div_ceil(512) * 512;
+    }
+    found
 }
 
 #[test]
-fn a_gnu_long_name_is_refused() {
-    let good = manifest_for(&[&tag_of_recipe()]);
-    let bad = manifest_for(&["busybox:latest"]);
-    refused("GNU L", raw_tar(&[raw("manifest.json", b'0', &good), raw("././@LongLink", b'L', b"manifest.json\0"), raw("x", b'0', &bad)]));
+fn route_a_a_compression_signature_never_reaches_the_engine() {
+    // A decompressed stream that starts as another compressed file isn't a tar to the app.
+    let mut gzip = vec![0x1f, 0x8b, 0x08, 0x00];
+    gzip.extend(with_good(vec![]));
+    refused("gzip", gzip, Refusal::Checksum);
+    let mut skippable = vec![0x50, 0x2a, 0x4d, 0x18, 0x04, 0, 0, 0, 1, 2, 3, 4];
+    skippable.extend(with_good(vec![]));
+    refused("a zstd skippable frame", skippable, Refusal::Checksum);
+    // A name that reads as one is refused, though the app writes its own first entry anyway.
+    refused("BZh", with_good(vec![raw("BZh91AY&SY", b'0', b"x")]), Refusal::Name);
+    let written = rewritten(&with_good(vec![])).unwrap();
+    assert!(written.starts_with(b"blobs/\0"), "the first thing the engine reads is the app's own folder");
 }
 
 #[test]
-fn a_gnu_header_has_no_prefix() {
-    let good = manifest_for(&[&tag_of_recipe()]);
-    let bad = manifest_for(&["busybox:latest"]);
-    // Read with its times as a prefix, it would be "14567012345/manifest.json"; the engine reads
-    // "manifest.json", a second one.
-    let mut gnu = raw("manifest.json", b'0', &bad);
+fn route_b_a_star_or_any_prefix_is_refused() {
+    let mut star = raw(LAYER, b'0', b"x");
+    star.tail = vec![(508, b"tar\0".to_vec())];
+    let mut entries = blobs();
+    entries.truncate(3);
+    entries.push(star);
+    entries.push(raw("manifest.json", b'0', &manifest_for(&[&tag_of_recipe()])));
+    refused("STAR", raw_tar(&entries), Refusal::Prefix);
+    let mut prefixed = raw("manifest.json", b'0', &manifest_for(&["busybox:latest"]));
+    prefixed.tail = vec![(345, b"hidden".to_vec())];
+    refused("a ustar prefix", with_good(vec![prefixed]), Refusal::Prefix);
+    let mut gnu = raw("manifest.json", b'0', &manifest_for(&["busybox:latest"]));
     gnu.magic = *b"ustar  \0";
-    gnu.prefix = b"14567012345\0".to_vec();
-    refused("GNU magic", raw_tar(&[raw("manifest.json", b'0', &good), gnu]));
-    // Any other magic at all.
-    let mut odd = raw("manifest.json", b'0', &good);
+    gnu.tail = vec![(345, b"14567012345\0".to_vec())];
+    refused("GNU times", with_good(vec![gnu]), Refusal::Prefix);
+    let mut odd = raw(LAYER, b'0', b"x");
     odd.magic = *b"posix\x0000";
-    refused("other magic", raw_tar(&[odd]));
+    refused("other magic", raw_tar(&[odd]), Refusal::Magic);
 }
 
 #[test]
-fn a_path_through_a_link_is_refused() {
-    let good = manifest_for(&[&tag_of_recipe()]);
+fn route_c_a_key_read_any_other_way_is_refused_and_the_manifest_is_written_fresh() {
+    let tag = tag_of_recipe();
+    let folded = format!(r#"[{{"Config":"{CONFIG}","RepoTags":["{tag}"],"repotags":["busybox:latest"],"Layers":["{LAYER}"]}}]"#);
+    let mut entries = blobs();
+    entries.push(raw("manifest.json", b'0', folded.as_bytes()));
+    refused("repotags beside RepoTags", raw_tar(&entries), Refusal::Manifest);
+    let twice = format!(r#"[{{"Config":"{CONFIG}","RepoTags":["{tag}"],"RepoTags":["busybox:latest"],"Layers":["{LAYER}"]}}]"#);
+    let mut entries = blobs();
+    entries.push(raw("manifest.json", b'0', twice.as_bytes()));
+    refused("RepoTags twice", raw_tar(&entries), Refusal::Manifest);
+    let mut entries = blobs();
+    entries.push(raw("manifest.json", b'0', &manifest_for(&["busybox:latest"])));
+    refused("another tag", raw_tar(&entries), Refusal::Manifest);
+    let mut entries = blobs();
+    entries.push(raw("manifest.json", b'0', &manifest_for(&[&tag, "busybox:latest"])));
+    refused("a second tag", raw_tar(&entries), Refusal::Manifest);
+    let index = format!(r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"x","digest":"sha256:{}","size":1,"annotations":{{"io.containerd.image.name":"busybox:latest"}}}}]}}"#, "c".repeat(64));
+    refused("an index naming another", with_good(vec![raw("index.json", b'0', index.as_bytes())]), Refusal::Index);
+    let unknown = r#"{"schemaVersion":2,"manifests":[],"Manifests":[]}"#;
+    refused("an index key read another way", with_good(vec![raw("index.json", b'0', unknown.as_bytes())]), Refusal::Index);
+    // What is written is the app's own manifest, byte for byte.
+    let mut spaced = blobs();
+    spaced.push(raw("manifest.json", b'0', format!("[ {{ \"RepoTags\" : [\"{tag}\"], \"Config\":\"{CONFIG}\", \"Layers\":[\"{LAYER}\"] }} ]").as_bytes()));
+    let written = entries_written(&rewritten(&raw_tar(&spaced)).unwrap());
+    let manifest = written.iter().find(|entry| entry.0 == "manifest.json").unwrap();
+    assert_eq!(String::from_utf8(manifest.4.clone()).unwrap(), format!(r#"[{{"Config":"{CONFIG}","RepoTags":["{tag}"],"Layers":["{LAYER}"]}}]"#));
+}
+
+#[test]
+fn route_d_a_link_through_a_link_is_refused() {
+    let hex = "e".repeat(64);
+    let other = "f".repeat(64);
+    let layer = LAYER.rsplit_once('/').unwrap().1;
+    refused(
+        "x/y -> .., then z -> x/y/../..",
+        with_good(vec![
+            raw(&format!("{hex}/"), b'5', b""),
+            link(&format!("{hex}/layer.tar"), &format!("../blobs/sha256/{layer}")),
+            raw(&format!("{other}/"), b'5', b""),
+            link(&format!("{other}/layer.tar"), &format!("../{hex}/layer.tar/../../blobs/sha256/{layer}")),
+        ]),
+        Refusal::Link,
+    );
+    refused(
+        "a link to a link",
+        with_good(vec![
+            raw(&format!("{hex}/"), b'5', b""),
+            link(&format!("{hex}/layer.tar"), &format!("../blobs/sha256/{layer}")),
+            raw(&format!("{other}/"), b'5', b""),
+            link(&format!("{other}/layer.tar"), &format!("../{hex}/layer.tar")),
+        ]),
+        Refusal::Link,
+    );
+    refused("a link out of the archive", with_good(vec![raw(&format!("{hex}/"), b'5', b""), link(&format!("{hex}/layer.tar"), "../../etc/passwd")]), Refusal::Link);
+    refused("a link to nothing", with_good(vec![raw(&format!("{hex}/"), b'5', b""), link(&format!("{hex}/layer.tar"), "../nothing")]), Refusal::Link);
+    refused("a link at manifest.json", raw_tar(&[raw(CONFIG, b'0', b"{}"), link("manifest.json", CONFIG)]), Refusal::Link);
+    refused("a link at a folder", with_good(vec![link(&hex, "blobs")]), Refusal::Link);
+}
+
+#[test]
+fn route_e_a_name_an_engine_could_take_for_the_manifest_is_refused() {
+    for name in ["Manifest.json", "manifest.json.", "manifest.json ", "INDEX.JSON", "Repositories", "manifest.JSON..  "] {
+        refused(name, with_good(vec![raw(name, b'0', &manifest_for(&["busybox:latest"]))]), Refusal::Alias);
+    }
+}
+
+#[test]
+fn only_the_names_an_image_has_are_passed_on() {
+    for name in ["config.json", "layer.tar", "blobs/sha512/aa", &format!("blobs/sha256/{}", "C".repeat(64)), "etc/passwd", &format!("{}/other", "e".repeat(64))] {
+        refused(name, with_good(vec![raw(name, b'0', b"x")]), Refusal::NotAllowed);
+    }
+    refused("a name over 100 bytes in its prefix", with_good(vec![raw(&"a".repeat(100), b'0', b"x")]), Refusal::NotAllowed);
+    for name in ["blobs/sha256/\u{e9}", "a\u{7f}b"] {
+        refused(name, with_good(vec![raw(name, b'0', b"x")]), Refusal::Name);
+    }
+}
+
+#[test]
+fn the_round_two_rules_still_hold() {
     let bad = manifest_for(&["busybox:latest"]);
-    let mut here = raw("d", b'2', b"");
-    here.link = ".".to_string();
-    refused("d -> . then d/manifest.json", raw_tar(&[here, raw("d/manifest.json", b'0', &bad), raw("manifest.json", b'0', &good)]));
-    let mut out = raw("e", b'2', b"");
-    out.link = "../..".to_string();
-    refused("a link out of the archive", raw_tar(&[out, raw("manifest.json", b'0', &good)]));
-    let mut at_manifest = raw("manifest.json", b'2', b"");
-    at_manifest.link = "m.json".to_string();
-    refused("a link at manifest.json", raw_tar(&[raw("m.json", b'0', &good), at_manifest]));
-}
-
-#[test]
-fn a_hard_link_and_other_kinds_are_refused() {
-    let good = manifest_for(&[&tag_of_recipe()]);
+    refused("a pax path", with_good(vec![raw("PaxHeaders/x", b'x', &pax(&[("path", "manifest.json")])), raw(CONFIG, b'0', &bad)]), Refusal::Pax);
+    refused("a pax key twice", with_good(vec![raw("PaxHeaders/m", b'x', &pax(&[("mtime", "1"), ("mtime", "2")])), raw(LAYER, b'0', b"x")]), Refusal::Pax);
+    refused("a GNU pax key", with_good(vec![raw("PaxHeaders/m", b'x', &pax(&[("GNU.sparse.name", "manifest.json")])), raw(LAYER, b'0', b"x")]), Refusal::Pax);
+    refused("a record that isn't one", with_good(vec![raw("PaxHeaders/m", b'x', b"99 mtime=1\n"), raw(LAYER, b'0', b"x")]), Refusal::Pax);
+    refused("GNU L", with_good(vec![raw("././@LongLink", b'L', b"manifest.json\0"), raw(LAYER, b'0', &bad)]), Refusal::Kind);
     let mut hard = raw("h", b'1', b"");
     hard.link = "manifest.json".to_string();
-    refused("a hard link", raw_tar(&[raw("manifest.json", b'0', &good), hard]));
+    refused("a hard link", with_good(vec![hard]), Refusal::Kind);
     for kind in *b"3467gKSV" {
-        refused(&format!("kind {}", kind as char), raw_tar(&[raw("manifest.json", b'0', &good), raw("odd", kind, b"")]));
+        refused(&format!("kind {}", kind as char), with_good(vec![raw("odd", kind, b"")]), Refusal::Kind);
     }
+    refused("two manifests", with_good(vec![raw("manifest.json", b'0', &manifest_for(&[&tag_of_recipe()]))]), Refusal::Twice);
+    refused("a layer twice", with_good(vec![raw(LAYER, b'0', b"again")]), Refusal::Twice);
+    for name in ["blobs/../manifest.json", "/manifest.json", "blobs//sha256", "./blobs/./sha256", "..", "blobs\\sha256"] {
+        refused(name, with_good(vec![raw(name, b'0', b"x")]), Refusal::Name);
+    }
+    let hidden = raw_tar(&[raw("manifest.json", b'0', &bad)]);
+    let hidden = hidden[..hidden.len() - 1024].to_vec();
+    refused("a folder with data", with_good(vec![raw(&format!("{}/", "e".repeat(64)), b'5', &hidden)]), Refusal::HeaderOnlyData);
+    let mut with_data = link(&format!("{}/layer.tar", "e".repeat(64)), "x");
+    with_data.data = hidden;
+    refused("a link with data", with_good(vec![with_data]), Refusal::HeaderOnlyData);
+    refused("a file named like a folder", with_good(vec![raw("blobs/", b'0', b"")]), Refusal::Name);
+    refused("no manifest", raw_tar(&blobs()), Refusal::NoManifest);
+    let mut missing = blobs();
+    missing.truncate(3);
+    missing.push(raw("manifest.json", b'0', &manifest_for(&[&tag_of_recipe()])));
+    refused("a layer the manifest names that isn't there", raw_tar(&missing), Refusal::Missing);
+    let mut broken = with_good(vec![]);
+    broken[148] ^= 1;
+    refused("a checksum that doesn't hold", broken, Refusal::Checksum);
 }
 
 #[test]
-fn a_second_manifest_and_odd_names_are_refused() {
-    let good = manifest_for(&[&tag_of_recipe()]);
-    refused("two manifests", raw_tar(&[raw("manifest.json", b'0', &good), raw("manifest.json", b'0', &good)]));
-    refused("two indexes", raw_tar(&[raw("manifest.json", b'0', &good), raw("index.json", b'0', b"{}"), raw("./index.json", b'0', b"{}")]));
-    for name in ["a/../manifest.json", "/manifest.json", "a//b", "./a/./b", "..", "a\\b"] {
-        refused(name, raw_tar(&[raw(name, b'0', b"x"), raw("manifest.json", b'0', &good)]));
-    }
-}
-
-#[test]
-fn a_tar_shaped_like_a_docker_save_is_loaded() {
+fn a_tar_shaped_like_a_docker_save_is_written_fresh_and_loaded() {
     let stand = Stand::new(&[]);
     let tag = tag_of_recipe();
-    let (config, layer) = ("c".repeat(64), "d".repeat(64));
-    let manifest = serde_json::json!([{ "Config": format!("blobs/sha256/{config}"), "RepoTags": [tag], "Layers": [format!("blobs/sha256/{layer}")] }]).to_string();
+    let id = "e".repeat(64);
+    let layer = LAYER.rsplit_once('/').unwrap().1;
     let index = serde_json::json!({
         "schemaVersion": 2,
-        "manifests": [{ "mediaType": "application/vnd.oci.image.manifest.v1+json", "annotations": {
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [{ "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": format!("sha256:{}", "c".repeat(64)), "size": 2, "annotations": {
             "io.containerd.image.name": format!("docker.io/library/{tag}"),
             "org.opencontainers.image.ref.name": tag.rsplit_once(':').unwrap().1,
         } }],
     })
     .to_string();
-    let mut legacy = raw("abc/layer.tar", b'2', b"");
-    legacy.link = format!("../blobs/sha256/{layer}");
     let tar = raw_tar(&[
         raw("blobs/", b'5', b""),
         raw("blobs/sha256/", b'5', b""),
-        raw(&format!("blobs/sha256/{config}"), b'0', br#"{"id":"sha256:loaded"}"#),
-        raw(&format!("blobs/sha256/{layer}"), b'0', &[7u8; 1500]),
-        raw("abc/", b'5', b""),
-        legacy,
+        raw(CONFIG, b'0', br#"{"id":"sha256:loaded"}"#),
+        raw(LAYER, b'0', &[7u8; 1500]),
+        raw(&format!("{id}/"), b'5', b""),
+        link(&format!("{id}/layer.tar"), &format!("../blobs/sha256/{layer}")),
         raw("PaxHeaders/i", b'x', &pax(&[("mtime", "1700000000.5"), ("uname", "root")])),
         raw("index.json", b'0', index.as_bytes()),
-        raw("manifest.json", b'0', manifest.as_bytes()),
+        raw("manifest.json", b'0', &manifest_for(&[&tag])),
         raw("oci-layout", b'0', br#"{"imageLayoutVersion":"1.0.0"}"#),
     ]);
+    let written = entries_written(&rewritten(&tar).unwrap());
+    let names: Vec<&str> = written.iter().map(|entry| entry.0.as_str()).collect();
+    assert_eq!(names[0], "blobs/");
+    assert!(names.ends_with(&["manifest.json"]) || names.contains(&"manifest.json"), "{names:?}");
+    // Folders 0755, files 0644, links 0777; the link last of the blobs, after what it names.
+    for (name, kind, mode, linked, _) in &written {
+        let want = match kind {
+            b'5' => "0000755",
+            b'2' => "0000777",
+            _ => "0000644",
+        };
+        assert_eq!(mode, want, "{name}");
+        if *kind == b'2' {
+            assert_eq!(linked, &format!("../blobs/sha256/{layer}"));
+        }
+    }
+    let layer_at = names.iter().position(|name| *name == LAYER).unwrap();
+    let link_at = names.iter().position(|name| *name == format!("{id}/layer.tar")).unwrap();
+    assert!(layer_at < link_at);
     let (result, recipe) = load_tar(&stand, &tar);
     assert_eq!(result, Ok(()));
     assert!(stand.ran("load"));
-    assert!(stand.has_image(&recipe.tag()));
+    assert_eq!(stand.images(), vec![recipe.tag()], "exactly the recipe's tag");
+}
+
+#[test]
+fn a_tar_shaped_like_a_podman_docker_archive_is_loaded_without_its_repositories() {
+    let stand = Stand::new(&[]);
+    let tag = tag_of_recipe();
+    let (config, layer) = ("a".repeat(64), "b".repeat(64));
+    let manifest = serde_json::json!([{ "Config": format!("{config}.json"), "RepoTags": [format!("localhost/{tag}")], "Layers": [format!("{layer}.tar")] }]).to_string();
+    let repositories = format!(r#"{{"busybox":{{"latest":"{config}"}}}}"#);
+    let tar = raw_tar(&[
+        raw(&format!("{layer}.tar"), b'0', &[3u8; 900]),
+        raw(&format!("{config}.json"), b'0', br#"{"id":"sha256:loaded"}"#),
+        raw("manifest.json", b'0', manifest.as_bytes()),
+        raw("repositories", b'0', repositories.as_bytes()),
+    ]);
+    let written = entries_written(&rewritten(&tar).unwrap());
+    let names: Vec<&str> = written.iter().map(|entry| entry.0.as_str()).collect();
+    assert_eq!(names[0], "blobs/");
+    assert!(!names.contains(&"repositories"), "{names:?}");
+    let (result, recipe) = load_tar(&stand, &tar);
+    assert_eq!(result, Ok(()));
+    assert_eq!(stand.images(), vec![recipe.tag()], "the tag as written by the app, not busybox");
 }
 
 #[test]
@@ -1311,25 +1492,10 @@ fn a_load_that_couldnt_start_is_tried_again_and_a_new_archive_is_asked_about(cx:
     assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)));
     assert!(label(&typing, cx, DEMO_SIZE_ID).is_some());
     click(&typing, cx, DEMO_NO_ID);
-    let other = compressed(&tar_of(&[("manifest.json", manifest_for(&[&recipe.tag()]).as_slice()), ("blobs/sha256/c0", b"{}")]));
+    let other = compressed(&good_tar(&manifest_for(&[&recipe.tag()]), b"another layer"));
     put_image(typing._folder.path(), &recipe, &other);
     dispatch(&typing, cx, PrepareDemo);
     assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)));
     assert!(label(&typing, cx, DEMO_SIZE_ID).is_some(), "the new archive's load is asked about");
 }
 
-#[test]
-fn a_folder_or_link_that_says_it_holds_data_is_refused() {
-    let good = manifest_for(&[&tag_of_recipe()]);
-    let bad = manifest_for(&["busybox:latest"]);
-    // The engine reads no data after a folder's header, so its "data" is the next header: a
-    // second manifest.json that a scan skipping the data would never see.
-    let hidden = raw_tar(&[raw("manifest.json", b'0', &bad)]);
-    let hidden = hidden[..hidden.len() - 1024].to_vec();
-    refused("a folder with data", raw_tar(&[raw("manifest.json", b'0', &good), raw("d/", b'5', &hidden)]));
-    let mut link = raw("l", b'2', &hidden);
-    link.link = "manifest.json.bak".to_string();
-    refused("a link with data", raw_tar(&[raw("manifest.json", b'0', &good), link]));
-    refused("a file named like a folder", raw_tar(&[raw("manifest.json", b'0', &good), raw("f/", b'0', b"")]));
-    refused("one with no kind, named like a folder", raw_tar(&[raw("manifest.json", b'0', &good), raw("f/", 0, b"")]));
-}

@@ -93,7 +93,7 @@ fn tar_of(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
         header[116..124].copy_from_slice(b"0000000\0");
         header[124..136].copy_from_slice(format!("{:011o}\0", bytes.len()).as_bytes());
         header[136..148].copy_from_slice(b"00000000000\0");
-        header[156] = b'0';
+        header[156] = if name.ends_with('/') { b'5' } else { b'0' };
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         header[148..156].copy_from_slice(b"        ");
@@ -185,9 +185,10 @@ fn main() -> ExitCode {
             let Some(manifest) = manifest.and_then(|(_, json)| serde_json::from_slice::<serde_json::Value>(json).ok()) else {
                 return fail("Error: open manifest.json: no such file or directory");
             };
+            let config = manifest[0]["Config"].as_str().unwrap_or("config.json").to_string();
             let id = entries
                 .iter()
-                .find(|(name, _)| name == "config.json")
+                .find(|(name, _)| *name == config)
                 .and_then(|(_, json)| serde_json::from_slice::<serde_json::Value>(json).ok())
                 .and_then(|config| config["id"].as_str().map(str::to_string))
                 .unwrap_or_else(|| "sha256:loaded".to_string());
@@ -223,9 +224,16 @@ fn main() -> ExitCode {
             }
             let seed = tag.bytes().fold(7u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
             let layer: Vec<u8> = (0..4096u32).map(|at| seed.wrapping_add((at % 251) as u8)).collect();
-            let manifest = serde_json::json!([{ "Config": "config.json", "RepoTags": [tag], "Layers": ["layer.tar"] }]).to_string();
+            let (config_name, layer_name) = (format!("blobs/sha256/{}", "c".repeat(64)), format!("blobs/sha256/{:064x}", seed));
+            let manifest = serde_json::json!([{ "Config": config_name, "RepoTags": [tag], "Layers": [layer_name] }]).to_string();
             let config = serde_json::json!({ "id": id_of(tag) }).to_string();
-            let out = tar_of(&[("manifest.json", manifest.into_bytes()), ("config.json", config.into_bytes()), ("layer.tar", layer)]);
+            let out = tar_of(&[
+                ("blobs/", Vec::new()),
+                ("blobs/sha256/", Vec::new()),
+                (&config_name, config.into_bytes()),
+                (&layer_name, layer),
+                ("manifest.json", manifest.into_bytes()),
+            ]);
             let mut stdout = std::io::stdout().lock();
             let half = out.len() / 2;
             let _ = stdout.write_all(&out[..half]);
