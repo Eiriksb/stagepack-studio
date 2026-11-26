@@ -90,6 +90,12 @@ impl Rehearsal {
 pub fn rehearse(typing: &Typing, cx: &mut TestAppContext) -> Rehearsal {
     typing.press(cx, "shift-f5");
     cx.run_until_parked();
+    the_show(typing, cx)
+}
+
+/// The show that has started from `typing`'s window.
+#[allow(dead_code)]
+pub fn the_show(typing: &Typing, cx: &mut TestAppContext) -> Rehearsal {
     let show = typing.view.read_with(cx, |view, _| view.current_show()).expect("a show was started");
     let (audience, presenter) = cx.read(|cx| {
         let show = show.read(cx);

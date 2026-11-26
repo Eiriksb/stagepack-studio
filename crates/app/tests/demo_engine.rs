@@ -219,6 +219,7 @@ fn a_hooked_engine_inside_the_talk_is_refused() {
     engine::use_for_tests(None);
 }
 
+#[cfg(unix)]
 #[test]
 fn run_to_end_stops_on_cancel_when_a_grandchild_holds_the_pipes() {
     let root = tempfile::tempdir().unwrap();

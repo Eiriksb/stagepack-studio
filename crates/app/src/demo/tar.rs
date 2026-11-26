@@ -356,29 +356,43 @@ pub(crate) fn is_tag(name: &str, tag: &str) -> bool {
     bare == tag
 }
 
+/// Whether `name`, as an image names its tag, is the recipe's: its built tag `recipe`, or a tag
+/// loaded from a packed image of it, `recipe` with `-` and 16 hex digits after, which is what a
+/// Pack for travel of a loaded image names.
+pub(crate) fn is_recipes(name: &str, recipe: &str) -> bool {
+    let bare = name.strip_prefix("localhost/").or_else(|| name.strip_prefix("docker.io/library/")).unwrap_or(name);
+    bare == recipe
+        || bare.strip_prefix(recipe).and_then(|rest| rest.strip_prefix('-')).is_some_and(|hex| {
+            hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 /// The names an annotation gives an image, which must be the tag.
 const NAME_KEYS: [&str; 2] = ["io.containerd.image.name", "org.opencontainers.image.ref.name"];
 
-/// Whether `annotations` name nothing but `tag`, where they name anything.
-fn names_only(annotations: &Option<BTreeMap<String, String>>, tag: &str) -> bool {
-    let short = tag.rsplit_once(':').map_or(tag, |(_, short)| short);
+/// Whether `annotations` name nothing but the recipe's tags, where they name anything: a
+/// reference name may be the part after the `:` alone, as Docker writes it.
+fn names_only(annotations: &Option<BTreeMap<String, String>>, recipe: &str) -> bool {
+    let repository = recipe.rsplit_once(':').map_or("", |(repository, _)| repository);
     annotations.iter().flatten().all(|(key, value)| match key.as_str() {
-        "io.containerd.image.name" => is_tag(value, tag),
-        "org.opencontainers.image.ref.name" => value == short || is_tag(value, tag),
+        "io.containerd.image.name" => is_recipes(value, recipe),
+        "org.opencontainers.image.ref.name" => {
+            is_recipes(value, recipe) || (!value.contains(':') && is_recipes(&format!("{repository}:{value}"), recipe))
+        }
         _ => true,
     })
 }
 
-/// The annotations written in place of a descriptor's: the names, as the app says them, and the
+/// The annotations written in place of a descriptor's: the names, as the app says them, each the
+/// whole tag (Podman names an image loaded from an OCI layout by its reference name), and the
 /// rest as they were.
 fn fresh_annotations(annotations: Option<BTreeMap<String, String>>, tag: &str) -> Option<BTreeMap<String, String>> {
-    let short = tag.rsplit_once(':').map_or(tag, |(_, short)| short).to_string();
     annotations.map(|mut annotations| {
         if annotations.contains_key(NAME_KEYS[0]) {
             annotations.insert(NAME_KEYS[0].to_string(), format!("docker.io/library/{tag}"));
         }
         if annotations.contains_key(NAME_KEYS[1]) {
-            annotations.insert(NAME_KEYS[1].to_string(), short.clone());
+            annotations.insert(NAME_KEYS[1].to_string(), tag.to_string());
         }
         annotations
     })
@@ -474,12 +488,13 @@ fn link_leads(name: &str, target: &str, links: &HashMap<String, String>) -> Opti
 }
 
 /// Reads the image's tar from `input`, decompressed, strictly, and writes the fresh tar the engine
-/// is to read to `out`, naming only `tag`. Nothing of the input's headers, prefixes, pax records,
+/// is to read to `out`, naming only `tag`. The tar must name only the recipe's tags: its built tag
+/// `recipe`, or a loaded tag of it. Nothing of the input's headers, prefixes, pax records,
 /// manifest or index reaches `out`: only the data of the files an image has, under the app's own
 /// headers, the app's own manifest and index, and links that lead plainly to those files. Run with
 /// a sink for `out`, it is the check; run again into the engine's stdin, the load. Refused, it says
 /// which rule.
-pub fn rewrite(input: &mut dyn Read, tag: &str, out: &mut dyn Write, stop: &AtomicBool) -> Result<(), Refusal> {
+pub fn rewrite(input: &mut dyn Read, recipe: &str, tag: &str, out: &mut dyn Write, stop: &AtomicBool) -> Result<(), Refusal> {
     let mut input = Input { inner: input, read: 0, stop };
     let mut folders = Folders(HashSet::new());
     // Always first, so that nothing the engine reads first could be a compression signature.
@@ -605,7 +620,7 @@ pub fn rewrite(input: &mut dyn Read, tag: &str, out: &mut dyn Write, stop: &Atom
     let mut fresh = Vec::new();
     for mut item in items {
         match &item.repo_tags {
-            Some(tags) if tags.len() == 1 && is_tag(&tags[0], tag) => {}
+            Some(tags) if tags.len() == 1 && is_recipes(&tags[0], recipe) => {}
             _ => return Err(Refusal::Manifest),
         }
         if allowed(&item.config) != Some(Allowed::Blob) || item.layers.iter().any(|layer| allowed(layer) != Some(Allowed::Blob)) {
@@ -623,7 +638,7 @@ pub fn rewrite(input: &mut dyn Read, tag: &str, out: &mut dyn Write, stop: &Atom
             let mut index: Index = serde_json::from_slice(&json).map_err(|_| Refusal::Index)?;
             let every = index.manifests.iter().chain(index.subject.as_ref());
             for descriptor in every {
-                if !names_only(&descriptor.annotations, tag) {
+                if !names_only(&descriptor.annotations, recipe) {
                     return Err(Refusal::Index);
                 }
                 let blob = descriptor.digest.strip_prefix("sha256:").filter(|hex| is_hex(hex)).ok_or(Refusal::Index)?;
@@ -631,7 +646,7 @@ pub fn rewrite(input: &mut dyn Read, tag: &str, out: &mut dyn Write, stop: &Atom
                     return Err(Refusal::Missing);
                 }
             }
-            if !names_only(&index.annotations, tag) {
+            if !names_only(&index.annotations, recipe) {
                 return Err(Refusal::Index);
             }
             for descriptor in &mut index.manifests {

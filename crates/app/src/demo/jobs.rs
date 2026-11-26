@@ -51,23 +51,27 @@ const TICK: Duration = Duration::from_millis(10);
 /// The pieces an image is moved in.
 const PIECE: usize = 256 * 1024;
 
-/// Whether the recipe's image is there in the engine: `<e> image inspect --format {{.Id}} <tag>`.
-pub fn ready(engine: &Engine, recipe: &Recipe) -> bool {
-    let tag = recipe.tag();
-    begin(&tag);
+/// Whether the image `tag` is there in the engine: `<e> image inspect --format {{.Id}} <tag>`.
+/// The built tag is [`Recipe::tag`]; one loaded from a packed image is [`Recipe::loaded_tag`].
+pub fn ready(engine: &Engine, tag: &str) -> bool {
+    begin(tag);
     engine
-        .run_to_end(&["image", "inspect", "--format", "{{.Id}}", &tag], &AtomicBool::new(false), SHORT)
+        .run_to_end(&["image", "inspect", "--format", "{{.Id}}", tag], &AtomicBool::new(false), SHORT)
         .is_ok_and(|output| output.status.success())
 }
 
-/// Whether the recipe's image is there, asked so that `stop` ends the asking.
-fn ready_or_stop(engine: &Engine, recipe: &Recipe, stop: &AtomicBool) -> Result<bool, String> {
-    let tag = recipe.tag();
-    begin(&tag);
-    match engine.run_to_end(&["image", "inspect", "--format", "{{.Id}}", &tag], stop, SHORT) {
-        Ok(output) => Ok(output.status.success()),
+/// Whether the image `tag` is there, asked so that `stop` ends the asking.
+fn ready_or_stop(engine: &Engine, tag: &str, stop: &AtomicBool) -> Result<bool, String> {
+    looked_or_stop(engine, tag, stop).map(|(there, _)| there)
+}
+
+/// [`ready_or_stop`], and how many times a job for `tag` had begun, this look among them.
+fn looked_or_stop(engine: &Engine, tag: &str, stop: &AtomicBool) -> Result<(bool, u64), String> {
+    let when = begin(tag);
+    match engine.run_to_end(&["image", "inspect", "--format", "{{.Id}}", tag], stop, SHORT) {
+        Ok(output) => Ok((output.status.success(), when)),
         Err(_) if stop.load(Ordering::SeqCst) => Err(STOPPED.to_string()),
-        Err(_) => Ok(false),
+        Err(_) => Ok((false, when)),
     }
 }
 
@@ -95,11 +99,24 @@ fn tag_lock(tag: &str) -> Arc<Mutex<()>> {
 }
 
 /// A job for `tag` begins, or finds its image: a tidying scheduled before this leaves the tag be.
-fn begin(tag: &str) {
+/// Says how many times one has begun, this one among them.
+fn begin(tag: &str) -> u64 {
     let lock = tag_lock(tag);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
-    *begun.get_or_insert_with(Default::default).entry(tag.to_string()).or_insert(0) += 1;
+    let count = begun.get_or_insert_with(Default::default).entry(tag.to_string()).or_insert(0);
+    *count += 1;
+    *count
+}
+
+/// Takes the tag `tag` away now, for [`TIDY_LIMIT`] at most, unless a job for it has begun since
+/// the `when`th: the lock is held across the look and the `rmi`, so none can begin between.
+fn take_away_unless_begun_since(engine: &Engine, tag: &str, when: u64) {
+    let lock = tag_lock(tag);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if begun(tag) == when {
+        let _ = engine.run_to_end(&["rmi", tag], &AtomicBool::new(false), TIDY_LIMIT);
+    }
 }
 
 /// How many times a job for `tag` has begun.
@@ -128,12 +145,7 @@ fn tidy_away_later(engine: &Engine, tag: String) {
     std::thread::spawn(move || {
         #[cfg(feature = "test-hooks")]
         std::thread::sleep(Duration::from_millis(TIDY_DELAY_MS.load(Ordering::SeqCst)));
-        let lock = tag_lock(&tag);
-        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if begun(&tag) == when {
-            let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
-        }
-        drop(held);
+        take_away_unless_begun_since(&engine, &tag, when);
         TIDYING.fetch_sub(1, Ordering::SeqCst);
     });
 }
@@ -249,7 +261,7 @@ pub fn prepare(engine: &Engine, recipe: &Recipe, meter: &Meter) -> Result<(), St
     }
     let file = context.join(recipe.file.file_name().unwrap_or_default());
     let tag = recipe.tag();
-    let there_before = ready_or_stop(engine, recipe, stop)?;
+    let there_before = ready_or_stop(engine, &tag, stop)?;
     let (file, context_word) = (file.to_string_lossy().into_owned(), context.to_string_lossy().into_owned());
     let mut child = engine
         .command(&["build", "-f", &file, "-t", &tag, &context_word])
@@ -305,7 +317,7 @@ pub fn prepare(engine: &Engine, recipe: &Recipe, meter: &Meter) -> Result<(), St
         let line = last_error.or(last).unwrap_or_else(|| "the engine said nothing".to_string());
         return Err(format!("The demo couldn't be prepared: {}.", line.trim_end_matches('.')));
     }
-    if !ready(engine, recipe) {
+    if !ready(engine, &tag) {
         return Err(format!("The demo couldn't be prepared: the engine has no {tag} afterwards."));
     }
     Ok(())
@@ -404,22 +416,37 @@ impl Write for Counted<'_> {
     }
 }
 
+/// The image Pack for travel saves: the one loaded from the packed image whose sha256 is
+/// `loaded`, if that's given and it is there, or else the one built here.
+fn packed_tag(engine: &Engine, recipe: &Recipe, loaded: Option<&str>, stop: &AtomicBool) -> Result<Option<String>, String> {
+    if let Some(archive) = loaded {
+        let tag = recipe.loaded_tag(archive);
+        if ready_or_stop(engine, &tag, stop)? {
+            return Ok(Some(tag));
+        }
+    }
+    let tag = recipe.tag();
+    Ok(ready_or_stop(engine, &tag, stop)?.then_some(tag))
+}
+
 /// Saves the recipe's image into the talk whose folder is `files_root`: `<e> save <tag>`, its
 /// output compressed with zstd as it comes into a private scratch file, never held whole. Then,
 /// once `demo/` and the files it is to hold are checked not to be links, `demo/image.json` goes,
 /// the image takes the place of `demo/image.tar.zst`, and the new `demo/image.json` is put
 /// beside it. Refused with [`NOT_PREPARED`] if the engine hasn't the image; stopped or failed,
-/// nothing is written into the talk, and a packed image there before is left as it was.
-pub fn pack(engine: &Engine, recipe: &Recipe, files_root: &Path, meter: &Meter) -> Result<Packed, String> {
+/// nothing is written into the talk, and a packed image there before is left as it was. The image
+/// is the one loaded here from the packed image whose sha256 is `loaded`, if that's given and
+/// there (see [`Recipe::loaded_tag`]), or else the one built here.
+pub fn pack(engine: &Engine, recipe: &Recipe, loaded: Option<&str>, files_root: &Path, meter: &Meter) -> Result<Packed, String> {
     let stop = meter.stop();
     let demo = files_root.join("demo");
     check_no_links(&demo)?;
-    if !ready_or_stop(engine, recipe, stop)? {
+    let Some(tag) = packed_tag(engine, recipe, loaded, stop)? else {
         return Err(NOT_PREPARED.to_string());
-    }
+    };
     let scratch = Scratch::make().ok_or_else(|| "The demo image couldn't be written: there's no room for it.".to_string())?;
     let part = scratch.path().join("image.tar.zst");
-    let written = save_into(engine, recipe, &part, meter)?;
+    let written = save_into(engine, &tag, &part, meter)?;
     let packed = Packed { recipe: recipe.hex(), bytes: written };
     let json_part = scratch.path().join("image.json");
     let json = format!(r#"{{"recipe":"{}","bytes":{}}}"#, packed.recipe, packed.bytes);
@@ -500,16 +527,15 @@ fn move_into(from: &Path, folder: &Path, name: &str) -> std::io::Result<()> {
 }
 
 /// Runs `<e> save <tag>` into `part`, compressed, and says how long the file is.
-fn save_into(engine: &Engine, recipe: &Recipe, part: &Path, meter: &Meter) -> Result<u64, String> {
+fn save_into(engine: &Engine, tag: &str, part: &Path, meter: &Meter) -> Result<u64, String> {
     let stop = meter.stop();
-    let tag = recipe.tag();
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(part)
         .map_err(|e| format!("The demo image couldn't be written: {e}."))?;
     let mut child = engine
-        .command(&["save", &tag])
+        .command(&["save", tag])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -574,9 +600,9 @@ fn save_into(engine: &Engine, recipe: &Recipe, part: &Path, meter: &Meter) -> Re
 /// folder: compressed into a scratch folder first, then written into the pack in place of the
 /// packed image it had, through the pack's own way of being written again, which leaves `sptx`
 /// as it was if it's stopped or fails. The talk's `slides.md` is the one in the pack.
-pub fn pack_into(engine: &Engine, recipe: &Recipe, sptx: &Path, meter: &Meter) -> Result<Packed, String> {
+pub fn pack_into(engine: &Engine, recipe: &Recipe, loaded: Option<&str>, sptx: &Path, meter: &Meter) -> Result<Packed, String> {
     let scratch = Scratch::make().ok_or_else(|| "The demo image couldn't be written: there's no room for it.".to_string())?;
-    let packed = pack(engine, recipe, scratch.path(), meter)?;
+    let packed = pack(engine, recipe, loaded, scratch.path(), meter)?;
     let failed = |e: slides_engine::PackError| format!("The demo image couldn't be put in the talk: {e}.");
     let slides = open_packed(sptx).and_then(|files| files.slides()).map_err(failed)?;
     let extra = vec![
@@ -677,20 +703,22 @@ fn loaded(output: &str) -> Vec<String> {
 /// - the copy, decompressed, is read strictly and rewritten into nothing ([`tar::rewrite`]): the
 ///   check, before anything reaches the engine;
 /// - then it is rewritten again, the same way, into the stdin of `<e> load`: a fresh tar of the
-///   app's own, with the app's own manifest naming only the recipe's tag.
+///   app's own, with the app's own manifest naming only the loaded tag,
+///   [`Recipe::loaded_tag`] of `approved`: never the built tag, which only a build makes.
 ///
 /// Anything else is refused with [`NOT_THE_RECIPES_IMAGE`]. Afterwards the tag must be there; a
-/// load that fails takes the tag away again only if it wasn't there before, so no image the owner
-/// had is ever removed. Its bytes show on the status line as they go, and the copy is gone when
+/// load that fails takes the tag away again only if it wasn't there before, and no other job for
+/// it has begun since, so no image the owner had is ever removed. Its bytes show on the status line as they go, and the copy is gone when
 /// this returns.
 pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &str, meter: &Meter) -> Result<(), String> {
-    begin(&recipe.tag());
+    let tag = recipe.loaded_tag(approved);
+    begin(&tag);
     let stop = meter.stop();
     let total = files.len(DEMO_IMAGE).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
     if total > MAX_LARGE_FILE {
         return Err(IMAGE_OVER_4_GB.to_string());
     }
-    let tag = recipe.tag();
+    let built = recipe.tag();
     let scratch = Scratch::make().ok_or_else(|| "The packed demo image couldn't be copied: there's no room for it.".to_string())?;
     let copy = scratch.path().join("image.tar.zst");
     let digest = copy_hashed(files, &copy, total, meter)?;
@@ -698,8 +726,8 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
         return Err(NOT_THE_RECIPES_IMAGE.to_string());
     }
     meter.say("checking it");
-    tar::rewrite(&mut decompressed(&copy, total, meter)?, &tag, &mut std::io::sink(), stop).map_err(refusal_said)?;
-    let there_before = ready_or_stop(engine, recipe, stop)?;
+    tar::rewrite(&mut decompressed(&copy, total, meter)?, &built, &tag, &mut std::io::sink(), stop).map_err(refusal_said)?;
+    let (there_before, when) = looked_or_stop(engine, &tag, stop)?;
     let mut archive = decompressed(&copy, total, meter)?;
     let mut child = engine
         .command(&["load"])
@@ -714,7 +742,7 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
     let child = Mutex::new(child);
     let fed = killed_on_stop(&child, stop, || match stdin {
         // Dropped at the end, so that the engine sees the end of its input.
-        Some(mut stdin) => tar::rewrite(&mut archive, &tag, &mut stdin, stop),
+        Some(mut stdin) => tar::rewrite(&mut archive, &built, &tag, &mut stdin, stop),
         None => Err(Refusal::Output),
     });
     // A rewrite that fails partway never lets the engine see the end of a tar: it is killed first.
@@ -724,11 +752,11 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
         let _ = child.wait();
     }
     let status = wait_or_stop(&child, stop)?;
-    // A load refused takes away the tag it made, if it wasn't there before: for at most
-    // [`TIDY_LIMIT`], as the job's last step.
-    let undo = || {
+    // A load refused takes away the tag it made, if it wasn't there before and no other job for
+    // it has begun since this one looked: for at most [`TIDY_LIMIT`], as the job's last step.
+    let undo = |when: u64| {
         if !there_before {
-            let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
+            take_away_unless_begun_since(engine, &tag, when);
         }
     };
     let status = match status {
@@ -744,19 +772,21 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
     if let Err(refusal) = fed
         && refusal != Refusal::Output
     {
-        undo();
+        undo(when);
         return Err(refusal_said(refusal));
     }
     if !status.success() {
-        undo();
+        undo(when);
         let said = said_err.recv_timeout(Duration::from_secs(2)).ok().and_then(|bytes| last_line(&bytes));
         let line = said.unwrap_or_else(|| "the engine said nothing".to_string());
         return Err(format!("The packed demo image couldn't be loaded: {}.", line.trim_end_matches('.')));
     }
     let out = said_out.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
     let tags = loaded(&String::from_utf8_lossy(&out));
-    if tags.iter().any(|name| !tar::is_tag(name, &tag)) || !ready_or_stop(engine, recipe, stop)? {
-        undo();
+    let named_others = tags.iter().any(|name| !tar::is_tag(name, &tag));
+    let (there, when) = looked_or_stop(engine, &tag, stop)?;
+    if named_others || !there {
+        undo(when);
         return Err(NOT_THE_RECIPES_IMAGE.to_string());
     }
     Ok(())
@@ -768,16 +798,23 @@ pub fn refuses_the_archive(why: &str) -> bool {
     why == NOT_THE_RECIPES_IMAGE || why == IMAGE_UNREADABLE || why == IMAGE_OVER_4_GB
 }
 
-/// Makes sure the recipe's image is there: it is, or else the talk's packed image is loaded, if it
-/// is the recipe's and `approved` is the sha256 it was allowed by, or else this says
-/// [`NOT_PREPARED`]. It never builds.
-pub fn ensure_image(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: Option<&str>, meter: &Meter) -> Result<(), String> {
-    if ready(engine, recipe) {
-        return Ok(());
+/// Makes sure the image the talk runs is there, and says its tag. With `approved`, the sha256 of
+/// the packed image whose load was said yes to for this talk, it is the image loaded from that
+/// archive ([`Recipe::loaded_tag`]): there already, or else loaded now from the talk's packed
+/// image if it is the recipe's. Without, it is only ever the image built here ([`Recipe::tag`]).
+/// Anything else says [`NOT_PREPARED`]. It never builds.
+pub fn ensure_image(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: Option<&str>, meter: &Meter) -> Result<String, String> {
+    let Some(approved) = approved else {
+        let tag = recipe.tag();
+        return if ready(engine, &tag) { Ok(tag) } else { Err(NOT_PREPARED.to_string()) };
+    };
+    let tag = recipe.loaded_tag(approved);
+    if ready(engine, &tag) {
+        return Ok(tag);
     }
     let packed = Packed::from_files(files).ok().flatten();
-    match (image_state(recipe, packed.as_ref()), approved) {
-        (ImageFile::Current, Some(approved)) => load(engine, recipe, files, approved, meter),
+    match image_state(recipe, packed.as_ref()) {
+        ImageFile::Current => load(engine, recipe, files, approved, meter).map(|()| tag),
         _ => Err(NOT_PREPARED.to_string()),
     }
 }

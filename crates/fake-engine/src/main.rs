@@ -5,8 +5,8 @@
 //! A setting is read from `$FAKE_ENGINE_<NAME>`, or else from the file `fake-engine-<name>`
 //! (lower case) beside this program, so that a test can copy the program to its own folder, as
 //! `docker`, and give that copy its own settings without touching the shared environment.
-//! The settings are VERSION (printed by `version`; default 29.0.0), DOWN (set: the engine isn't
-//! running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s),
+//! The settings are VERSION (printed by `version`; default 29.0.0), VERSION_MS (how long `version`
+//! takes, as an engine that is still starting does), DOWN (set: the engine isn't running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s),
 //! SAVE_MS (how long `save` waits halfway through its output), BUILD_SAYS (what `build` prints
 //! last on its error output before it fails), BUILD_TAGS_FIRST (set: `build` makes its tag before
 //! it waits), LOAD_MS (how long `load` waits once it has read its input) and LOAD_FAILS (set:
@@ -149,6 +149,9 @@ fn main() -> ExitCode {
     let word = |at: usize| args.get(at).map(String::as_str);
     match word(0) {
         Some("version") => {
+            if let Some(ms) = setting("VERSION_MS").and_then(|ms| ms.parse::<u64>().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
             if setting("DOWN").is_some() {
                 return fail("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?");
             }

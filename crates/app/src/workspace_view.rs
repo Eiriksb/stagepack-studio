@@ -68,6 +68,7 @@ pub use running::{BUTTON_DEMO_STARTING, BUTTON_TERMINAL_ENDED, BUTTON_TERMINAL_F
 pub(crate) use running::RunPressed;
 
 mod containing;
+pub(crate) use containing::Which;
 mod demoing;
 mod editing;
 mod inserting;
@@ -1478,6 +1479,13 @@ impl WorkspaceView {
             })
             .ok();
         });
+    }
+
+    /// Starts a rehearsal as Shift+F5 does, even while a question is open, which keys can't.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn rehearse_for_test(&mut self, cx: &mut Context<Self>) {
+        self.present(true, cx);
     }
 
     /// Puts `status` on the status line, for the show.

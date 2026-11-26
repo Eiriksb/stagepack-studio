@@ -40,11 +40,12 @@ enum Slot {
 
 /// A container waiting for its yes.
 struct Waiting {
-    which: Which,
     generation: u64,
     looked: Arc<Looked>,
     before: Before,
-    in_place: Option<String>,
+    /// Whether its question was put; one that couldn't be, while the other container's question
+    /// was open, is put once that one is answered.
+    asked: bool,
 }
 
 /// What the window knows of the talk's containers, besides those running.
@@ -54,7 +55,9 @@ pub(crate) struct Containers {
     show: Slot,
     /// How many starts there have been.
     made: u64,
-    waiting: Option<Waiting>,
+    /// The editor's container waiting for its yes, and the show's: each its own.
+    waiting_editor: Option<Waiting>,
+    waiting_show: Option<Waiting>,
     /// The terminal *Start* was pressed on while the editor's container started.
     start_when_ready: Option<(usize, slides_engine::TerminalLayer)>,
     /// Which container each live terminal runs in, by name.
@@ -72,6 +75,13 @@ impl Containers {
         }
     }
 
+    fn waiting(&mut self, which: Which) -> &mut Option<Waiting> {
+        match which {
+            Which::Editor => &mut self.waiting_editor,
+            Which::Show => &mut self.waiting_show,
+        }
+    }
+
     fn is_current(&mut self, which: Which, generation: u64) -> bool {
         matches!(self.slot(which), Slot::Starting { generation: now, .. } if *now == generation)
     }
@@ -81,9 +91,7 @@ impl Containers {
         if let Slot::Starting { meter, .. } = std::mem::take(self.slot(which)) {
             meter.stop().store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        if self.waiting.as_ref().is_some_and(|waiting| waiting.which == which) {
-            self.waiting = None;
-        }
+        *self.waiting(which) = None;
     }
 }
 
@@ -212,17 +220,22 @@ impl WorkspaceView {
             Err(why) => return self.container_failed(which, why, cx),
         };
         let hex = looked.recipe.hex();
-        let in_place = self.containers.loaded_from.as_ref().filter(|(loaded, _)| *loaded == hex).map(|(_, archive)| archive.clone());
-        match self.demo_decision(&looked.recipe, &Before::Start, in_place.as_deref(), cx) {
-            Decision::Run => self.container_go(which, generation, looked, in_place, cx),
+        // An image loaded here runs only with this talk's yes to load that archive.
+        if let Some(archive) = self.loaded_here(&looked.recipe, cx) {
+            return self.container_go(which, generation, looked, Some(archive), cx);
+        }
+        let loaded = self.containers.loaded_from.as_ref().is_some_and(|(loaded, _)| *loaded == hex);
+        match self.demo_decision(&looked.recipe, &Before::Start, None, cx) {
+            Decision::Run => self.container_go(which, generation, looked, None, cx),
             Decision::Refused => self.container_failed(which, NOT_ALLOWED.to_string(), cx),
             Decision::Ask => {
                 let load_refused = self.demo_load_refused.as_ref().is_some_and(|(refused, _)| *refused == hex);
-                let ready_here = self.demo_ready.as_ref() == Some(&hex);
+                // Built here: its start is asked about. Loaded for another place, it isn't this one's.
+                let ready_here = self.demo_ready.as_ref() == Some(&hex) && !loaded;
                 if looked.image() == ImageFile::Current && !load_refused && !ready_here {
                     self.container_digest(which, generation, looked, cx);
                 } else {
-                    self.container_ask(which, generation, looked, Before::Start, in_place, cx);
+                    self.container_ask(which, generation, looked, Before::Start, cx);
                 }
             }
         }
@@ -253,7 +266,7 @@ impl WorkspaceView {
                         match this.demo_decision(&looked.recipe, &before, None, cx) {
                             Decision::Run => this.container_go(which, generation, looked, Some(archive), cx),
                             Decision::Refused => this.container_failed(which, NOT_ALLOWED.to_string(), cx),
-                            Decision::Ask => this.container_ask(which, generation, looked, before, None, cx),
+                            Decision::Ask => this.container_ask(which, generation, looked, before, cx),
                         }
                     }
                 }
@@ -265,8 +278,13 @@ impl WorkspaceView {
 
     /// Has the yes for the container `which` asked: the show's in the window the presenter looks
     /// at, the editor's in this one.
-    fn container_ask(&mut self, which: Which, generation: u64, looked: Arc<Looked>, before: Before, in_place: Option<String>, cx: &mut Context<Self>) {
-        self.containers.waiting = Some(Waiting { which, generation, looked, before, in_place });
+    fn container_ask(&mut self, which: Which, generation: u64, looked: Arc<Looked>, before: Before, cx: &mut Context<Self>) {
+        *self.containers.waiting(which) = Some(Waiting { generation, looked, before, asked: false });
+        self.put_container_question(which, cx);
+    }
+
+    /// Has the question of the container `which` waits on put, once the window is free to.
+    fn put_container_question(&mut self, which: Which, cx: &mut Context<Self>) {
         if which == Which::Show
             && let Some(show) = self.current_show()
         {
@@ -278,33 +296,71 @@ impl WorkspaceView {
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| view.ask_waiting_container(window, cx)).ok();
+                    view.update(cx, |view, cx| view.ask_waiting_container(which, window, cx)).ok();
                 })
                 .ok();
         });
     }
 
-    /// Asks in `window` about the container waiting for its yes, if one is.
-    pub(crate) fn ask_waiting_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(waiting) = &self.containers.waiting else { return };
-        let (recipe, before, in_place) = (waiting.looked.recipe.clone(), waiting.before.clone(), waiting.in_place.clone());
-        if !self.ask_for_demo(&recipe, before, in_place.as_deref(), window, cx) {
-            // Not asked: it was answered meanwhile, or another question is open.
-            self.container_answered(cx);
+    /// Asks in `window` about the container `which` waiting for its yes, if it is.
+    pub(crate) fn ask_waiting_container(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(waiting) = self.containers.waiting(which).as_ref() else { return };
+        if waiting.asked {
+            return;
+        }
+        let (recipe, before) = (waiting.looked.recipe.clone(), waiting.before.clone());
+        if self.ask_for_demo(&recipe, before, None, window, cx) {
+            if let Some(waiting) = self.containers.waiting(which).as_mut() {
+                waiting.asked = true;
+            }
+            return;
+        }
+        // Not asked: it was answered meanwhile, or another question is open. While the other
+        // container's is, this one waits, to be asked once that's answered.
+        let other = match which {
+            Which::Editor => Which::Show,
+            Which::Show => Which::Editor,
+        };
+        let other_asks = self.containers.waiting(other).as_ref().is_some_and(|waiting| waiting.asked);
+        if other_asks && self.waiting_decision(which, cx) == Some(Decision::Ask) {
+            return;
+        }
+        self.container_answered_for(which, cx);
+    }
+
+    /// What may be done now about the container `which` waits to start.
+    fn waiting_decision(&mut self, which: Which, cx: &App) -> Option<Decision> {
+        let (recipe, before) = self.containers.waiting(which).as_ref().map(|waiting| (waiting.looked.recipe.clone(), waiting.before.clone()))?;
+        Some(self.demo_decision(&recipe, &before, None, cx))
+    }
+
+    /// The demo's question was answered: each container waiting goes on with a yes, stops with
+    /// a no, and one still to be asked is asked now.
+    pub(super) fn container_answered(&mut self, cx: &mut Context<Self>) {
+        for which in [Which::Editor, Which::Show] {
+            let Some(decision) = self.waiting_decision(which, cx) else { continue };
+            let asked = self.containers.waiting(which).as_ref().is_some_and(|waiting| waiting.asked);
+            match decision {
+                // Its own question is still open, in another window.
+                Decision::Ask if asked => {}
+                Decision::Ask => self.put_container_question(which, cx),
+                _ => self.container_answered_for(which, cx),
+            }
         }
     }
 
-    /// The demo's question was answered: the container waiting for it goes on with a yes.
-    pub(super) fn container_answered(&mut self, cx: &mut Context<Self>) {
-        let Some(Waiting { which, generation, looked, before, in_place }) = self.containers.waiting.take() else { return };
+    /// The container `which` waiting for its yes goes on with one, stops with a no, and says to
+    /// answer the open question first without either.
+    fn container_answered_for(&mut self, which: Which, cx: &mut Context<Self>) {
+        let Some(Waiting { generation, looked, before, .. }) = self.containers.waiting(which).take() else { return };
         if !self.containers.is_current(which, generation) {
             return;
         }
-        match self.demo_decision(&looked.recipe, &before, in_place.as_deref(), cx) {
+        match self.demo_decision(&looked.recipe, &before, None, cx) {
             Decision::Run => {
                 let approved = match &before {
                     Before::Load { archive, .. } => Some(archive.clone()),
-                    _ => in_place,
+                    _ => None,
                 };
                 self.container_go(which, generation, looked, approved, cx);
             }
@@ -316,6 +372,30 @@ impl WorkspaceView {
             }
             Decision::Ask => self.container_failed(which, ANSWER_FIRST.to_string(), cx),
         }
+    }
+
+    /// The sha256 of the packed image the talk's image was loaded from in this window, if it is
+    /// `recipe`'s and this talk, where it is now, has the yes to load that archive: only then
+    /// does it run, or travel, as that image.
+    pub(super) fn loaded_here(&self, recipe: &crate::demo::recipe::Recipe, cx: &App) -> Option<String> {
+        let (hex, archive) = self.containers.loaded_from.as_ref()?;
+        let load = Before::Load { archive: archive.clone(), bytes: 0 };
+        (*hex == recipe.hex() && self.demo_decision(recipe, &load, None, cx) == Decision::Run).then(|| archive.clone())
+    }
+
+    /// The talk was saved somewhere else, and is kept there from now on: the editor's container,
+    /// which sees the old place as `/talk`, is taken away, and the next *Start* mounts the new one.
+    pub(super) fn demo_moved(&mut self, cx: &mut Context<Self>) {
+        self.containers.start_when_ready = None;
+        if self.end_editor_demo(cx) {
+            self.watch_live(cx);
+        }
+    }
+
+    /// Notes that the talk's image was loaded from the packed image `archive`, for `hex`'s recipe,
+    /// or, with `None`, that it was built here.
+    pub(super) fn note_loaded(&mut self, hex: &str, archive: Option<String>) {
+        self.containers.loaded_from = archive.map(|archive| (hex.to_string(), archive));
     }
 
     /// With its yes, the container `which` is started in the background: the engine is looked
@@ -334,10 +414,10 @@ impl WorkspaceView {
                 TalkPlace::Folder(folder) => folder.canonicalize().ok(),
                 _ => None,
             };
-            let engine = engine::find(folder.as_deref())?;
+            let engine = engine::find_or_stop(folder.as_deref(), meter.stop())?;
             let files = looked.files(&place).ok_or_else(|| "The packed demo image can't be read.".to_string())?;
-            jobs::ensure_image(&engine, &looked.recipe, &*files, approved.as_deref(), &meter)?;
-            let container = Container::start(&engine, &looked.recipe, &place, meter.stop())?;
+            let tag = jobs::ensure_image(&engine, &looked.recipe, &*files, approved.as_deref(), &meter)?;
+            let container = Container::start(&engine, &tag, &place, meter.stop())?;
             // The window closed meanwhile: nothing will take it in.
             if closed.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = container.remove();
@@ -443,6 +523,17 @@ impl WorkspaceView {
     /// *Reset demo*: the editor's container is taken away, what runs in it ends, and a clean one
     /// is started. Says so if there's none.
     pub(super) fn reset_editor_demo(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.end_editor_demo(cx) {
+            return false;
+        }
+        self.begin_container(Which::Editor, cx);
+        self.watch_live(cx);
+        true
+    }
+
+    /// Takes the editor's container away, in the background, or stops its start, and ends what
+    /// runs in it, as *Reset demo* does. Says whether there was one.
+    pub(super) fn end_editor_demo(&mut self, cx: &mut Context<Self>) -> bool {
         let name = self.container_name(Which::Editor);
         let starting = matches!(self.containers.editor, Slot::Starting { .. });
         if name.is_none() && !starting {
@@ -457,8 +548,7 @@ impl WorkspaceView {
             self.containers.live_in.retain(|(_, runs_in)| *runs_in != name);
         }
         self.demos.borrow_mut().reset_editor();
-        self.begin_container(Which::Editor, cx);
-        self.watch_live(cx);
+        cx.notify();
         true
     }
 

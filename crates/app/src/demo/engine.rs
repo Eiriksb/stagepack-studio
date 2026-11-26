@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 const NO_ENGINE: &str = "This demo needs Docker or Podman.";
 const STOPPED: &str = "Docker or Podman is installed but isn't running. Start it, then try again.";
+/// Said when the looking was stopped.
+pub const CANCELLED: &str = super::recipe::STOPPED;
 const TOO_OLD: &str = "This demo needs Docker 20.10 or Podman 4.0 or newer.";
 
 /// How long the engine may take to say its version.
@@ -40,6 +42,13 @@ pub struct Engine {
 /// to [`use_for_tests`], and none if there is none; it is refused too if it is inside `folder`.
 /// Only `STUDIO_REAL_ENGINE=1` brings the `PATH` back.
 pub fn find(folder: Option<&Path>) -> Result<Engine, String> {
+    find_or_stop(folder, &AtomicBool::new(false))
+}
+
+/// [`find`], ended as soon as `stop` is set: its version is asked of the engine, which can take
+/// up to 20 s while it starts, and a job's Cancel must stop it within moments. Stopped, it says
+/// [`CANCELLED`].
+pub fn find_or_stop(folder: Option<&Path>, stop: &AtomicBool) -> Result<Engine, String> {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("STUDIO_REAL_ENGINE").is_none_or(|value| value != "1") {
         let chosen = HOOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -55,9 +64,9 @@ pub fn find(folder: Option<&Path>) -> Result<Engine, String> {
             let word = if kind == EngineKind::Podman { "podman" } else { "docker" };
             return Err(format!("The program \"{word}\" would be one that comes with this talk, not one of yours, so it isn't run."));
         }
-        return Engine::check(path, kind);
+        return Engine::check(path, kind, stop);
     }
-    find_in(folder, std::env::var_os("PATH").as_deref())
+    find_in_or_stop(folder, std::env::var_os("PATH").as_deref(), stop)
 }
 
 /// Like [`find`] with no talk folder, for this `PATH` value, whatever the build. For tests and
@@ -71,9 +80,13 @@ pub fn find_with_path(path_var: Option<&OsStr>) -> Result<Engine, String> {
 /// refused, as any program that comes with a talk is. The same warning applies: app code calls
 /// [`find`], not this with the real `PATH`.
 pub fn find_in(folder: Option<&Path>, path_var: Option<&OsStr>) -> Result<Engine, String> {
+    find_in_or_stop(folder, path_var, &AtomicBool::new(false))
+}
+
+fn find_in_or_stop(folder: Option<&Path>, path_var: Option<&OsStr>, stop: &AtomicBool) -> Result<Engine, String> {
     for (word, kind) in [("docker", EngineKind::Docker), ("podman", EngineKind::Podman)] {
         match resolve_program(word, folder, path_var) {
-            Ok(program) => return Engine::check(program.path, kind),
+            Ok(program) => return Engine::check(program.path, kind, stop),
             // Not there: try the next. Any other refusal (in the talk, on a network folder) stands.
             Err(why) if why.starts_with("There's no program") => {}
             Err(why) => return Err(why),
@@ -100,16 +113,17 @@ fn numbers(version: &str) -> Vec<u64> {
 }
 
 impl Engine {
-    /// Asks the program at `path` for its version, and checks it is running and new enough.
-    fn check(path: PathBuf, kind: EngineKind) -> Result<Engine, String> {
+    /// Asks the program at `path` for its version, and checks it is running and new enough. `stop`
+    /// ends the asking.
+    fn check(path: PathBuf, kind: EngineKind, stop: &AtomicBool) -> Result<Engine, String> {
         let format = match kind {
             EngineKind::Docker => "{{.Server.Version}}",
             EngineKind::Podman => "{{.Version}}",
         };
         let mut engine = Engine { path, kind, version: String::new() };
         let output = engine
-            .run_to_end(&["version", "--format", format], &AtomicBool::new(false), VERSION_LIMIT)
-            .map_err(|_| STOPPED.to_string())?;
+            .run_to_end(&["version", "--format", format], stop, VERSION_LIMIT)
+            .map_err(|_| if stop.load(Ordering::SeqCst) { CANCELLED } else { STOPPED }.to_string())?;
         if !output.status.success() {
             return Err(STOPPED.to_string());
         }

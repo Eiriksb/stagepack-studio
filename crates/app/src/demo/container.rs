@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use slides_terminal_helper::wire::StartSpec;
 
 use super::engine::Engine;
-use super::recipe::{Recipe, STOPPED, Scratch, unpack_talk};
+use super::recipe::{STOPPED, Scratch, unpack_talk};
 use crate::document::TalkPlace;
 use crate::live_terminal::{TalkFolder, spelled_plainly};
 
@@ -49,11 +49,13 @@ fn next_name() -> String {
 }
 
 impl Container {
-    /// Starts a container of `recipe`'s image, which must be there already, for the talk kept at
+    /// Starts a container of the image `tag`, which must be there already, for the talk kept at
     /// `talk`, and waits up to 30 s for it to be running. A folder talk is seen as `/talk` itself,
     /// read-write; a packed one as a scratch copy of its files, made here. `stop` ends the wait,
     /// and the container is taken away.
-    pub fn start(engine: &Engine, recipe: &Recipe, talk: &TalkPlace, stop: &AtomicBool) -> Result<Container, String> {
+    /// The engine is told never to pull it: if it's gone meanwhile, the start fails rather than
+    /// goes online.
+    pub fn start(engine: &Engine, tag: &str, talk: &TalkPlace, stop: &AtomicBool) -> Result<Container, String> {
         let (source, scratch) = match talk {
             TalkPlace::Folder(_) => {
                 let folder = TalkFolder::of(talk).ok_or("This talk's folder can't be found, so nothing is run.")?;
@@ -71,10 +73,9 @@ impl Container {
         let plain = source.to_str().filter(|path| !path.contains([',', '"', '\n', '\r'])).ok_or(UNMOUNTABLE)?;
         let name = next_name();
         let mount = format!("type=bind,source={plain},target=/talk");
-        let tag = recipe.tag();
         let args = [
-            "run", "--rm", "-i", "--name", &name, "--label", "io.stagepack-studio=1", "--security-opt", "no-new-privileges", "--mount", &mount, "-w",
-            "/talk", "--entrypoint", "cat", &tag,
+            "run", "--rm", "-i", "--pull=never", "--name", &name, "--label", "io.stagepack-studio=1", "--security-opt", "no-new-privileges", "--mount", &mount, "-w",
+            "/talk", "--entrypoint", "cat", tag,
         ];
         let run = engine
             .command(&args)

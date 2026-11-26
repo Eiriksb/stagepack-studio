@@ -252,7 +252,7 @@ impl Presentation {
     /// Asks, in the window the presenter looks at, whether the talk's container may run for the
     /// show, unless a question is already on its way.
     pub(crate) fn ask_for_demo(&mut self, cx: &mut Context<Self>) {
-        self.ask_in_window(cx, |workspace, window, cx| workspace.ask_waiting_container(window, cx));
+        self.ask_in_window(cx, |workspace, window, cx| workspace.ask_waiting_container(crate::workspace_view::Which::Show, window, cx));
     }
 
     /// Has the window of the talk `ask` in the window the presenter looks at, once the window is free

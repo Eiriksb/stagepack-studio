@@ -75,6 +75,9 @@ pub(crate) struct WaitingDemo {
     job: DemoJob,
     looked: Arc<Looked>,
     before: Before,
+    /// For Pack for travel, the packed image the talk's image was loaded from here, whose load
+    /// this talk has the yes to: that image is the one packed.
+    in_place: Option<String>,
 }
 
 /// What came of a job that worked.
@@ -164,7 +167,8 @@ impl WorkspaceView {
         self.demo_seen.has_recipe()
     }
 
-    /// Whether *Pack for travel* is writing into the packed talk, which no save may meanwhile.
+    /// Whether *Pack for travel* of a packed talk is looking, asking or writing into it, which no
+    /// save, nor a Save As, may meanwhile: it packs into the file it looked at.
     pub(super) fn packing_in_place(&self) -> bool {
         self.packing_in_place
     }
@@ -172,6 +176,7 @@ impl WorkspaceView {
     /// Ends the demo's job, saying `said`.
     fn demo_finished(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.demo_busy = false;
+        self.packing_in_place = false;
         self.say(said, cx);
         self.refresh_demo(cx);
     }
@@ -194,6 +199,8 @@ impl WorkspaceView {
             return self.say(SAVING_FIRST, cx);
         }
         self.demo_busy = true;
+        // From now until it's done, the packed talk stays where it was looked at.
+        self.packing_in_place = job == DemoJob::Pack && matches!(place, TalkPlace::Packed(_));
         let meter = self.start_progress(jobs::LOOKING, true, cx);
         let running = meter.clone();
         let looked = off_thread(move || jobs::look(&place, job == DemoJob::Prepare, &running));
@@ -227,13 +234,15 @@ impl WorkspaceView {
             (DemoJob::Prepare, _, _) => Before::Build,
             (DemoJob::Pack, _, _) => Before::Start,
         };
-        match self.demo_decision(&looked.recipe, &before, None, cx) {
-            Decision::Run => self.demo_run(job, looked, before, cx),
+        // Packing what was loaded here, by the yes to load it.
+        let in_place = if job == DemoJob::Pack { self.loaded_here(&looked.recipe, cx) } else { None };
+        match self.demo_decision(&looked.recipe, &before, in_place.as_deref(), cx) {
+            Decision::Run => self.demo_run(job, looked, before, in_place, cx),
             Decision::Refused => self.demo_finished(NOT_ALLOWED, cx),
             Decision::Ask => {
                 let recipe = looked.recipe.clone();
-                self.demo_when_yes = Some(WaitingDemo { job, looked, before: before.clone() });
-                if !self.ask_for_demo(&recipe, before, None, window, cx) {
+                self.demo_when_yes = Some(WaitingDemo { job, looked, before: before.clone(), in_place: in_place.clone() });
+                if !self.ask_for_demo(&recipe, before, in_place.as_deref(), window, cx) {
                     // Nothing was asked, as another question is open.
                     self.demo_when_yes = None;
                     self.demo_finished(ANSWER_FIRST, cx);
@@ -244,11 +253,11 @@ impl WorkspaceView {
 
     /// The question was answered: the job waiting for it goes on, if the answer was a yes.
     pub(super) fn demo_yes_answered(&mut self, cx: &mut Context<Self>) {
-        let Some(WaitingDemo { job, looked, before }) = self.demo_when_yes.take() else {
+        let Some(WaitingDemo { job, looked, before, in_place }) = self.demo_when_yes.take() else {
             return;
         };
-        match self.demo_decision(&looked.recipe, &before, None, cx) {
-            Decision::Run => self.demo_run(job, looked, before, cx),
+        match self.demo_decision(&looked.recipe, &before, in_place.as_deref(), cx) {
+            Decision::Run => self.demo_run(job, looked, before, in_place, cx),
             // Don't run: nothing is done, and nothing more said. Told no to the load, Prepare demo
             // offers the build from now on.
             _ => {
@@ -256,18 +265,29 @@ impl WorkspaceView {
                     self.demo_load_refused = Some((looked.recipe.hex(), archive.clone()));
                 }
                 self.demo_busy = false;
+                self.packing_in_place = false;
                 cx.notify();
             }
         }
     }
 
     /// Does the job, with its yes: the engine is looked for, and then it builds, loads or packs.
-    fn demo_run(&mut self, job: DemoJob, looked: Arc<Looked>, before: Before, cx: &mut Context<Self>) {
+    fn demo_run(&mut self, job: DemoJob, looked: Arc<Looked>, before: Before, in_place: Option<String>, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             self.demo_busy = false;
+            self.packing_in_place = false;
             return;
         };
         let place = document.read(cx).place().clone();
+        // Into a packed talk, only the one that was looked at, and never while it's saved.
+        if job == DemoJob::Pack && looked.sptx.is_some() {
+            if !matches!(&place, TalkPlace::Packed(file) if Some(file) == looked.sptx.as_ref()) {
+                return self.demo_finished(STOPPED, cx);
+            }
+            if self.save_waits() {
+                return self.demo_finished(SAVING_FIRST, cx);
+            }
+        }
         let folder = match &place {
             TalkPlace::Folder(folder) => Some(folder.clone()),
             _ => None,
@@ -277,21 +297,24 @@ impl WorkspaceView {
             (DemoJob::Prepare, _) => jobs::PREPARING,
             (DemoJob::Pack, _) => jobs::PACKING,
         };
-        let in_place = job == DemoJob::Pack && looked.sptx.is_some();
+        let packing_in_place = job == DemoJob::Pack && looked.sptx.is_some();
         let loading = match &before {
             Before::Load { archive, .. } => Some(archive.clone()),
             _ => None,
         };
-        self.packing_in_place = in_place;
+        self.packing_in_place = packing_in_place;
+        let packed_at = looked.sptx.clone();
         let meter = self.start_progress(doing, true, cx);
         let running = meter.clone();
         let hex = looked.recipe.hex();
         let work = off_thread(move || -> Result<Done, String> {
             let canonical = folder.as_ref().and_then(|folder| folder.canonicalize().ok());
-            let engine = engine::find(canonical.as_deref())?;
+            let engine = engine::find_or_stop(canonical.as_deref(), running.stop())?;
             let recipe = &looked.recipe;
             match (job, before) {
-                (DemoJob::Prepare, _) if jobs::ready(&engine, recipe) => Ok(Done::Prepared),
+                // A load is done once its own image is there; a build is always done, as the
+                // image of another talk's load is never this one's.
+                (DemoJob::Prepare, Before::Load { archive, .. }) if jobs::ready(&engine, &recipe.loaded_tag(&archive)) => Ok(Done::Prepared),
                 (DemoJob::Prepare, Before::Load { archive, .. }) => {
                     let files = looked.files(&place).ok_or_else(|| "The packed demo image can't be read.".to_string())?;
                     jobs::load(&engine, recipe, &*files, &archive, &running).map(|()| Done::Prepared)
@@ -299,10 +322,10 @@ impl WorkspaceView {
                 (DemoJob::Prepare, _) => jobs::prepare(&engine, recipe, &running).map(|()| Done::Prepared),
                 (DemoJob::Pack, _) => match (&looked.sptx, &folder) {
                     (Some(sptx), _) => {
-                        jobs::pack_into(&engine, recipe, sptx, &running)?;
+                        jobs::pack_into(&engine, recipe, in_place.as_deref(), sptx, &running)?;
                         Ok(Done::PackedIn(slides_engine::open_packed(sptx).map_err(|e| e.to_string())))
                     }
-                    (None, Some(folder)) => jobs::pack(&engine, recipe, folder, &running).map(|_| Done::Packed),
+                    (None, Some(folder)) => jobs::pack(&engine, recipe, in_place.as_deref(), folder, &running).map(|_| Done::Packed),
                     (None, None) => Err(NO_RECIPE.to_string()),
                 },
             }
@@ -315,6 +338,8 @@ impl WorkspaceView {
                 let stopped = meter.stop().load(std::sync::atomic::Ordering::SeqCst);
                 match done {
                     Ok(Done::Prepared) => {
+                        // Loaded, it runs as the loaded image; built, as the built one.
+                        this.note_loaded(&hex, loading);
                         this.demo_ready = Some(hex);
                         this.demo_finished(PREPARED, cx);
                     }
@@ -327,7 +352,11 @@ impl WorkspaceView {
                     Ok(Done::PackedIn(files)) => {
                         this.demo_load_refused = None;
                         this.demo_ready = Some(hex);
+                        // Read back only into the talk it was written into: had it moved meanwhile,
+                        // the window reads it where it is now.
+                        let still_there = matches!(document.read(cx).place(), TalkPlace::Packed(file) if Some(file) == packed_at.as_ref());
                         match files {
+                            Ok(_) if !still_there => this.demo_finished(PACKED, cx),
                             Ok(files) => {
                                 document.update(cx, |document, cx| {
                                     document.pack_rewritten(Arc::new(files));

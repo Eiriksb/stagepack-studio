@@ -530,6 +530,12 @@ fn image_archive(tags: &[&str]) -> Vec<u8> {
     compressed(&good_tar(&manifest_for(tags), &[7u8; 2048]))
 }
 
+/// The tag the folder talk at `folder`'s packed image loads as, for `recipe`.
+fn loaded_tag_in(folder: &Path, recipe: &Recipe) -> String {
+    let files = FolderFiles::new(folder.to_path_buf());
+    recipe.loaded_tag(&stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap())
+}
+
 /// Writes `archive` into the folder talk at `folder` as its packed image, for `recipe`.
 fn put_image(folder: &Path, recipe: &Recipe, archive: &[u8]) {
     std::fs::write(folder.join("demo/image.tar.zst"), archive).unwrap();
@@ -830,7 +836,7 @@ fn a_current_packed_image_is_loaded_instead_of_built(cx: &mut TestAppContext) {
     let after: Vec<Vec<String>> = stand.logged()[before..].to_vec();
     assert!(after.iter().any(|args| args[..] == ["load"]), "{after:?}");
     assert!(!after.iter().any(|args| args[0] == "build"), "{after:?}");
-    assert!(stand.has_image(&recipe.tag()));
+    assert_eq!(stand.images(), vec![loaded_tag_in(first._folder.path(), &recipe)], "the loaded tag alone, never the built one");
 }
 
 #[gpui_kit::test]
@@ -993,7 +999,8 @@ fn a_load_of_other_bytes_than_were_allowed_is_refused_before_loading() {
     // The yes for these bytes loads them.
     let digest = stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     assert_eq!(jobs::load(&found, &recipe, &files, &digest, &meter), Ok(()));
-    assert!(jobs::ready(&found, &recipe));
+    assert!(jobs::ready(&found, &recipe.loaded_tag(&digest)));
+    assert!(!jobs::ready(&found, &recipe.tag()), "a load never makes the built tag");
     assert!(files.len(DEMO_IMAGE).is_some());
     assert!(stand.scratch_left().is_empty());
 }
@@ -1007,16 +1014,17 @@ fn a_load_that_fails_leaves_the_owners_tag_as_it_was() {
     let files = FolderFiles::new(folder.path().to_path_buf());
     let found = engine::find(None).unwrap();
     let digest = stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let tag = recipe.loaded_tag(&digest);
     // A tag not there before is taken away again.
     assert!(jobs::load(&found, &recipe, &files, &digest, &Meter::default()).is_err());
     assert!(stand.ran("load"));
-    assert!(!stand.has_image(&recipe.tag()));
+    assert!(!stand.has_image(&tag));
     // One that was there is left: its image is never removed.
-    stand.add_image_with_id(&recipe.tag(), "sha256:the-owners");
+    stand.add_image_with_id(&tag, "sha256:the-owners");
     let before = stand.logged().len();
     assert!(jobs::load(&found, &recipe, &files, &digest, &Meter::default()).is_err());
     assert!(!stand.logged()[before..].iter().any(|args| args[0] == "rmi"), "{:?}", stand.logged());
-    assert!(stand.has_image(&recipe.tag()));
+    assert!(stand.has_image(&tag));
 }
 
 #[test]
@@ -1041,11 +1049,16 @@ fn ensure_image_never_builds() {
     assert!(!stand.ran("load"));
     // A current one with its yes: loaded.
     std::fs::write(folder.path().join("demo/image.json"), image_json(&recipe.hex(), archive.len())).unwrap();
-    assert_eq!(jobs::ensure_image(&found, &recipe, &files, Some(&digest), &meter), Ok(()));
+    let loaded = recipe.loaded_tag(&digest);
+    assert_eq!(jobs::ensure_image(&found, &recipe, &files, Some(&digest), &meter), Ok(loaded.clone()));
     assert!(stand.ran("load"));
+    // Without the load's yes, only the built image runs: the loaded one isn't it.
+    assert_eq!(jobs::ensure_image(&found, &recipe, &files, None, &meter), Err(NOT_PREPARED.to_string()));
+    stand.add_image(&recipe.tag());
+    assert_eq!(jobs::ensure_image(&found, &recipe, &files, None, &meter), Ok(recipe.tag()));
     // Ready: nothing more is done.
     let before = stand.logged().len();
-    assert_eq!(jobs::ensure_image(&found, &recipe, &files, Some(&digest), &meter), Ok(()));
+    assert_eq!(jobs::ensure_image(&found, &recipe, &files, Some(&digest), &meter), Ok(loaded));
     assert!(stand.logged()[before..].iter().all(|args| args[0] == "image"), "{:?}", &stand.logged()[before..]);
     assert!(!stand.ran("build"));
 }
@@ -1062,7 +1075,7 @@ fn pack_for_travel_never_writes_through_a_link() {
     // A link put where image.json goes after the recipe was looked at.
     std::fs::write(outside.path().join("theirs"), "keep").unwrap();
     std::os::unix::fs::symlink(outside.path().join("theirs"), folder.path().join("demo/image.json")).unwrap();
-    let said = jobs::pack(&found, &recipe, folder.path(), &Meter::default()).unwrap_err();
+    let said = jobs::pack(&found, &recipe, None, folder.path(), &Meter::default()).unwrap_err();
     assert_eq!(said, stagepack_studio::demo::recipe::HOLDS_A_LINK);
     assert_eq!(std::fs::read_to_string(outside.path().join("theirs")).unwrap(), "keep");
     assert!(!folder.path().join("demo/image.tar.zst").exists());
@@ -1070,7 +1083,7 @@ fn pack_for_travel_never_writes_through_a_link() {
     let other = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(other.path().join("real")).unwrap();
     std::os::unix::fs::symlink(other.path().join("real"), other.path().join("demo")).unwrap();
-    assert_eq!(jobs::pack(&found, &recipe, other.path(), &Meter::default()).unwrap_err(), stagepack_studio::demo::recipe::HOLDS_A_LINK);
+    assert_eq!(jobs::pack(&found, &recipe, None, other.path(), &Meter::default()).unwrap_err(), stagepack_studio::demo::recipe::HOLDS_A_LINK);
     assert_eq!(std::fs::read_dir(other.path().join("real")).unwrap().count(), 0);
     assert!(stand.scratch_left().is_empty());
 }
@@ -1175,7 +1188,7 @@ fn with_good(extra: Vec<Raw>) -> Vec<u8> {
 }
 
 /// Loads the packed image `tar` for `recipe` with its own yes, and says what came of it.
-fn load_tar(stand: &Stand, tar: &[u8]) -> (Result<(), String>, Recipe) {
+fn load_tar(stand: &Stand, tar: &[u8]) -> (Result<(), String>, String) {
     let folder = tempfile::tempdir().unwrap();
     let recipe = write_recipe(folder.path(), RECIPE);
     put_image(folder.path(), &recipe, &compressed(tar));
@@ -1184,13 +1197,13 @@ fn load_tar(stand: &Stand, tar: &[u8]) -> (Result<(), String>, Recipe) {
     let digest = stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let result = jobs::load(&found, &recipe, &files, &digest, &Meter::default());
     assert!(stand.scratch_left().is_empty());
-    (result, recipe)
+    (result, recipe.loaded_tag(&digest))
 }
 
 /// What the app would write into `load` for `tar`, or which rule refused it.
 fn rewritten(tar: &[u8]) -> Result<Vec<u8>, Refusal> {
     let mut out = Vec::new();
-    image_tar::rewrite(&mut &tar[..], &tag_of_recipe(), &mut out, &std::sync::atomic::AtomicBool::new(false))?;
+    image_tar::rewrite(&mut &tar[..], &tag_of_recipe(), &loaded_of_recipe(), &mut out, &std::sync::atomic::AtomicBool::new(false))?;
     Ok(out)
 }
 
@@ -1206,6 +1219,11 @@ fn refused(what: &str, tar: Vec<u8>, rule: Refusal) {
 fn tag_of_recipe() -> String {
     let folder = tempfile::tempdir().unwrap();
     write_recipe(folder.path(), RECIPE).tag()
+}
+
+/// The tag [`rewritten`] writes: the recipe's, loaded from an archive.
+fn loaded_of_recipe() -> String {
+    format!("{}-0123456789abcdef", tag_of_recipe())
 }
 
 /// The entries of a tar the app wrote: each one's name, kind, mode, link and data, read as plainly
@@ -1293,7 +1311,8 @@ fn route_c_a_key_read_any_other_way_is_refused_and_the_manifest_is_written_fresh
     spaced.push(raw("manifest.json", b'0', format!("[ {{ \"RepoTags\" : [\"{tag}\"], \"Config\":\"{CONFIG}\", \"Layers\":[\"{LAYER}\"] }} ]").as_bytes()));
     let written = entries_written(&rewritten(&raw_tar(&spaced)).unwrap());
     let manifest = written.iter().find(|entry| entry.0 == "manifest.json").unwrap();
-    assert_eq!(String::from_utf8(manifest.4.clone()).unwrap(), format!(r#"[{{"Config":"{CONFIG}","RepoTags":["{tag}"],"Layers":["{LAYER}"]}}]"#));
+    let loaded = loaded_of_recipe();
+    assert_eq!(String::from_utf8(manifest.4.clone()).unwrap(), format!(r#"[{{"Config":"{CONFIG}","RepoTags":["{loaded}"],"Layers":["{LAYER}"]}}]"#));
 }
 
 #[test]
@@ -1427,10 +1446,10 @@ fn a_tar_shaped_like_a_docker_save_is_written_fresh_and_loaded() {
     let layer_at = names.iter().position(|name| *name == LAYER).unwrap();
     let link_at = names.iter().position(|name| *name == format!("{id}/layer.tar")).unwrap();
     assert!(layer_at < link_at);
-    let (result, recipe) = load_tar(&stand, &tar);
+    let (result, loaded) = load_tar(&stand, &tar);
     assert_eq!(result, Ok(()));
     assert!(stand.ran("load"));
-    assert_eq!(stand.images(), vec![recipe.tag()], "exactly the recipe's tag");
+    assert_eq!(stand.images(), vec![loaded], "exactly the loaded tag, never the built one");
 }
 
 #[test]
@@ -1450,9 +1469,9 @@ fn a_tar_shaped_like_a_podman_docker_archive_is_loaded_without_its_repositories(
     let names: Vec<&str> = written.iter().map(|entry| entry.0.as_str()).collect();
     assert_eq!(names[0], "blobs/");
     assert!(!names.contains(&"repositories"), "{names:?}");
-    let (result, recipe) = load_tar(&stand, &tar);
+    let (result, loaded) = load_tar(&stand, &tar);
     assert_eq!(result, Ok(()));
-    assert_eq!(stand.images(), vec![recipe.tag()], "the tag as written by the app, not busybox");
+    assert_eq!(stand.images(), vec![loaded], "the tag as written by the app, not busybox");
 }
 
 #[test]
@@ -1666,7 +1685,7 @@ fn a_terminal_in_a_talk_with_a_container_runs_by_exec(cx: &mut TestAppContext) {
     let mount = format!("type=bind,source={},target=/talk", folder.display());
     let tag = recipe.tag();
     let want_run: Vec<String> = [
-        "run", "--rm", "-i", "--name", &name, "--label", "io.stagepack-studio=1", "--security-opt", "no-new-privileges", "--mount", &mount, "-w",
+        "run", "--rm", "-i", "--pull=never", "--name", &name, "--label", "io.stagepack-studio=1", "--security-opt", "no-new-privileges", "--mount", &mount, "-w",
         "/talk", "--entrypoint", "cat", &tag,
     ]
     .iter()
@@ -1831,7 +1850,7 @@ fn the_app_dying_leaves_nothing_running() {
     stand.add_image(&recipe.tag());
     let found = engine::find(None).unwrap();
     let place = stagepack_studio::document::TalkPlace::Folder(folder.path().to_path_buf());
-    let mut container = Container::start(&found, &recipe, &place, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let mut container = Container::start(&found, &recipe.tag(), &place, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let name = container.name().to_string();
     assert!(stand.is_running(&name));
     // As when the app ends however it ends: its end of `cat`'s input closes, and nothing else.
@@ -1967,4 +1986,255 @@ fn keep_as_recording_works_in_a_container(cx: &mut TestAppContext) {
     assert!(typing.source(cx).contains("src=\"assets/printf.cast\""), "{}", typing.source(cx));
     drop(session);
     close_and_wait(&typing, cx, &stand);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The final review's fixes: an image loaded for one talk is that talk's alone, each container
+// waits for its own yes, a move or a Save As leaves nothing on the old place, and Cancel is quick
+// even while the engine is still starting.
+
+use stagepack_studio::workspace_view::{PACKING_IN_PLACE, SAVE_AS_FOLDER_ID};
+
+/// A folder talk of `slides` with the recipe, and the packed image `archive` if given, opened in
+/// a window that remembers in a scratch file. The engine has no image of it.
+fn folder_talk(cx: &mut TestAppContext, slides: &str, archive: Option<&[u8]>) -> (Typing, Recipe, tempfile::TempDir) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("slides.md"), slides).unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    if let Some(archive) = archive {
+        put_image(folder.path(), &recipe, archive);
+    }
+    let typing = open_folder(cx, folder, None);
+    let scratch = tempfile::tempdir().unwrap();
+    let permissions = RunPermissions::load(scratch.path().join("terminal-permissions.json"));
+    typing.view.update(cx, |view, _| view.set_run_permissions_for_test(permissions));
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    (typing, recipe, scratch)
+}
+
+/// The packed image of the recipe, as a Pack for travel of the built image writes it.
+fn recipes_archive() -> Vec<u8> {
+    image_archive(&[&tag_of_recipe()])
+}
+
+#[gpui_kit::test]
+fn an_image_loaded_for_one_talk_is_never_another_talks(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let archive = recipes_archive();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : l\"", 100));
+    // Talk A loads its packed image, with the yes to load it.
+    let (a, _recipe, _sa) = folder_talk(cx, &slides, Some(&archive));
+    with_yes(&a, cx, PrepareDemo);
+    assert_eq!(done(&a, cx), PREPARED);
+    assert!(stand.ran("load") && !stand.ran("build"), "{:?}", stand.logged());
+    // Talk B, another folder with the same recipe and its own yes to it, has no image of its own.
+    let (b, recipe, _sb) = folder_talk(cx, &slides, None);
+    allow(&b, cx, &recipe);
+    press_start(&b, cx);
+    assert!(until(&b, cx, 10, |t, cx| t.status(cx).as_deref() == Some(NOT_PREPARED)), "{:?}", b.status(cx));
+    assert!(stand.runs().is_empty(), "A's image is never started for B: {:?}", stand.runs());
+    // Prepare demo on B builds, though an image loaded for A is there.
+    dispatch(&b, cx, PrepareDemo);
+    assert_eq!(done(&b, cx), PREPARED);
+    assert!(stand.ran("build"), "{:?}", stand.logged());
+    // Talk C carries the same archive: it is asked its own load question.
+    let (c, _recipe, _sc) = folder_talk(cx, &slides, Some(&archive));
+    press_start(&c, cx);
+    assert!(until(&c, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)), "{:?}", c.status(cx));
+    assert!(label(&c, cx, DEMO_SIZE_ID).is_some(), "the load is asked about");
+    assert!(lines(&c, cx).contains(&DEMO_UNCHECKED.to_string()));
+    click(&c, cx, DEMO_NO_ID);
+    assert!(stand.runs().is_empty(), "{:?}", stand.runs());
+    for typing in [&a, &b, &c] {
+        close_and_wait(typing, cx, &stand);
+    }
+}
+
+#[gpui_kit::test]
+fn pack_for_travel_after_a_load_is_not_asked_again(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]);
+    let (typing, _recipe, _scratch) = folder_talk(cx, "# T\n", Some(&recipes_archive()));
+    with_yes(&typing, cx, PrepareDemo);
+    assert_eq!(done(&typing, cx), PREPARED);
+    dispatch(&typing, cx, PackDemo);
+    assert!(
+        until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID) || t.status(cx).as_deref() == Some(PACKED)),
+        "{:?}",
+        typing.status(cx)
+    );
+    assert!(!showing(&typing, cx, DEMO_ASK_ID), "the load's yes covers it");
+    assert!(stand.ran("save"), "{:?}", stand.logged());
+}
+
+#[gpui_kit::test]
+fn the_editors_container_and_the_shows_each_wait_for_their_own_yes(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : y\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, false);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)), "the editor's question");
+    // A show starts while the editor's container waits for its yes.
+    typing.view.update(cx, |view, cx| view.rehearse_for_test(cx));
+    cx.run_until_parked();
+    let show = show::the_show(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 10, |cx| panels(&show, cx) == vec![STARTING_DEMO.to_string()]), "{:?}", panels(&show, cx));
+    click(&typing, cx, DEMO_YES_ID);
+    assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).0.is_some()), "the editor's container starts; {:?}", typing.status(cx));
+    assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).1.is_some()), "and the show's");
+    show.press(cx, "escape");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn save_as_waits_while_pack_for_travel_asks_about_a_packed_talk(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]);
+    let (typing, recipe) = packed_with(cx, RECIPE);
+    assert!(until(&typing, cx, 10, |t, cx| bar_says(t, cx).is_some()));
+    stand.add_image(&recipe.tag());
+    // While it looks at the talk, before anything is asked (keys don't reach the window while
+    // its question is open), a Save As waits.
+    typing.with_window(cx, |window, cx| {
+        window.dispatch_action(PackDemo.boxed_clone(), cx);
+        window.dispatch_action(stagepack_studio::workspace_view::SaveAs.boxed_clone(), cx);
+    });
+    typing.settle(cx);
+    assert_eq!(typing.status(cx).as_deref(), Some(PACKING_IN_PLACE));
+    assert!(!showing(&typing, cx, SAVE_AS_FOLDER_ID), "no Save As is offered");
+    assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)));
+    click(&typing, cx, DEMO_YES_ID);
+    assert_eq!(done(&typing, cx), PACKED);
+    // Done, it can be saved as anything again.
+    typing.press(cx, "ctrl-shift-s");
+    typing.settle(cx);
+    assert!(showing(&typing, cx, SAVE_AS_FOLDER_ID));
+}
+
+#[gpui_kit::test]
+fn save_as_ends_the_editors_container_on_the_old_folder(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : m\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1), "{:?}", typing.status(cx));
+    let old = containers(&typing, cx).0.expect("the editor's container");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let out = elsewhere.path().join("moved");
+    typing.press(cx, "ctrl-shift-s");
+    click(&typing, cx, SAVE_AS_FOLDER_ID);
+    let chosen = out.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    cx.run_until_parked();
+    assert!(until(&typing, cx, 10, |_, _| out.join("slides.md").is_file()));
+    assert!(until(&typing, cx, 15, |t, cx| containers(t, cx).0.is_none() && !stand.is_running(&old)), "the old folder's container ends");
+    assert!(until(&typing, cx, 10, |_, _| live.running() == 0));
+    // The next Start mounts the new place, after its own yes.
+    press_start(&typing, cx);
+    if until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID) || live.running() == 1) && showing(&typing, cx, DEMO_ASK_ID) {
+        click(&typing, cx, DEMO_YES_ID);
+    }
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1), "{:?}", typing.status(cx));
+    let mount = stand.runs().last().and_then(|run| run.iter().find(|word| word.starts_with("type=bind")).cloned()).unwrap();
+    assert_eq!(mount, format!("type=bind,source={},target=/talk", out.canonicalize().unwrap().display()));
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn cancel_while_the_engine_is_still_starting_stops_within_a_second(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[("version-ms", "30000")]);
+    let (typing, _recipe, _scratch) = talk_with(cx, RECIPE, None);
+    with_yes(&typing, cx, PrepareDemo);
+    assert!(until(&typing, cx, 10, |_, _| stand.ran("version")));
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    click(&typing, cx, CANCEL_PROGRESS_ID);
+    assert!(until(&typing, cx, 5, |t, cx| !showing(t, cx, PROGRESS_ID)));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(1), "stopped in {took:?}");
+    assert_eq!(typing.status(cx).as_deref(), Some(STOPPED));
+    assert!(!stand.ran("build"));
+}
+
+#[test]
+fn a_failed_loads_undo_leaves_a_tag_a_later_job_made() {
+    let stand = Stand::new(&[("load-fails", "1"), ("load-ms", "1500")]);
+    let folder = tempfile::tempdir().unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    put_image(folder.path(), &recipe, &recipes_archive());
+    let files = FolderFiles::new(folder.path().to_path_buf());
+    let found = engine::find(None).unwrap();
+    let digest = stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let tag = recipe.loaded_tag(&digest);
+    let loading = {
+        let (found, recipe, digest, root) = (found.clone(), recipe.clone(), digest.clone(), folder.path().to_path_buf());
+        std::thread::spawn(move || jobs::load(&found, &recipe, &FolderFiles::new(root), &digest, &Meter::default()))
+    };
+    // While the load runs, another job begins for the tag and makes it.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !stand.ran("load") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = jobs::ready(&found, &tag);
+    stand.add_image(&tag);
+    assert!(loading.join().unwrap().is_err());
+    assert!(!stand.ran("rmi"), "{:?}", stand.logged());
+    assert!(stand.has_image(&tag), "the later job's image stays");
+}
+
+#[test]
+fn a_fresh_index_names_the_whole_tag() {
+    let tag = tag_of_recipe();
+    let index = serde_json::json!({
+        "schemaVersion": 2,
+        "manifests": [{ "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": format!("sha256:{}", "c".repeat(64)), "size": 2, "annotations": {
+            "io.containerd.image.name": format!("docker.io/library/{tag}"),
+            "org.opencontainers.image.ref.name": tag.rsplit_once(':').unwrap().1,
+            "org.example.kept": "as it was",
+        } }],
+    })
+    .to_string();
+    let tar = raw_tar(&[
+        raw("blobs/", b'5', b""),
+        raw("blobs/sha256/", b'5', b""),
+        raw(CONFIG, b'0', br#"{"id":"sha256:loaded"}"#),
+        raw(LAYER, b'0', &[7u8; 100]),
+        raw("index.json", b'0', index.as_bytes()),
+        raw("manifest.json", b'0', &manifest_for(&[&tag])),
+    ]);
+    let written = entries_written(&rewritten(&tar).unwrap());
+    let json = |name: &str| -> serde_json::Value { serde_json::from_slice(&written.iter().find(|entry| entry.0 == name).unwrap().4).unwrap() };
+    let loaded = loaded_of_recipe();
+    let annotations = json("index.json")["manifests"][0]["annotations"].clone();
+    assert_eq!(
+        annotations,
+        serde_json::json!({
+            "io.containerd.image.name": format!("docker.io/library/{loaded}"),
+            "org.opencontainers.image.ref.name": loaded,
+            "org.example.kept": "as it was",
+        })
+    );
+    assert_eq!(json("manifest.json")[0]["RepoTags"], serde_json::json!([loaded]), "the loaded tag alone");
+    // An archive packed from a loaded image is the recipe's too, and is written as the new load.
+    let again = raw_tar(&[
+        raw("blobs/", b'5', b""),
+        raw("blobs/sha256/", b'5', b""),
+        raw(CONFIG, b'0', br#"{"id":"sha256:loaded"}"#),
+        raw(LAYER, b'0', &[7u8; 100]),
+        raw("manifest.json", b'0', &manifest_for(&[&format!("{tag}-fedcba9876543210")])),
+    ]);
+    let written = entries_written(&rewritten(&again).unwrap());
+    let manifest: serde_json::Value = serde_json::from_slice(&written.iter().find(|entry| entry.0 == "manifest.json").unwrap().4).unwrap();
+    assert_eq!(manifest[0]["RepoTags"], serde_json::json!([loaded]));
+    // Anything else after the recipe's tag isn't.
+    let other = raw_tar(&[
+        raw("blobs/", b'5', b""),
+        raw("blobs/sha256/", b'5', b""),
+        raw(CONFIG, b'0', br#"{"id":"sha256:loaded"}"#),
+        raw(LAYER, b'0', &[7u8; 100]),
+        raw("manifest.json", b'0', &manifest_for(&[&format!("{tag}-evil")])),
+    ]);
+    assert_eq!(rewritten(&other).err(), Some(Refusal::Manifest));
 }

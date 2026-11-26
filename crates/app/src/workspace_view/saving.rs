@@ -446,6 +446,9 @@ impl WorkspaceView {
             return;
         };
         self.talk_folder = talk_folder_of(document.read(cx).place());
+        // The editor's container sees the old place as /talk: it goes, and the next Start
+        // mounts the new one.
+        self.demo_moved(cx);
         self.refresh_demo(cx);
         if made_here && let (Some(folder), Some(permissions)) = (&self.talk_folder, &mut self.permissions) {
             // If it can't be written down, the bar offers it, as for any folder.
