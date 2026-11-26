@@ -24,7 +24,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 const SLIDES_NAME: &str = "slides.md";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
-const PACKED_FOLDERS: [&str; 3] = ["components", "assets", "build"];
+const PACKED_FOLDERS: [&str; 4] = ["components", "assets", "build", "demo"];
 /// The component that shows a picture from a file.
 const PICTURE_TAG: &str = "Picture";
 const PICTURE_SOURCE: &str = "src";

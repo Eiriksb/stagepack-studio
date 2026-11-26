@@ -1864,3 +1864,48 @@ fn a_four_gigabyte_video_is_packed_in_the_large_form() {
     assert_eq!(end, b"end!!");
     assert_eq!(packed.read("assets/after.png").unwrap(), b"after");
 }
+
+#[test]
+fn a_packed_talk_keeps_its_demo_folder() {
+    let dir = talk_folder();
+    for (name, bytes) in [("demo/Containerfile", &b"FROM alpine:3\n"[..]), ("demo/bin/run.sh", b"echo hi\n")] {
+        let file = dir.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let out = dir.path().join("talk.sptx");
+    pack_folder(dir.path(), &out, "0.1.0").unwrap();
+    let names = open_packed(&out).unwrap().names();
+    assert!(names.contains(&"demo/Containerfile".to_string()), "{names:?}");
+    assert!(names.contains(&"demo/bin/run.sh".to_string()), "{names:?}");
+    let into = tempfile::tempdir().unwrap();
+    let folder = into.path().join("unpacked");
+    unpack_to_folder(&out, &folder).unwrap();
+    assert_eq!(std::fs::read(folder.join("demo/Containerfile")).unwrap(), b"FROM alpine:3\n");
+    assert_eq!(std::fs::read(folder.join("demo/bin/run.sh")).unwrap(), b"echo hi\n");
+}
+
+#[test]
+fn a_4_gb_packed_image_is_a_large_kind() {
+    assert!(is_large_kind("demo/image.tar.zst"));
+    assert!(is_large_kind("./demo/image.tar.zst"));
+    for name in ["demo/other.zst", "demo/image.tar", "demo/deeper/image.tar.zst", "image.tar.zst", "assets/image.tar.zst"] {
+        assert!(!is_large_kind(name), "{name}");
+    }
+    // It is stored, not deflated, and read in place.
+    let dir = talk_folder();
+    let image = vec![7u8; 100_000];
+    std::fs::create_dir_all(dir.path().join("demo")).unwrap();
+    std::fs::write(dir.path().join("demo/image.tar.zst"), &image).unwrap();
+    std::fs::write(dir.path().join("demo/image.json"), b"{}").unwrap();
+    let out = dir.path().join("talk.sptx");
+    pack_folder(dir.path(), &out, "0.1.0").unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let entry = zip.by_name("demo/image.tar.zst").unwrap();
+    assert_eq!(entry.compression(), zip::CompressionMethod::Stored);
+    assert_eq!(entry.size(), image.len() as u64);
+    drop(entry);
+    let packed = open_packed(&out).unwrap();
+    assert!(packed.open("demo/image.tar.zst").is_some());
+    assert_eq!(packed.len("demo/image.tar.zst"), Some(100_000));
+}

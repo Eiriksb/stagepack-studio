@@ -1,0 +1,370 @@
+//! The recipe a talk's demo is made from: `demo/Containerfile`, or else `demo/Dockerfile`, and the
+//! files beside it. Its hash says which recipe a packed image was made from.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+use slides_engine::{DEMO_IMAGE, FolderFiles, MAX_FILE_BYTES, TalkFiles, open_packed};
+
+pub const OVER_SIZE: &str = "The demo folder is over 256 MB, not counting its packed image.";
+pub const OVER_FILES: &str = "The demo folder has over 1,000 files.";
+pub const HOLDS_A_LINK: &str = "The demo folder holds a link, which isn't allowed. Copy the file in instead.";
+pub const OUT_OF_DATE: &str = "The packed demo image was made from an older recipe. Prepare demo and Pack for travel again.";
+pub const IMAGE_OVER_4_GB: &str = "The packed demo image is over 4 GB.";
+pub const NOT_THE_RECIPES_IMAGE: &str = "The packed demo image isn't the one its recipe makes.";
+pub const IMAGE_JSON_UNREADABLE: &str = "The packed demo image's image.json can't be read.";
+pub const IMAGE_SIZE_DIFFERS: &str = "The packed demo image isn't the size its image.json says.";
+pub const STOPPED: &str = "It was stopped before it was done.";
+
+/// The most files the recipe's folder can hold.
+pub const MAX_FILES: usize = 1000;
+/// The most bytes the recipe's folder can hold.
+pub const MAX_BYTES: u64 = MAX_FILE_BYTES;
+
+const IMAGE_JSON: &str = "image.json";
+const IMAGE_ARCHIVE: &str = "image.tar.zst";
+
+/// A talk's recipe: its file, its text, the images it builds from, and its hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recipe {
+    /// The `Containerfile` or `Dockerfile`.
+    pub file: PathBuf,
+    pub text: String,
+    /// Each `FROM` line, trimmed, in order.
+    pub from: Vec<String>,
+    pub hash: [u8; 32],
+    /// The talk's folder, which holds `demo/`.
+    root: PathBuf,
+}
+
+/// A file of the recipe: its path relative to `demo/`, `/`-separated, and where it is.
+struct Found {
+    name: String,
+    path: PathBuf,
+    len: u64,
+}
+
+/// A link of any kind: a symbolic link, a junction, or on Unix a second name for a file.
+fn is_link(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.is_file() && metadata.nlink() > 1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `name`, relative to `demo/`, is the packed image or what says about it.
+fn is_image_file(name: &str) -> bool {
+    name == IMAGE_JSON || name == IMAGE_ARCHIVE
+}
+
+/// The recipe's files, sorted by path, looked at without following a link, and held to the
+/// limits as they are met. Nothing is read.
+fn walk(demo: &Path) -> Result<Vec<Found>, String> {
+    fn go(dir: &Path, prefix: &str, found: &mut Vec<Found>, bytes: &mut u64) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("The demo folder can't be read: {e}."))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("The demo folder can't be read: {e}."))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "The demo folder holds a file whose name isn't text.".to_string())?;
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("The demo folder can't be read: {e}."))?;
+            let relative = format!("{prefix}{name}");
+            let image = prefix.is_empty() && is_image_file(&name);
+            if metadata.file_type().is_symlink() || (!image && is_link(&metadata)) {
+                return Err(HOLDS_A_LINK.to_string());
+            }
+            if metadata.is_dir() {
+                go(&path, &format!("{relative}/"), found, bytes)?;
+            } else if metadata.is_file() {
+                if image {
+                    continue;
+                }
+                *bytes = bytes.saturating_add(metadata.len());
+                if *bytes > MAX_BYTES {
+                    return Err(OVER_SIZE.to_string());
+                }
+                found.push(Found { name: relative, path, len: metadata.len() });
+                if found.len() > MAX_FILES {
+                    return Err(OVER_FILES.to_string());
+                }
+            } else {
+                return Err(HOLDS_A_LINK.to_string());
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    go(demo, "", &mut found, &mut 0)?;
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// The `demo/` folder under `root`, if there is one, and not a link.
+fn demo_folder(root: &Path) -> Result<Option<PathBuf>, String> {
+    let demo = root.join("demo");
+    match std::fs::symlink_metadata(&demo) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HOLDS_A_LINK.to_string()),
+        Ok(metadata) if metadata.is_dir() => Ok(Some(demo)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("The demo folder can't be read: {e}.")),
+    }
+}
+
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+impl Recipe {
+    /// The recipe of the talk whose folder is `files_root`, or `None` if it has no
+    /// `demo/Containerfile` or `demo/Dockerfile`. A folder over the limits or holding a link is
+    /// refused with one sentence.
+    pub fn find(files_root: &Path) -> Result<Option<Recipe>, String> {
+        let Some(demo) = demo_folder(files_root)? else {
+            return Ok(None);
+        };
+        let Some(file) = ["Containerfile", "Dockerfile"].iter().map(|name| demo.join(name)).find(|path| is_plain_file(path)) else {
+            return Ok(None);
+        };
+        let found = walk(&demo)?;
+        let mut hash = Sha256::new();
+        let mut text = Vec::new();
+        for item in &found {
+            hash.update(item.name.as_bytes());
+            hash.update([0u8]);
+            hash.update(item.len.to_le_bytes());
+            let mut reader = std::fs::File::open(&item.path)
+                .map_err(|e| format!("The demo folder can't be read: {e}."))?
+                .take(item.len.saturating_add(1));
+            let mut seen = 0u64;
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let n = reader.read(&mut buffer).map_err(|e| format!("The demo folder can't be read: {e}."))?;
+                if n == 0 {
+                    break;
+                }
+                seen += n as u64;
+                if seen > item.len {
+                    return Err("The demo folder changed while it was read.".to_string());
+                }
+                hash.update(&buffer[..n]);
+                if item.path == file {
+                    text.extend_from_slice(&buffer[..n]);
+                }
+            }
+            if seen != item.len {
+                return Err("The demo folder changed while it was read.".to_string());
+            }
+        }
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let from = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.get(..4).is_some_and(|word| word.eq_ignore_ascii_case("from")) && line[4..].starts_with(char::is_whitespace)
+            })
+            .map(str::to_string)
+            .collect();
+        Ok(Some(Recipe { file, text, from, hash: hash.finalize().into(), root: files_root.to_path_buf() }))
+    }
+
+    /// The image's tag: `stagepack-demo:` and the first 16 hex digits of the hash.
+    pub fn tag(&self) -> String {
+        format!("stagepack-demo:{}", &self.hex()[..16])
+    }
+
+    /// The whole hash, as 64 hex digits.
+    pub fn hex(&self) -> String {
+        self.hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Copies the recipe's files, without the packed image, into `to` (made if it's missing),
+    /// to be the build's context. Stopping when `stop` is set leaves what was copied so far.
+    pub fn copy_context(&self, to: &Path, stop: &AtomicBool) -> Result<(), String> {
+        let demo = demo_folder(&self.root)?.ok_or_else(|| "The demo folder is gone.".to_string())?;
+        std::fs::create_dir_all(to).map_err(|e| format!("The demo files couldn't be copied: {e}."))?;
+        for item in walk(&demo)? {
+            if stop.load(Ordering::SeqCst) {
+                return Err(STOPPED.to_string());
+            }
+            let target = to.join(&item.name);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("The demo files couldn't be copied: {e}."))?;
+            }
+            std::fs::copy(&item.path, &target).map_err(|e| format!("The demo files couldn't be copied: {e}."))?;
+        }
+        Ok(())
+    }
+}
+
+/// What `demo/image.json` says of the packed image.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Packed {
+    /// The hash, in 64 hex digits, of the recipe the image was made from.
+    pub recipe: String,
+    /// The image's length in bytes, as compressed.
+    pub bytes: u64,
+}
+
+impl Packed {
+    /// What the packed image of the talk in `files_root` says of itself, or `None` if it has no
+    /// `demo/image.json`.
+    pub fn read(files_root: &Path) -> Result<Option<Packed>, String> {
+        Packed::from_files(&FolderFiles::new(files_root.to_path_buf()))
+    }
+
+    /// The same, from any talk's files, a packed talk's among them.
+    pub fn from_files(files: &dyn TalkFiles) -> Result<Option<Packed>, String> {
+        let Some(json) = files.read("demo/image.json") else {
+            return Ok(None);
+        };
+        let packed: Packed = serde_json::from_slice(&json).map_err(|_| IMAGE_JSON_UNREADABLE.to_string())?;
+        let hex = packed.recipe.len() == 64 && packed.recipe.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !hex {
+            return Err(IMAGE_JSON_UNREADABLE.to_string());
+        }
+        if let Some(len) = files.len(DEMO_IMAGE) {
+            if len > slides_engine::MAX_LARGE_FILE {
+                return Err(IMAGE_OVER_4_GB.to_string());
+            }
+            if len != packed.bytes {
+                return Err(IMAGE_SIZE_DIFFERS.to_string());
+            }
+        }
+        Ok(Some(packed))
+    }
+}
+
+/// Whether a talk carries a packed image, and whether it is for this recipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFile {
+    None,
+    Current,
+    OutOfDate,
+}
+
+pub fn image_state(recipe: &Recipe, packed: Option<&Packed>) -> ImageFile {
+    match packed {
+        None => ImageFile::None,
+        Some(packed) if packed.recipe == recipe.hex() => ImageFile::Current,
+        Some(_) => ImageFile::OutOfDate,
+    }
+}
+
+/// Unpacks only the `demo/` folder of the packed talk at `sptx` into `to`, without the packed
+/// image and its `image.json`, so that `Recipe::find(to)` gives the hash the talk's folder would.
+/// `to` must be missing or empty. A failure or a stop leaves `to` as it was.
+pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), String> {
+    let files = open_packed(sptx).map_err(|e| e.to_string())?;
+    let existed = match std::fs::read_dir(to) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err("The folder for the demo files isn't empty.".to_string());
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("The demo files couldn't be unpacked: {e}.")),
+    };
+    let result = (|| -> Result<(), String> {
+        let io = |e: std::io::Error| format!("The demo files couldn't be unpacked: {e}.");
+        std::fs::create_dir_all(to).map_err(io)?;
+        for name in files.names() {
+            let Some(inside) = name.strip_prefix("demo/") else { continue };
+            if is_image_file(inside) {
+                continue;
+            }
+            // Names in a pack are checked when it opens: never absolute, never climbing out.
+            let target = to.join(&name);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(io)?;
+            }
+            let mut out = std::fs::File::create(&target).map_err(io)?;
+            files.copy_entry(&name, &mut out, &|_, _| {}, stop).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        if existed {
+            if let Ok(entries) = std::fs::read_dir(to) {
+                for entry in entries.flatten() {
+                    let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
+                }
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(to);
+        }
+    }
+    result
+}
+
+/// What is wrong with the demo of the talk in the folder `folder`, as `check` says it: the
+/// recipe's refusals, and that its packed image is out of date. Nothing for a talk without one.
+pub fn folder_problems(folder: &Path) -> Vec<String> {
+    problems_with(Recipe::find(folder), Packed::read(folder))
+}
+
+/// The same for the packed talk at `sptx`.
+pub fn packed_problems(sptx: &Path) -> Vec<String> {
+    let Ok(files) = open_packed(sptx) else {
+        return Vec::new();
+    };
+    let Some(scratch) = Scratch::make() else {
+        return Vec::new();
+    };
+    let found = match unpack_demo(sptx, &scratch.0.join("talk"), &AtomicBool::new(false)) {
+        Ok(()) => Recipe::find(&scratch.0.join("talk")),
+        Err(e) => Err(e),
+    };
+    problems_with(found, Packed::from_files(&files))
+}
+
+fn problems_with(found: Result<Option<Recipe>, String>, packed: Result<Option<Packed>, String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let recipe = match found {
+        Ok(recipe) => recipe,
+        Err(sentence) => {
+            problems.push(sentence);
+            None
+        }
+    };
+    match (&recipe, packed) {
+        (Some(recipe), Ok(packed)) if image_state(recipe, packed.as_ref()) == ImageFile::OutOfDate => problems.push(OUT_OF_DATE.to_string()),
+        (_, Err(sentence)) => problems.push(sentence),
+        _ => {}
+    }
+    problems
+}
+
+/// A folder made to unpack into, removed when this goes.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn make() -> Option<Scratch> {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let count = MADE.fetch_add(1, Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        let folder = std::env::temp_dir().join(format!("stagepack-demo-{}-{nanos}-{count}", std::process::id()));
+        std::fs::create_dir(&folder).ok()?;
+        Some(Scratch(folder))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

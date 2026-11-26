@@ -67,6 +67,10 @@ pub fn check(talk: &mut OpenTalk, permissions: &BuildPermissions) -> Checked {
         // As the window's build bar says it: what's needed, or that this copy can't.
         talk_problems.push(if compiler.is_some() { NEEDS_BUILDING } else { NO_COMPILER }.to_string());
     }
+    talk_problems.extend(match &talk.place {
+        TalkPlace::Folder(folder) => crate::demo::recipe::folder_problems(folder),
+        TalkPlace::Packed(file) => crate::demo::recipe::packed_problems(file),
+    });
 
     let slides = (0..talk.deck.talk().slides.len())
         .filter_map(|index| {

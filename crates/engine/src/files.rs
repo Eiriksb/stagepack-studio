@@ -19,15 +19,22 @@ pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// whole: they're opened and read in pieces, and moved as files.
 pub const MAX_LARGE_FILE: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The demo's packed image, the one file outside `assets/` that is a large kind.
+pub const DEMO_IMAGE: &str = "demo/image.tar.zst";
+
 /// The endings of the kinds of file that can be large, in `assets/`.
 const LARGE_KINDS: [&str; 5] = ["mp4", "m4v", "mov", "glb", "ply"];
 
 /// Whether `path` is a file of a kind that can be large, a video or a model, which is opened
-/// rather than read and stored in a pack as it is: told by its ending, in `assets/`.
+/// rather than read and stored in a pack as it is: told by its ending, in `assets/`, or by being
+/// the demo's packed image, `demo/image.tar.zst`.
 pub fn is_large_kind(path: &str) -> bool {
     let Some(path) = crate::packed::normalise(path) else {
         return false;
     };
+    if path == DEMO_IMAGE {
+        return true;
+    }
     let Some(ending) = path.strip_prefix("assets/").and_then(|rest| rest.rsplit_once('.')).map(|(_, ending)| ending) else {
         return false;
     };
