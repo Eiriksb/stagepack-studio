@@ -2,7 +2,10 @@
 //! talk uses. A packed file is untrusted input, so it is checked when it opens (names, sizes,
 //! count) and read in bounded pieces afterwards.
 
-use crate::files::{FolderFiles, MAX_FILE_BYTES, MAX_LARGE_FILE, ReadSeek, TalkFiles, is_large_kind};
+use crate::files::{
+    DEMO_HOLDS_A_LINK, DEMO_IMAGE, DEMO_IMAGE_JSON, DEMO_MAX_BYTES, DEMO_MAX_FILES, DEMO_OVER_FILES, DEMO_OVER_SIZE, FolderFiles, MAX_FILE_BYTES, MAX_LARGE_FILE, ReadSeek,
+    TalkFiles, is_large_kind,
+};
 use crate::MAX_INDEX_BYTES;
 use slides_components::{BuildIndex, INDEX_FILE};
 use slides_format::{Block, Talk, parse_talk};
@@ -62,6 +65,8 @@ pub enum PackError {
     InsideTheTalk,
     /// A file was to be added to a talk that has a different one by that name.
     NameTaken(String),
+    /// The talk's `demo/` folder is over its limits, or holds a link: the sentence that says so.
+    Demo(&'static str),
     /// A write was asked to stop before it was done, and what it had written was taken away.
     Stopped,
     Io(std::io::Error),
@@ -81,6 +86,7 @@ impl fmt::Display for PackError {
             PackError::Corrupt(what) => write!(f, "This file is damaged or isn't a talk: {what}."),
             PackError::InsideTheTalk => write!(f, "A talk can't be saved inside its own folder. Choose a place outside it."),
             PackError::NameTaken(_) => write!(f, "This talk already has a different file with that name."),
+            PackError::Demo(why) => write!(f, "{why}"),
             PackError::Stopped => write!(f, "It was stopped before it was done, and nothing was changed."),
             PackError::Io(e) => write!(f, "The file couldn't be read or written: {e}."),
         }
@@ -755,6 +761,10 @@ fn collect(
     let mut found = vec![(SLIDES_NAME.to_string(), slides)];
     for name in PACKED_FOLDERS {
         let path = folder.join(name);
+        if name == "demo" {
+            found.extend(demo_files(&path)?);
+            continue;
+        }
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_symlink() => skipped.push(name.to_string()),
             Ok(m) if m.is_dir() => walk(&path, &format!("{name}/"), &mut found, skipped)?,
@@ -765,6 +775,63 @@ fn collect(
     }
     found.sort();
     skipped.sort();
+    Ok(found)
+}
+
+/// The files of the talk's `demo/` folder at `demo`, to be packed: none unless it holds a recipe,
+/// `Containerfile` or `Dockerfile`, as a file; then all of them, held to the demo's limits (not
+/// counting its packed image and `image.json`), and refused if any is a link.
+fn demo_files(demo: &Path) -> Result<Vec<(String, std::path::PathBuf)>, PackError> {
+    /// What is counted so far: bytes and files.
+    struct Counted(u64, usize);
+    fn walk(dir: &Path, prefix: &str, found: &mut Vec<(String, std::path::PathBuf)>, counted: &mut Counted) -> Result<(), PackError> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+                return Err(PackError::UnsafeName(format!("{prefix}{}", entry.file_name().to_string_lossy())));
+            };
+            let name = format!("{prefix}{file_name}");
+            let metadata = std::fs::symlink_metadata(&path)?;
+            let kind = metadata.file_type();
+            if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
+                return Err(PackError::Demo(DEMO_HOLDS_A_LINK));
+            }
+            if !safe_name(&name) {
+                return Err(PackError::UnsafeName(name));
+            }
+            if kind.is_dir() {
+                walk(&path, &format!("{name}/"), found, counted)?;
+                continue;
+            }
+            if name != DEMO_IMAGE && name != DEMO_IMAGE_JSON {
+                counted.0 += metadata.len();
+                counted.1 += 1;
+                if counted.0 > DEMO_MAX_BYTES {
+                    return Err(PackError::Demo(DEMO_OVER_SIZE));
+                }
+                if counted.1 > DEMO_MAX_FILES {
+                    return Err(PackError::Demo(DEMO_OVER_FILES));
+                }
+            }
+            found.push((name, path));
+        }
+        Ok(())
+    }
+
+    match std::fs::symlink_metadata(demo) {
+        Ok(m) if m.file_type().is_symlink() => return Err(PackError::Demo(DEMO_HOLDS_A_LINK)),
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    }
+    let is_recipe = |name: &str| std::fs::symlink_metadata(demo.join(name)).is_ok_and(|m| m.file_type().is_file());
+    if !is_recipe("Containerfile") && !is_recipe("Dockerfile") {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    walk(demo, "demo/", &mut found, &mut Counted(0, 0))?;
     Ok(found)
 }
 

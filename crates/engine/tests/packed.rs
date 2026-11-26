@@ -1896,6 +1896,7 @@ fn a_4_gb_packed_image_is_a_large_kind() {
     let dir = talk_folder();
     let image = vec![7u8; 100_000];
     std::fs::create_dir_all(dir.path().join("demo")).unwrap();
+    std::fs::write(dir.path().join("demo/Containerfile"), b"FROM alpine:3\n").unwrap();
     std::fs::write(dir.path().join("demo/image.tar.zst"), &image).unwrap();
     std::fs::write(dir.path().join("demo/image.json"), b"{}").unwrap();
     let out = dir.path().join("talk.sptx");
@@ -1908,4 +1909,61 @@ fn a_4_gb_packed_image_is_a_large_kind() {
     let packed = open_packed(&out).unwrap();
     assert!(packed.open("demo/image.tar.zst").is_some());
     assert_eq!(packed.len("demo/image.tar.zst"), Some(100_000));
+}
+
+#[test]
+fn a_demo_folder_without_a_recipe_is_not_packed() {
+    let dir = talk_folder();
+    std::fs::create_dir_all(dir.path().join("demo/bin")).unwrap();
+    std::fs::write(dir.path().join("demo/bin/run.sh"), b"echo hi\n").unwrap();
+    std::fs::write(dir.path().join("demo/image.json"), b"{}").unwrap();
+    let out = dir.path().join("talk.sptx");
+    pack_folder(dir.path(), &out, "0.1.0").unwrap();
+    let names = open_packed(&out).unwrap().names();
+    assert!(!names.iter().any(|name| name.starts_with("demo/")), "{names:?}");
+    // A Dockerfile is a recipe too.
+    std::fs::write(dir.path().join("demo/Dockerfile"), b"FROM alpine:3\n").unwrap();
+    pack_folder(dir.path(), &out, "0.1.0").unwrap();
+    let names = open_packed(&out).unwrap().names();
+    assert!(names.contains(&"demo/Dockerfile".to_string()) && names.contains(&"demo/bin/run.sh".to_string()), "{names:?}");
+}
+
+#[test]
+fn a_demo_folder_is_held_to_its_limits_when_packed() {
+    assert_eq!(DEMO_OVER_FILES, "The demo folder has over 1,000 files.");
+    assert_eq!(DEMO_OVER_SIZE, "The demo folder is over 256 MB, not counting its packed image.");
+    assert_eq!(DEMO_HOLDS_A_LINK, "The demo folder holds a link, which isn't allowed. Copy the file in instead.");
+    let dir = talk_folder();
+    let demo = dir.path().join("demo");
+    std::fs::create_dir_all(demo.join("many")).unwrap();
+    std::fs::write(demo.join("Containerfile"), b"FROM alpine:3\n").unwrap();
+    for n in 0..1000 {
+        std::fs::write(demo.join(format!("many/{n}")), b"x").unwrap();
+    }
+    let out = dir.path().join("talk.sptx");
+    let said = pack_folder(dir.path(), &out, "0.1.0").err().map(|e| e.to_string());
+    assert_eq!(said.as_deref(), Some(DEMO_OVER_FILES));
+    assert!(!out.exists());
+    // Its packed image and image.json aren't counted.
+    std::fs::remove_file(demo.join("many/0")).unwrap();
+    std::fs::write(demo.join("image.tar.zst"), b"z").unwrap();
+    std::fs::write(demo.join("image.json"), b"{}").unwrap();
+    pack_folder(dir.path(), &out, "0.1.0").unwrap();
+    // Over 256 MB, told from the sizes, not read.
+    std::fs::remove_dir_all(demo.join("many")).unwrap();
+    let big = std::fs::File::create(demo.join("big")).unwrap();
+    big.set_len(200 * 1024 * 1024).unwrap();
+    let big = std::fs::File::create(demo.join("big2")).unwrap();
+    big.set_len(57 * 1024 * 1024).unwrap();
+    let said = pack_folder(dir.path(), &out, "0.1.0").err().map(|e| e.to_string());
+    assert_eq!(said.as_deref(), Some(DEMO_OVER_SIZE));
+    std::fs::remove_file(demo.join("big")).unwrap();
+    std::fs::remove_file(demo.join("big2")).unwrap();
+    // A link of any kind.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("slides.md"), demo.join("linked")).unwrap();
+        let said = pack_folder(dir.path(), &out, "0.1.0").err().map(|e| e.to_string());
+        assert_eq!(said.as_deref(), Some(DEMO_HOLDS_A_LINK));
+    }
 }

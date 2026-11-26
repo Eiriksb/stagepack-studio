@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use slides_engine::{DEMO_IMAGE, FolderFiles, MAX_FILE_BYTES, TalkFiles, open_packed};
+use slides_engine::{DEMO_IMAGE, DEMO_MAX_BYTES, DEMO_MAX_FILES, FolderFiles, TalkFiles, open_packed};
 
-pub const OVER_SIZE: &str = "The demo folder is over 256 MB, not counting its packed image.";
-pub const OVER_FILES: &str = "The demo folder has over 1,000 files.";
-pub const HOLDS_A_LINK: &str = "The demo folder holds a link, which isn't allowed. Copy the file in instead.";
+/// The same sentences a pack refuses a `demo/` folder with.
+pub const OVER_SIZE: &str = slides_engine::DEMO_OVER_SIZE;
+pub const OVER_FILES: &str = slides_engine::DEMO_OVER_FILES;
+pub const HOLDS_A_LINK: &str = slides_engine::DEMO_HOLDS_A_LINK;
 pub const OUT_OF_DATE: &str = "The packed demo image was made from an older recipe. Prepare demo and Pack for travel again.";
 pub const IMAGE_OVER_4_GB: &str = "The packed demo image is over 4 GB.";
 pub const NOT_THE_RECIPES_IMAGE: &str = "The packed demo image isn't the one its recipe makes.";
@@ -21,9 +22,9 @@ pub const NOT_A_RECIPE_FILE: &str = "The demo folder has a folder called Contain
 pub const STOPPED: &str = "It was stopped before it was done.";
 
 /// The most files the recipe's folder can hold.
-pub const MAX_FILES: usize = 1000;
+pub const MAX_FILES: usize = DEMO_MAX_FILES;
 /// The most bytes the recipe's folder can hold.
-pub const MAX_BYTES: u64 = MAX_FILE_BYTES;
+pub const MAX_BYTES: u64 = DEMO_MAX_BYTES;
 
 const IMAGE_JSON: &str = "image.json";
 const IMAGE_ARCHIVE: &str = "image.tar.zst";
@@ -193,6 +194,13 @@ impl Recipe {
     /// The image's tag: `stagepack-demo:` and the first 16 hex digits of the hash.
     pub fn tag(&self) -> String {
         format!("stagepack-demo:{}", &self.hex()[..16])
+    }
+
+    /// The tag of the image loaded from the packed image whose sha256 is `archive`: the built
+    /// tag, `-` and the first 16 hex digits of the archive's sha256. Only a load makes it, and a
+    /// load never makes the built tag, so an image built here is never taken for one brought in.
+    pub fn loaded_tag(&self, archive: &str) -> String {
+        format!("{}-{}", self.tag(), archive.get(..16).unwrap_or(archive))
     }
 
     /// The whole hash, as 64 hex digits.
@@ -476,24 +484,57 @@ impl Drop for Scratch {
 }
 
 /// A file written to, up to a number of bytes; more is an error.
-struct Capped {
-    out: std::fs::File,
+struct Capped<W = std::fs::File> {
+    out: W,
     left: u64,
     /// Set when a write was refused for going over.
     over: bool,
 }
 
-impl std::io::Write for Capped {
+impl<W: std::io::Write> std::io::Write for Capped<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() as u64 > self.left {
             self.over = true;
             return Err(std::io::Error::other(OVER_SIZE));
         }
-        self.left -= bytes.len() as u64;
-        self.out.write(bytes)
+        // Only what was written is counted: a short write leaves the rest to be written again.
+        let written = self.out.write(bytes)?;
+        self.left -= written as u64;
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.out.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Capped;
+    use std::io::Write as _;
+
+    /// Takes at most one byte at a time, as a short write does.
+    struct Short(Vec<u8>);
+
+    impl std::io::Write for Short {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend(bytes.iter().take(1));
+            Ok(bytes.len().min(1))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_short_write_counts_only_what_was_written() {
+        let mut capped = Capped { out: Short(Vec::new()), left: 4, over: false };
+        capped.write_all(b"abcd").unwrap();
+        assert_eq!(capped.out.0, b"abcd");
+        assert_eq!(capped.left, 0);
+        assert!(!capped.over);
+        assert!(capped.write_all(b"e").is_err());
+        assert!(capped.over);
     }
 }

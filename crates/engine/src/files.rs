@@ -21,6 +21,16 @@ pub const MAX_LARGE_FILE: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The demo's packed image, the one file outside `assets/` that is a large kind.
 pub const DEMO_IMAGE: &str = "demo/image.tar.zst";
+/// What the packed image says of itself, beside it.
+pub const DEMO_IMAGE_JSON: &str = "demo/image.json";
+
+/// The most the `demo/` folder may hold, not counting its packed image and `image.json`.
+pub const DEMO_MAX_BYTES: u64 = MAX_FILE_BYTES;
+pub const DEMO_MAX_FILES: usize = 1000;
+/// The refusals of a `demo/` folder over its limits, one sentence each.
+pub const DEMO_OVER_SIZE: &str = "The demo folder is over 256 MB, not counting its packed image.";
+pub const DEMO_OVER_FILES: &str = "The demo folder has over 1,000 files.";
+pub const DEMO_HOLDS_A_LINK: &str = "The demo folder holds a link, which isn't allowed. Copy the file in instead.";
 
 /// The endings of the kinds of file that can be large, in `assets/`.
 const LARGE_KINDS: [&str; 5] = ["mp4", "m4v", "mov", "glb", "ply"];

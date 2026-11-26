@@ -251,8 +251,13 @@ fn check_says_the_packed_image_is_out_of_date() {
         demo_file(&talk, &format!("many/{i}"), b"");
     }
     assert!(checked(&talk).contains(&OVER_FILES.to_string()));
+    // Such a folder isn't packed: the pack is refused with the same sentence.
     let packed_over = dir.path().join("over.sptx");
-    slides_engine::pack_folder(&talk, &packed_over, "0.1.0").unwrap();
+    assert_eq!(slides_engine::pack_folder(&talk, &packed_over, "0.1.0").err().map(|e| e.to_string()).as_deref(), Some(OVER_FILES));
+    // A pack made some other way, with that many, is told of all the same.
+    let mut files: Vec<(String, Vec<u8>)> = vec![("demo/Containerfile".to_string(), b"FROM alpine:3.19\n".to_vec())];
+    files.extend((0..1001).map(|i| (format!("demo/many/{i}"), Vec::new())));
+    slides_engine::pack_new(&packed_over, "# T\n", "0.1.0", &files).unwrap();
     assert!(checked(&packed_over).contains(&OVER_FILES.to_string()));
 }
 
