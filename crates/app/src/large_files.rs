@@ -165,9 +165,13 @@ pub fn ask_to_copy(count: usize, bytes: u64) -> String {
 
 /// What a paste asks before it copies `count` files, called `noun`, `bytes` in all, into the talk.
 pub fn ask_to_copy_of(count: usize, bytes: u64, noun: &str) -> String {
-    let megabytes = bytes.saturating_add(500_000) / 1_000_000;
     let files = if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") };
-    format!("Copy {files}, {} MB, into this presentation?", megabytes.max(1))
+    format!("Copy {files}, {}, into this presentation?", megabyte_words(bytes))
+}
+
+/// `bytes` in whole megabytes, at least one: *123 MB*. The size questions say it this way.
+pub fn megabyte_words(bytes: u64) -> String {
+    format!("{} MB", (bytes.saturating_add(500_000) / 1_000_000).max(1))
 }
 
 /// What files of `kinds` are called, in one word: their kind's if they're all of one, otherwise a

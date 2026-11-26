@@ -1343,3 +1343,63 @@ fn a_program_is_started_from_one_place_and_it_asks() {
     let made = &door[door.find("pub fn permit").unwrap()..door.find("pub fn start_after_yes").unwrap()];
     assert!(made.find("decide(").unwrap() < made.find("Permit {").unwrap());
 }
+
+#[test]
+fn stored_permissions_from_before_h2_still_load() {
+    let folder = tempfile::tempdir().unwrap();
+    let canonical = folder.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("terminal-permissions.json");
+    // A file with no `containers`, as the app wrote it before.
+    let old = serde_json::json!({ "always_run": [{ "folder": canonical, "command": ["/bin/sh"] }] });
+    std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+    let mut remembered = permissions_in(scratch.path());
+    assert!(remembered.always(folder.path(), &words(&["/bin/sh"])));
+    let hash = "ab".repeat(32);
+    let talk = TalkFolder::of(&TalkPlace::Folder(folder.path().to_path_buf())).unwrap();
+    assert!(!remembered.always_container(&talk, &hash));
+
+    remembered.remember_container(&talk, &hash).unwrap();
+    let again = permissions_in(scratch.path());
+    assert!(again.always_container(&talk, &hash), "kept for the folder and the hash");
+    assert!(!again.always_container(&talk, &"cd".repeat(32)), "another hash is another yes");
+    assert!(again.always(folder.path(), &words(&["/bin/sh"])), "what was there is kept");
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(written["containers"].as_array().map(Vec::len), Some(1), "{written}");
+    // Remembering a command keeps the container's yes.
+    let mut more = permissions_in(scratch.path());
+    let sh = plan(&TalkPlace::Folder(folder.path().to_path_buf()), &words(&["cat"])).unwrap();
+    more.remember(sh.folder().unwrap(), sh.key().command()).unwrap();
+    assert!(permissions_in(scratch.path()).always_container(&talk, &hash));
+}
+
+#[test]
+fn a_yes_for_a_container_is_its_own_and_may_use_follows_it() {
+    use stagepack_studio::demo::may_use;
+    use stagepack_studio::demo::recipe::Recipe;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("demo")).unwrap();
+    std::fs::write(folder.path().join("demo/Containerfile"), "FROM scratch\n").unwrap();
+    let recipe = Recipe::find(folder.path()).unwrap().unwrap();
+    let talk = TalkPlace::Folder(folder.path().to_path_buf());
+    let scratch = tempfile::tempdir().unwrap();
+    let mut remembered = permissions_in(scratch.path());
+
+    let mut session = SessionYes::new();
+    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Ask);
+    session.allow_container_for_tests(&recipe.hex());
+    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Run);
+    session.refuse_container_for_tests(&recipe.hex());
+    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Refused);
+
+    // A packed talk is asked each session; an untitled one has no demo at all.
+    let packed = TalkPlace::Packed(folder.path().join("talk.sptx"));
+    assert_eq!(may_use(&packed, &recipe, &SessionYes::new(), &remembered), Decision::Ask);
+    let untitled = TalkPlace::Untitled(UntitledId::random());
+    assert_eq!(may_use(&untitled, &recipe, &SessionYes::new(), &remembered), Decision::Refused);
+
+    // A remembered yes covers the folder, and a yes to a command doesn't touch it.
+    remembered.remember_container(&TalkFolder::of(&talk).unwrap(), &recipe.hex()).unwrap();
+    assert_eq!(may_use(&talk, &recipe, &SessionYes::new(), &remembered), Decision::Run);
+    assert_eq!(may_use(&packed, &recipe, &SessionYes::new(), &remembered), Decision::Ask);
+}

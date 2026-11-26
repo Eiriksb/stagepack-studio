@@ -38,7 +38,9 @@ use crate::markdown_panel::MarkdownPanel;
 use crate::notes_panel::{
     NOTES_HEIGHT, NOTES_MAX_HEIGHT, NOTES_MIN_HEIGHT, NotesEdited, NotesFocused, NotesPanel,
 };
-use crate::live_terminal::{Decision, LiveTerminals, Plan, RunAnswer, RunPermissions, RunQuestion, SessionYes, ask_to_run, may_run, plan};
+use crate::demo::ask::{Before, DemoQuestion, ask_demo};
+use crate::demo::recipe::Recipe;
+use crate::live_terminal::{Decision, LiveTerminals, Plan, RunAnswer, RunPermissions, RunQuestion, SessionYes, TalkFolder, ask_to_run, may_run, plan};
 use crate::permissions::BuildPermissions;
 use crate::present_view::{self, Presentation};
 use crate::recovery::{Found, NotTaken, Recovery};
@@ -983,6 +985,65 @@ impl WorkspaceView {
         }
         // A button asked: a yes goes on to its text.
         self.button_run_answered(plan, window, cx);
+        cx.notify();
+    }
+
+    /// What may be done about using the talk's container, made from `recipe`, for this talk now.
+    pub fn demo_decision(&self, recipe: &Recipe, cx: &App) -> Decision {
+        let Some(document) = &self.document else {
+            return Decision::Refused;
+        };
+        let none = RunPermissions::load(PathBuf::new());
+        let remembered = self.run_permissions.as_ref().unwrap_or(&none);
+        crate::demo::may_use(document.read(cx).place(), recipe, &self.run_yes, remembered)
+    }
+
+    /// Asks whether the talk's container, made from `recipe`, may be used, if it hasn't been said
+    /// yes or no to. This comes before anything of the talk's reaches the engine, even its
+    /// version. `packed_bytes` is the packed image's size, shown `before` a load. The answer is
+    /// kept for the session, and for *Always for this folder* in the app's own permissions. It
+    /// says whether the question was put: while another dialog is showing it isn't, and nothing
+    /// is recorded, so it can be asked again. This starts nothing: what starts the container asks
+    /// [`Self::demo_decision`] again.
+    pub fn ask_for_demo(&mut self, recipe: &Recipe, packed_bytes: Option<u64>, before: Before, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(document) = &self.document else {
+            return false;
+        };
+        if self.demo_decision(recipe, cx) != Decision::Ask {
+            return false;
+        }
+        let place = document.read(cx).place().clone();
+        let folder = TalkFolder::of(&place);
+        let question = DemoQuestion {
+            recipe: recipe.clone(),
+            packed_bytes,
+            folder: folder.as_ref().map(|folder| crate::live_terminal::spelled_plainly(folder.path())),
+            before,
+        };
+        let (view, hash) = (cx.weak_entity(), recipe.hex());
+        ask_demo(window, cx, question, move |answer, _, cx| {
+            let (hash, folder) = (hash.clone(), folder.clone());
+            view.update(cx, |view, cx| view.demo_answered(&hash, folder.as_ref(), answer, cx)).ok();
+        })
+    }
+
+    /// Takes in what was answered about using the container of the recipe with this hash.
+    fn demo_answered(&mut self, hash: &str, folder: Option<&TalkFolder>, answer: RunAnswer, cx: &mut Context<Self>) {
+        match answer {
+            RunAnswer::DontRun => self.run_yes.refuse_container(hash),
+            RunAnswer::Run => self.run_yes.allow_container(hash),
+            RunAnswer::Always => {
+                self.run_yes.allow_container(hash);
+                let kept = match (folder, &mut self.run_permissions) {
+                    (Some(folder), Some(permissions)) => permissions.remember_container(folder, hash).is_ok(),
+                    _ => false,
+                };
+                // A permission that can't be written is still a yes for this session.
+                if !kept {
+                    self.say("The permission couldn't be kept, so it's only for now.".to_string(), cx);
+                }
+            }
+        }
         cx.notify();
     }
 

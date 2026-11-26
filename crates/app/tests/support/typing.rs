@@ -143,7 +143,7 @@ pub fn open_brought_back(
 }
 
 /// Shows `talk` in a window, set up by `set_up` before anything is drawn.
-fn open_document(
+pub fn open_document(
     cx: &mut TestAppContext,
     talk: Document,
     folder: tempfile::TempDir,

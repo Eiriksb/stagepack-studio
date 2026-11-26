@@ -24,7 +24,7 @@ pub use live::{
 pub use permission::{
     Decision, MOST_TYPED_BYTES, Permit, Plan, RunKey, RunPermissions, SessionYes, TYPED_CONTROL, TYPED_HIDES, TYPED_TOO_LONG, TalkFolder, may_run, may_type, untypable, plain_drive_path, spelled_plainly, may_run_with_path, permit, plan, plan_with_path, start_after_yes,
 };
-pub(crate) use permission::{TypeKey, type_key};
+pub(crate) use permission::{TypeKey, hides, type_key};
 pub use resolve::{Program, resolve_program};
 #[cfg(feature = "test-hooks")]
 pub use resolve::forbid_for_tests;

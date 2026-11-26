@@ -42,6 +42,14 @@ struct RememberedTyped {
     text: String,
 }
 
+/// One container's yes remembered: the demo whose recipe has this hash, in this folder.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RememberedContainer {
+    folder: PathBuf,
+    /// The recipe's hash, as 64 hex digits.
+    recipe: String,
+}
+
 /// The file as it's written. A key it doesn't know is passed over when it's read, so a file
 /// written by a newer app reads here, and the `typed` an older app doesn't know is passed over by
 /// it. A key that's missing is empty.
@@ -51,6 +59,9 @@ struct Stored {
     always_run: Vec<Remembered>,
     #[serde(default)]
     typed: Vec<RememberedTyped>,
+    /// A file from before a talk could have a container has none.
+    #[serde(default)]
+    containers: Vec<RememberedContainer>,
 }
 
 impl Stored {
@@ -64,6 +75,11 @@ impl Stored {
         for known in &other.typed {
             if !self.typed.contains(known) {
                 self.typed.push(known.clone());
+            }
+        }
+        for known in &other.containers {
+            if !self.containers.contains(known) {
+                self.containers.push(known.clone());
             }
         }
     }
@@ -175,14 +191,27 @@ impl RunPermissions {
     /// Says from now on that `command` runs in `folder` without asking, and writes that down.
     pub fn remember(&mut self, folder: &TalkFolder, command: &[String]) -> io::Result<()> {
         let one = Remembered { folder: folder.0.canonicalize()?, command: command.to_vec() };
-        self.write_with(Stored { always_run: vec![one], typed: Vec::new() })
+        self.write_with(Stored { always_run: vec![one], ..Stored::default() })
     }
 
     /// Says from now on that `text` is typed without asking into a terminal running
     /// `terminal_command` in `folder`, and writes that down.
     pub fn remember_typed(&mut self, folder: &TalkFolder, text: &str, terminal_command: &[String]) -> io::Result<()> {
         let one = RememberedTyped { folder: folder.0.canonicalize()?, terminal_command: terminal_command.to_vec(), text: text.to_string() };
-        self.write_with(Stored { always_run: Vec::new(), typed: vec![one] })
+        self.write_with(Stored { typed: vec![one], ..Stored::default() })
+    }
+
+    /// Whether the demo whose recipe has the hash `recipe` (64 hex digits) is remembered for
+    /// `folder`.
+    pub fn always_container(&self, folder: &TalkFolder, recipe: &str) -> bool {
+        self.stored.containers.iter().any(|one| one.folder == folder.0 && one.recipe == recipe)
+    }
+
+    /// Says from now on that the demo whose recipe has the hash `recipe` runs in `folder` without
+    /// asking, and writes that down. Another recipe in the same folder is asked about again.
+    pub fn remember_container(&mut self, folder: &TalkFolder, recipe: &str) -> io::Result<()> {
+        let one = RememberedContainer { folder: folder.0.canonicalize()?, recipe: recipe.to_string() };
+        self.write_with(Stored { containers: vec![one], ..Stored::default() })
     }
 
     /// Writes the file with what it has, what this has, and `new`.
@@ -232,6 +261,10 @@ pub struct SessionYes {
     /// to type into it.
     typed_allowed: Vec<TypeKey>,
     typed_refused: Vec<TypeKey>,
+    /// The demo's container has its yes of its own, by the recipe's hash (64 hex digits): a yes
+    /// to it is never one to run a command on the host, nor the other way round.
+    container_allowed: Vec<String>,
+    container_refused: Vec<String>,
 }
 
 impl SessionYes {
@@ -275,6 +308,44 @@ impl SessionYes {
     /// Whether `key`, exactly, has been said no to.
     pub fn refused(&self, key: &RunKey) -> bool {
         self.refused.contains(key)
+    }
+
+    /// Whether the demo whose recipe has the hash `recipe` has been said yes to.
+    pub fn container_allowed(&self, recipe: &str) -> bool {
+        self.container_allowed.iter().any(|one| one == recipe)
+    }
+
+    /// Whether it has been said no to.
+    pub fn container_refused(&self, recipe: &str) -> bool {
+        self.container_refused.iter().any(|one| one == recipe)
+    }
+
+    /// Says yes to the demo whose recipe has the hash `recipe`, for the rest of the session.
+    pub(crate) fn allow_container(&mut self, recipe: &str) {
+        self.container_refused.retain(|one| one != recipe);
+        if !self.container_allowed(recipe) {
+            self.container_allowed.push(recipe.to_string());
+        }
+    }
+
+    /// Says no to it, for the rest of the session: it isn't asked again.
+    pub(crate) fn refuse_container(&mut self, recipe: &str) {
+        self.container_allowed.retain(|one| one != recipe);
+        if !self.container_refused(recipe) {
+            self.container_refused.push(recipe.to_string());
+        }
+    }
+
+    /// [`Self::allow_container`], for tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn allow_container_for_tests(&mut self, recipe: &str) {
+        self.allow_container(recipe);
+    }
+
+    /// [`Self::refuse_container`], for tests.
+    #[cfg(feature = "test-hooks")]
+    pub fn refuse_container_for_tests(&mut self, recipe: &str) {
+        self.refuse_container(recipe);
     }
 
     /// Says yes to typing what `key` is for, exactly, for the rest of the session.
@@ -431,7 +502,7 @@ const DEFAULT_IGNORABLE: &[(u32, u32)] = &[
 /// Whether `c` is one that can hide: one that is Default_Ignorable, the blank braille pattern, or
 /// by its general category a control, a format character, a line or paragraph separator, any
 /// space but the plain one, or a private-use or surrogate code point.
-pub(super) fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     use unicode_properties::{GeneralCategory as Category, UnicodeGeneralCategory as _};
     let code = c as u32;
     if code == 0x2800 || DEFAULT_IGNORABLE.iter().any(|&(first, last)| (first..=last).contains(&code)) {
