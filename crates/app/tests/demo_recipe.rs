@@ -362,3 +362,16 @@ fn a_packed_demo_over_the_limits_is_refused_before_anything_is_written() {
     assert!(scratch.join("demo/Containerfile").exists());
     assert!(!scratch.join("demo/image.tar.zst").exists());
 }
+
+#[test]
+fn an_honest_packed_demo_of_200_mb_unpacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let mut entries = vec![("demo/Containerfile".to_string(), b"FROM alpine:3\n".to_vec())];
+    entries.extend((0..2).map(|i| (format!("demo/big{i}"), vec![0u8; 100 * 1024 * 1024])));
+    let sptx = dir.path().join("honest.sptx");
+    pack_entries(&sptx, &entries);
+    unpack_demo(&sptx, &scratch, &AtomicBool::new(false)).unwrap();
+    assert_eq!(std::fs::metadata(scratch.join("demo/big1")).unwrap().len(), 100 * 1024 * 1024);
+    assert_eq!(Recipe::find(&scratch).unwrap().unwrap().from, ["FROM alpine:3"]);
+}

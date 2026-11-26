@@ -297,11 +297,12 @@ pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), Stri
     if wanted.len() > MAX_FILES {
         return Err(OVER_FILES.to_string());
     }
-    let mut budget = MAX_BYTES;
+    let mut stated = MAX_BYTES;
     for name in &wanted {
-        let size = files.len(name).unwrap_or(0);
-        budget = budget.checked_sub(size).ok_or_else(|| OVER_SIZE.to_string())?;
+        stated = stated.checked_sub(files.len(name).unwrap_or(0)).ok_or_else(|| OVER_SIZE.to_string())?;
     }
+    // What may still be written, in all: the whole limit less what has been.
+    let mut budget = MAX_BYTES;
     let result = (|| -> Result<(), String> {
         let io = |e: std::io::Error| format!("The demo files couldn't be unpacked: {e}.");
         std::fs::create_dir_all(to).map_err(io)?;
@@ -313,8 +314,12 @@ pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), Stri
             }
             let out = std::fs::File::create(&target).map_err(io)?;
             // A stated size can lie: no more is written than what is left of the budget.
-            let mut out = Capped { out, left: budget };
-            files.copy_entry(name, &mut out, &|_, _| {}, stop).map_err(|e| e.to_string())?;
+            let mut out = Capped { out, left: budget, over: false };
+            let copied = files.copy_entry(name, &mut out, &|_, _| {}, stop);
+            if out.over {
+                return Err(OVER_SIZE.to_string());
+            }
+            copied.map_err(|e| e.to_string())?;
             budget = out.left;
         }
         Ok(())
@@ -395,11 +400,14 @@ impl Drop for Scratch {
 struct Capped {
     out: std::fs::File,
     left: u64,
+    /// Set when a write was refused for going over.
+    over: bool,
 }
 
 impl std::io::Write for Capped {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() as u64 > self.left {
+            self.over = true;
             return Err(std::io::Error::other(OVER_SIZE));
         }
         self.left -= bytes.len() as u64;
