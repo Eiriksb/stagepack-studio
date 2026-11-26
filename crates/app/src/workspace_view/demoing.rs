@@ -217,8 +217,10 @@ impl WorkspaceView {
 
     /// The recipe is found: the work goes on with a yes, or asks for one.
     fn demo_looked(&mut self, job: DemoJob, looked: Arc<Looked>, window: &mut Window, cx: &mut Context<Self>) {
+        // A packed image said no to, or that failed to load, in this window is built past.
+        let load_refused = self.demo_load_refused.as_deref() == Some(looked.recipe.hex().as_str());
         let before = match (job, &looked.archive, &looked.packed) {
-            (DemoJob::Prepare, Some(archive), Some(packed)) => Before::Load { archive: archive.clone(), bytes: packed.bytes },
+            (DemoJob::Prepare, Some(archive), Some(packed)) if !load_refused => Before::Load { archive: archive.clone(), bytes: packed.bytes },
             (DemoJob::Prepare, _, _) => Before::Build,
             (DemoJob::Pack, _, _) => Before::Start,
         };
@@ -244,8 +246,12 @@ impl WorkspaceView {
         };
         match self.demo_decision(&looked.recipe, &before, None, cx) {
             Decision::Run => self.demo_run(job, looked, before, cx),
-            // Don't run: nothing is done, and nothing more said.
+            // Don't run: nothing is done, and nothing more said. Told no to the load, Prepare demo
+            // offers the build from now on.
             _ => {
+                if matches!(before, Before::Load { .. }) {
+                    self.demo_load_refused = Some(looked.recipe.hex());
+                }
                 self.demo_busy = false;
                 cx.notify();
             }
@@ -269,6 +275,7 @@ impl WorkspaceView {
             (DemoJob::Pack, _) => jobs::PACKING,
         };
         let in_place = job == DemoJob::Pack && looked.sptx.is_some();
+        let loading = matches!(before, Before::Load { .. });
         self.packing_in_place = in_place;
         let meter = self.start_progress(doing, true, cx);
         let running = meter.clone();
@@ -325,6 +332,10 @@ impl WorkspaceView {
                     }
                     Err(_) if stopped => this.demo_finished(STOPPED, cx),
                     Err(why) => {
+                        // A load that failed isn't tried again here: Prepare demo builds.
+                        if loading {
+                            this.demo_load_refused = Some(hex.clone());
+                        }
                         if why == NOT_PREPARED && this.demo_ready.as_deref() == Some(hex.as_str()) {
                             this.demo_ready = None;
                         }
@@ -354,6 +365,7 @@ impl WorkspaceView {
         }
         let (sentence, offer): (SharedString, bool) = match &self.demo_seen {
             DemoSeen::Recipe { hex, .. } if self.demo_ready.as_ref() == Some(hex) => return None,
+            DemoSeen::Recipe { hex, image: ImageFile::Current } if self.demo_load_refused.as_ref() == Some(hex) => (NOT_PREPARED.into(), true),
             DemoSeen::Recipe { image: ImageFile::Current, .. } => return None,
             DemoSeen::Recipe { image: ImageFile::OutOfDate, .. } => (OUT_OF_DATE.into(), true),
             DemoSeen::Recipe { image: ImageFile::None, .. } => (NOT_PREPARED.into(), true),

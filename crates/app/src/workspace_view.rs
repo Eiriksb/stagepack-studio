@@ -541,6 +541,9 @@ pub struct WorkspaceView {
     demo_ready: Option<String>,
     /// Whether one of the demo's jobs runs, or waits for its yes.
     demo_busy: bool,
+    /// The recipe hash whose packed image was said no to, or failed to load, in this window:
+    /// Prepare demo builds it instead.
+    demo_load_refused: Option<String>,
     /// The demo's job waiting for its yes.
     demo_when_yes: Option<demoing::WaitingDemo>,
     /// Whether *Pack for travel* is writing into the packed talk, when no save may.
@@ -877,6 +880,7 @@ impl WorkspaceView {
             demo_looks: 0,
             demo_ready: None,
             demo_busy: false,
+            demo_load_refused: None,
             demo_when_yes: None,
             packing_in_place: false,
             documents: None,

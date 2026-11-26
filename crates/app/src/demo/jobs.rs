@@ -7,7 +7,7 @@
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 use slides_engine::{DEMO_IMAGE, FileSource, MAX_LARGE_FILE, TalkFiles, open_packed, repack_replacing_from};
 
 use super::engine::Engine;
-use super::recipe::{IMAGE_OVER_4_GB, ImageFile, NOT_THE_RECIPES_IMAGE, Packed, Recipe, STOPPED, Scratch, image_state, unpack_demo};
+use super::recipe::{HOLDS_A_LINK, IMAGE_OVER_4_GB, ImageFile, NOT_THE_RECIPES_IMAGE, Packed, Recipe, STOPPED, Scratch, image_state, unpack_demo};
 use crate::document::TalkPlace;
 use crate::large_files::megabyte_words;
 use crate::workspace_view::Meter;
@@ -39,8 +39,6 @@ pub const LOADING: &str = "Loading the demo";
 pub const LOOKING: &str = "Looking at the demo";
 
 const IMAGE_JSON: &str = "demo/image.json";
-const PART: &str = "demo/image.tar.zst.part";
-const JSON_PART: &str = "demo/image.json.part";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long a short question of the engine may take: whether an image is there, or taking one away.
@@ -60,11 +58,37 @@ pub fn ready(engine: &Engine, recipe: &Recipe) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Takes the images `names` away from the engine, as far as it will.
-fn remove(engine: &Engine, names: &[String]) {
-    for name in names {
-        let _ = engine.run_to_end(&["rmi", name], &AtomicBool::new(false), SHORT);
+/// Whether the recipe's image is there, asked so that `stop` ends the asking.
+fn ready_or_stop(engine: &Engine, recipe: &Recipe, stop: &AtomicBool) -> Result<bool, String> {
+    let tag = recipe.tag();
+    match engine.run_to_end(&["image", "inspect", "--format", "{{.Id}}", &tag], stop, SHORT) {
+        Ok(output) => Ok(output.status.success()),
+        Err(_) if stop.load(Ordering::SeqCst) => Err(STOPPED.to_string()),
+        Err(_) => Ok(false),
     }
+}
+
+/// How long tidying away after a job may take.
+const TIDY_LIMIT: Duration = Duration::from_secs(30);
+
+/// How many tidyings after a job are still running.
+static TIDYING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many tidyings after a cancelled or refused job are still running, for tests.
+pub fn cleanups_running() -> usize {
+    TIDYING.load(Ordering::SeqCst)
+}
+
+/// Takes the tag `tag` away from the engine, which made it for a job that didn't finish, on a
+/// thread of its own, after the job has ended, for [`TIDY_LIMIT`] at most. Only a tag that wasn't
+/// there before the job is ever given here: nothing of the owner's is taken away.
+fn tidy_away_later(engine: &Engine, tag: String) {
+    let engine = engine.clone();
+    TIDYING.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
+        TIDYING.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 /// `line` as it is said: trimmed, and at most [`MOST_SAID`] characters.
@@ -177,7 +201,7 @@ pub fn prepare(engine: &Engine, recipe: &Recipe, meter: &Meter) -> Result<(), St
     }
     let file = context.join(recipe.file.file_name().unwrap_or_default());
     let tag = recipe.tag();
-    let there_before = ready(engine, recipe);
+    let there_before = ready_or_stop(engine, recipe, stop)?;
     let (file, context_word) = (file.to_string_lossy().into_owned(), context.to_string_lossy().into_owned());
     let mut child = engine
         .command(&["build", "-f", &file, "-t", &tag, &context_word])
@@ -218,9 +242,9 @@ pub fn prepare(engine: &Engine, recipe: &Recipe, meter: &Meter) -> Result<(), St
         }
     };
     let Some(status) = status else {
-        // A tag made as it was stopped is taken away again.
-        if !there_before && ready(engine, recipe) {
-            remove(engine, &[tag]);
+        // A tag made as it was stopped is taken away again, once the job has ended.
+        if !there_before {
+            tidy_away_later(engine, tag);
         }
         return Err(STOPPED.to_string());
     };
@@ -333,54 +357,109 @@ impl Write for Counted<'_> {
 }
 
 /// Saves the recipe's image into the talk whose folder is `files_root`: `<e> save <tag>`, its
-/// output compressed with zstd as it comes to `demo/image.tar.zst.part`, renamed to
-/// `demo/image.tar.zst` once whole, and then `demo/image.json` written. The image is never held
-/// whole. Refused with [`NOT_PREPARED`] if the engine hasn't the image; stopped or failed, no
-/// `.part` file is left, and a packed image there before is left as it was.
+/// output compressed with zstd as it comes into a private scratch file, never held whole. Then,
+/// once `demo/` and the files it is to hold are checked not to be links, `demo/image.json` goes,
+/// the image takes the place of `demo/image.tar.zst`, and the new `demo/image.json` is put
+/// beside it. Refused with [`NOT_PREPARED`] if the engine hasn't the image; stopped or failed,
+/// nothing is written into the talk, and a packed image there before is left as it was.
 pub fn pack(engine: &Engine, recipe: &Recipe, files_root: &Path, meter: &Meter) -> Result<Packed, String> {
-    if !ready(engine, recipe) {
+    let stop = meter.stop();
+    let demo = files_root.join("demo");
+    check_no_links(&demo)?;
+    if !ready_or_stop(engine, recipe, stop)? {
         return Err(NOT_PREPARED.to_string());
     }
-    let demo = files_root.join("demo");
-    std::fs::create_dir_all(&demo).map_err(|e| format!("The demo image couldn't be written: {e}."))?;
-    let part = files_root.join(PART);
-    let result = save_into(engine, recipe, &part, meter);
-    let written = match result {
-        Ok(written) => written,
-        Err(why) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(why);
-        }
-    };
+    let scratch = Scratch::make().ok_or_else(|| "The demo image couldn't be written: there's no room for it.".to_string())?;
+    let part = scratch.path().join("image.tar.zst");
+    let written = save_into(engine, recipe, &part, meter)?;
     let packed = Packed { recipe: recipe.hex(), bytes: written };
+    let json_part = scratch.path().join("image.json");
     let json = format!(r#"{{"recipe":"{}","bytes":{}}}"#, packed.recipe, packed.bytes);
-    let json_part = files_root.join(JSON_PART);
-    let placed = (|| -> std::io::Result<()> {
-        // What says of the old image goes before the new one takes its place.
-        match std::fs::remove_file(files_root.join(IMAGE_JSON)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        std::fs::rename(&part, files_root.join(DEMO_IMAGE))?;
-        let mut file = std::fs::File::create(&json_part)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&json_part, files_root.join(IMAGE_JSON))
-    })();
-    if let Err(error) = placed {
-        let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_file(&json_part);
-        return Err(format!("The demo image couldn't be written: {error}."));
+    let wrote = |e: std::io::Error| format!("The demo image couldn't be written: {e}.");
+    write_new(&json_part, json.as_bytes()).map_err(wrote)?;
+    if stop.load(Ordering::SeqCst) {
+        return Err(STOPPED.to_string());
     }
+    match std::fs::symlink_metadata(&demo) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&demo).map_err(wrote)?,
+        _ => {}
+    }
+    // Looked at again right before anything is put there: the folder may have changed.
+    check_no_links(&demo)?;
+    match std::fs::remove_file(files_root.join(IMAGE_JSON)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(wrote(e)),
+        _ => {}
+    }
+    move_into(&part, &demo, "image.tar.zst").map_err(wrote)?;
+    move_into(&json_part, &demo, "image.json").map_err(wrote)?;
     Ok(packed)
+}
+
+/// Refuses, with [`HOLDS_A_LINK`], a `demo` folder that is a link or not a folder, or one whose
+/// packed image or `image.json` is a link or not a file. A `demo` that isn't there is no link.
+fn check_no_links(demo: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(demo) {
+        Ok(there) if there.file_type().is_symlink() || !there.is_dir() => return Err(HOLDS_A_LINK.to_string()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("The demo folder can't be read: {e}.")),
+    }
+    for name in ["image.tar.zst", "image.json"] {
+        match std::fs::symlink_metadata(demo.join(name)) {
+            Ok(there) if there.file_type().is_symlink() || !there.is_file() => return Err(HOLDS_A_LINK.to_string()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("The demo folder can't be read: {e}.")),
+        }
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to `path`, a file that mustn't be there yet.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// A name in `folder` that nothing has yet, for `name` to be written under first.
+fn fresh_name(folder: &Path, name: &str) -> PathBuf {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    folder.join(format!(".{name}.{}-{nanos}-{}", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst)))
+}
+
+/// Puts the file `from` in `folder` as `name`, in place of what is there. A rename takes the
+/// place of a link itself and never follows it. Across file systems the file is copied in beside
+/// it under a fresh name, a new file, then renamed into place.
+fn move_into(from: &Path, folder: &Path, name: &str) -> std::io::Result<()> {
+    let target = folder.join(name);
+    if std::fs::rename(from, &target).is_ok() {
+        return Ok(());
+    }
+    let temp = fresh_name(folder, name);
+    let copied = (|| {
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(&temp, &target)
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    copied
 }
 
 /// Runs `<e> save <tag>` into `part`, compressed, and says how long the file is.
 fn save_into(engine: &Engine, recipe: &Recipe, part: &Path, meter: &Meter) -> Result<u64, String> {
     let stop = meter.stop();
     let tag = recipe.tag();
-    let file = std::fs::File::create(part).map_err(|e| format!("The demo image couldn't be written: {e}."))?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .map_err(|e| format!("The demo image couldn't be written: {e}."))?;
     let mut child = engine
         .command(&["save", &tag])
         .stdin(Stdio::null())
@@ -462,24 +541,266 @@ pub fn pack_into(engine: &Engine, recipe: &Recipe, sptx: &Path, meter: &Meter) -
     Ok(packed)
 }
 
-/// The talk's packed image as it is read, hashed as it goes, and told of on the meter.
-struct Hashed<'a> {
-    inner: Box<dyn slides_engine::ReadSeek>,
-    hash: Sha256,
+/// A reader of the talk's packed image, or of the private copy of it, telling the meter how far
+/// it has got, and taking the sha256 of what it reads if it was given a hash to.
+struct Told<'a, R> {
+    inner: R,
+    hash: Option<Sha256>,
     read: u64,
     total: u64,
     meter: &'a Meter,
 }
 
-impl Read for Hashed<'_> {
+impl<R: Read> Read for Told<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        self.hash.update(&buf[..n]);
+        if let Some(hash) = &mut self.hash {
+            hash.update(&buf[..n]);
+        }
         self.read += n as u64;
         self.meter.tell(self.read, self.total);
         self.meter.say(format!("{} of {}", megabyte_words(self.read), megabyte_words(self.total)));
         Ok(n)
     }
+}
+
+/// What a zstd file holds, decompressed frame after frame to its end.
+struct Frames<R: std::io::BufRead> {
+    current: Option<ruzstd::decoding::StreamingDecoder<R, ruzstd::decoding::FrameDecoder>>,
+    idle: Option<R>,
+}
+
+impl<R: std::io::BufRead> Frames<R> {
+    fn new(source: R) -> Frames<R> {
+        Frames { current: None, idle: Some(source) }
+    }
+}
+
+impl<R: std::io::BufRead> Read for Frames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(frame) = &mut self.current {
+                let n = frame.read(buf)?;
+                if n > 0 || buf.is_empty() {
+                    return Ok(n);
+                }
+                self.idle = self.current.take().map(ruzstd::decoding::StreamingDecoder::into_inner);
+            }
+            let Some(mut source) = self.idle.take() else {
+                return Ok(0);
+            };
+            if source.fill_buf()?.is_empty() {
+                self.idle = Some(source);
+                return Ok(0);
+            }
+            self.current = Some(ruzstd::decoding::StreamingDecoder::new(source).map_err(std::io::Error::other)?);
+        }
+    }
+}
+
+/// Copies the talk's packed image, `total` bytes, to the new private file `to`, reading the
+/// talk's file once, and gives the sha256 of what was copied.
+fn copy_hashed(files: &dyn TalkFiles, to: &Path, total: u64, meter: &Meter) -> Result<String, String> {
+    let stop = meter.stop();
+    let inner = files.open(DEMO_IMAGE).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
+    let mut from = Told { inner: inner.take(MAX_LARGE_FILE + 1), hash: Some(Sha256::new()), read: 0, total, meter };
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| format!("The packed demo image couldn't be copied: {e}."))?;
+    let mut buffer = vec![0u8; PIECE];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.to_string());
+        }
+        let n = from.read(&mut buffer).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buffer[..n]).map_err(|e| format!("The packed demo image couldn't be copied: {e}."))?;
+    }
+    if from.read > MAX_LARGE_FILE {
+        return Err(IMAGE_OVER_4_GB.to_string());
+    }
+    out.sync_all().map_err(|e| format!("The packed demo image couldn't be copied: {e}."))?;
+    let hash = from.hash.take().unwrap_or_default();
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The most a `manifest.json` or `index.json` in an image may be.
+const MOST_MANIFEST: u64 = 1 << 20;
+
+/// `path` as the engine would find it once the tar is unpacked: without `.` or empty parts, and
+/// with each `..` taking away the part before it.
+fn cleaned(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// A number in a tar header: octal, or base-256 when its first byte has its top bit set.
+fn tar_number(field: &[u8]) -> Option<u64> {
+    if field.first().is_some_and(|first| first & 0x80 != 0) {
+        let mut value: u64 = u64::from(field[0] & 0x7f);
+        for &byte in &field[1..] {
+            value = value.checked_mul(256)?.checked_add(u64::from(byte))?;
+        }
+        return Some(value);
+    }
+    let text = std::str::from_utf8(field).ok()?;
+    let text = text.trim_matches(|c: char| c == '\0' || c == ' ');
+    if text.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(text, 8).ok()
+}
+
+/// A text field of a tar header, up to its first NUL.
+fn tar_text(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+/// Reads and drops `count` bytes of `from`, a piece at a time, ending early if `stop` is set.
+fn skip(from: &mut impl Read, count: u64, stop: &AtomicBool) -> Result<(), String> {
+    let mut left = count;
+    let mut buffer = vec![0u8; PIECE];
+    while left > 0 {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.to_string());
+        }
+        let want = left.min(PIECE as u64) as usize;
+        from.read_exact(&mut buffer[..want]).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+        left -= want as u64;
+    }
+    Ok(())
+}
+
+/// The path a pax header's records give, if they give one.
+fn pax_path(records: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(records);
+    text.lines().find_map(|record| record.split_once(' ').and_then(|(_, rest)| rest.strip_prefix("path=")).map(str::to_string))
+}
+
+/// Whether a `manifest.json` names only `tag`, in every image it lists, and lists one.
+fn manifest_names_only(json: &[u8], tag: &str) -> bool {
+    let Ok(serde_json::Value::Array(images)) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return false;
+    };
+    !images.is_empty()
+        && images.iter().all(|image| match image.get("RepoTags") {
+            Some(serde_json::Value::Array(tags)) => tags.len() == 1 && tags[0].as_str().is_some_and(|name| is_tag(name, tag)),
+            _ => false,
+        })
+}
+
+/// Whether an OCI `index.json` names nothing but `tag`, where it names anything.
+fn index_names_only(json: &[u8], tag: &str) -> bool {
+    let Ok(index) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return false;
+    };
+    let short = tag.rsplit_once(':').map_or(tag, |(_, short)| short);
+    let Some(manifests) = index.get("manifests").and_then(serde_json::Value::as_array) else {
+        return true;
+    };
+    manifests.iter().all(|manifest| {
+        let Some(annotations) = manifest.get("annotations").and_then(serde_json::Value::as_object) else {
+            return true;
+        };
+        annotations.iter().all(|(key, value)| match key.as_str() {
+            "io.containerd.image.name" => value.as_str().is_some_and(|name| is_tag(name, tag)),
+            "org.opencontainers.image.ref.name" => value.as_str().is_some_and(|name| name == short || is_tag(name, tag)),
+            _ => true,
+        })
+    })
+}
+
+/// Looks through the image in the private copy `archive`, decompressed, a tar, before anything of
+/// it reaches the engine: every `manifest.json` (there must be one) must name only `tag`, and
+/// so must any `index.json`. Anything that could change what the engine reads as those, a link
+/// called so or a global pax header, is refused too. It reads to the tar's end.
+fn check_names(archive: &Path, tag: &str, stop: &AtomicBool) -> Result<(), String> {
+    let refused = || NOT_THE_RECIPES_IMAGE.to_string();
+    let file = std::fs::File::open(archive).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+    let mut tar = Frames::new(BufReader::with_capacity(PIECE, file));
+    let mut header = [0u8; 512];
+    let mut next_name: Option<String> = None;
+    let mut manifests = 0usize;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.to_string());
+        }
+        match tar.read_exact(&mut header) {
+            Ok(()) => {}
+            // A tar ends with blocks of zeros, but one cut short after its last entry is read as ended too.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(_) => return Err(IMAGE_UNREADABLE.to_string()),
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let size = tar_number(&header[124..136]).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
+        let padded = size.div_ceil(512).checked_mul(512).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
+        let kind = header[156];
+        let mut name = tar_text(&header[..100]);
+        if header[257..262] == *b"ustar" {
+            let prefix = tar_text(&header[345..500]);
+            if !prefix.is_empty() {
+                name = format!("{prefix}/{name}");
+            }
+        }
+        match kind {
+            // A long name, GNU's or pax's, is the next entry's.
+            b'L' | b'x' => {
+                if size > MOST_MANIFEST {
+                    return Err(refused());
+                }
+                let mut records = vec![0u8; size as usize];
+                tar.read_exact(&mut records).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+                skip(&mut tar, padded - size, stop)?;
+                next_name = if kind == b'L' { Some(tar_text(&records)) } else { pax_path(&records).or(next_name) };
+                continue;
+            }
+            // What would hold for every entry after it is refused rather than followed.
+            b'g' => return Err(refused()),
+            _ => {}
+        }
+        let name = cleaned(&next_name.take().unwrap_or(name));
+        let watched = name == "manifest.json" || name == "index.json";
+        if !watched {
+            skip(&mut tar, padded, stop)?;
+            continue;
+        }
+        // Only a plain file of the name is read as it: a link, a folder or anything else isn't.
+        if !(kind == b'0' || kind == 0) || size > MOST_MANIFEST {
+            return Err(refused());
+        }
+        let mut json = vec![0u8; size as usize];
+        tar.read_exact(&mut json).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+        skip(&mut tar, padded - size, stop)?;
+        let fine = if name == "manifest.json" {
+            manifests += 1;
+            manifest_names_only(&json, tag)
+        } else {
+            index_names_only(&json, tag)
+        };
+        if !fine {
+            return Err(refused());
+        }
+    }
+    if manifests == 0 {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// Why the image didn't all go into the engine.
@@ -489,40 +810,32 @@ enum Fed {
     Gone,
 }
 
-/// Decompresses `archive`, frame by frame, into `stdin`.
-fn feed(archive: &mut BufReader<Hashed<'_>>, mut stdin: impl Write, stop: &AtomicBool) -> Result<(), Fed> {
+/// Decompresses `archive` into `stdin`.
+fn feed(archive: &mut impl Read, mut stdin: impl Write, stop: &AtomicBool) -> Result<(), Fed> {
     let mut buffer = vec![0u8; PIECE];
     loop {
-        if archive.fill_buf().map_err(|_| Fed::Unreadable)?.is_empty() {
+        if stop.load(Ordering::SeqCst) {
+            return Err(Fed::Gone);
+        }
+        let n = archive.read(&mut buffer).map_err(|_| Fed::Unreadable)?;
+        if n == 0 {
             return Ok(());
         }
-        let mut frame = ruzstd::decoding::StreamingDecoder::new(&mut *archive).map_err(|_| Fed::Unreadable)?;
-        loop {
-            if stop.load(Ordering::SeqCst) {
-                return Err(Fed::Gone);
-            }
-            let n = frame.read(&mut buffer).map_err(|_| Fed::Unreadable)?;
-            if n == 0 {
-                break;
-            }
-            stdin.write_all(&buffer[..n]).map_err(|_| Fed::Gone)?;
-        }
+        stdin.write_all(&buffer[..n]).map_err(|_| Fed::Gone)?;
     }
 }
 
-/// What `<e> load` said it loaded: the tags it named, and the ids of images it loaded untagged.
-fn loaded(output: &str) -> (Vec<String>, Vec<String>) {
-    let (mut tags, mut ids) = (Vec::new(), Vec::new());
+/// What `<e> load` said it loaded: the tags it named.
+fn loaded(output: &str) -> Vec<String> {
+    let mut tags = Vec::new();
     for line in output.lines().map(str::trim) {
-        if let Some(id) = line.strip_prefix("Loaded image ID:") {
-            ids.push(id.trim().to_string());
-        } else if let Some(names) = line.strip_prefix("Loaded image(s):") {
+        if let Some(names) = line.strip_prefix("Loaded image(s):") {
             tags.extend(names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string));
         } else if let Some(name) = line.strip_prefix("Loaded image:") {
             tags.push(name.trim().to_string());
         }
     }
-    (tags, ids)
+    tags
 }
 
 /// Whether `name`, as the engine said it, is `tag`: Podman says a local name with `localhost/`
@@ -532,18 +845,37 @@ fn is_tag(name: &str, tag: &str) -> bool {
     bare == tag
 }
 
-/// Loads the talk's packed image into the engine: `demo/image.tar.zst`, read once, is
-/// decompressed into the stdin of `<e> load` while its sha256 is taken. It must be `approved`,
-/// the sha256 the yes was for; the load must name no tag but the recipe's own; and the recipe's
-/// image must be there afterwards. Otherwise every image it named is taken away again, and it is
-/// refused with [`NOT_THE_RECIPES_IMAGE`]. Its bytes show on the status line as they go.
+/// Loads the talk's packed image into the engine. Nothing of it reaches the engine until it has
+/// been checked:
+/// - the talk's `demo/image.tar.zst` is copied once to a private scratch file, its sha256 taken
+///   as it goes, which must be `approved`, the sha256 the yes was for;
+/// - the copy is looked through, decompressed: every `manifest.json` in it must name the
+///   recipe's tag and nothing else ([`check_names`]);
+/// - only then is the copy decompressed into the stdin of `<e> load`.
+///
+/// Anything else is refused with [`NOT_THE_RECIPES_IMAGE`]. Afterwards the tag must be there; a
+/// load that fails takes the tag away again only if it wasn't there before, so no image the owner
+/// had is ever removed. Its bytes show on the status line as they go, and the copy is gone when
+/// this returns.
 pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &str, meter: &Meter) -> Result<(), String> {
     let stop = meter.stop();
     let total = files.len(DEMO_IMAGE).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
-    let inner = files.open(DEMO_IMAGE).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
+    if total > MAX_LARGE_FILE {
+        return Err(IMAGE_OVER_4_GB.to_string());
+    }
     let tag = recipe.tag();
-    let there_before = ready(engine, recipe);
-    let mut archive = BufReader::with_capacity(PIECE, Hashed { inner, hash: Sha256::new(), read: 0, total, meter });
+    let scratch = Scratch::make().ok_or_else(|| "The packed demo image couldn't be copied: there's no room for it.".to_string())?;
+    let copy = scratch.path().join("image.tar.zst");
+    let digest = copy_hashed(files, &copy, total, meter)?;
+    if digest != approved {
+        return Err(NOT_THE_RECIPES_IMAGE.to_string());
+    }
+    meter.say("checking it");
+    check_names(&copy, &tag, stop)?;
+    let there_before = ready_or_stop(engine, recipe, stop)?;
+    let file = std::fs::File::open(&copy).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+    let told = Told { inner: file, hash: None, read: 0, total, meter };
+    let mut archive = Frames::new(BufReader::with_capacity(PIECE, told));
     let mut child = engine
         .command(&["load"])
         .stdin(Stdio::piped())
@@ -561,36 +893,26 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
         None => Err(Fed::Gone),
     });
     let status = wait_or_stop(&child, stop)?;
-    let out = said_out.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-    let (tags, ids) = loaded(&String::from_utf8_lossy(&out));
-    // What a load that is refused leaves is taken away: all it named, and the tag if it wasn't
-    // there before.
+    // A load refused takes away the tag it made, if it wasn't there before: for at most
+    // [`TIDY_LIMIT`], as the job's last step.
     let undo = || {
-        let mut named: Vec<String> = tags.iter().chain(&ids).cloned().collect();
-        if !there_before && !named.iter().any(|name| is_tag(name, &tag)) {
-            named.push(tag.clone());
+        if !there_before {
+            let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
         }
-        remove(engine, &named);
     };
-    let Some(status) = status else {
-        undo();
-        return Err(STOPPED.to_string());
+    let status = match status {
+        Some(status) if !stop.load(Ordering::SeqCst) => status,
+        // Stopped: the job ends now, and what it made is tidied away after.
+        _ => {
+            if !there_before {
+                tidy_away_later(engine, tag.clone());
+            }
+            return Err(STOPPED.to_string());
+        }
     };
-    if stop.load(Ordering::SeqCst) {
-        undo();
-        return Err(STOPPED.to_string());
-    }
     if matches!(fed, Err(Fed::Unreadable)) {
         undo();
         return Err(IMAGE_UNREADABLE.to_string());
-    }
-    // The rest of the archive, if the engine stopped reading early, is hashed too.
-    let mut rest = vec![0u8; PIECE];
-    while archive.read(&mut rest).is_ok_and(|n| n > 0) {}
-    let digest: String = archive.into_inner().hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if digest != approved {
-        undo();
-        return Err(NOT_THE_RECIPES_IMAGE.to_string());
     }
     if !status.success() {
         undo();
@@ -598,7 +920,9 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
         let line = said.unwrap_or_else(|| "the engine said nothing".to_string());
         return Err(format!("The packed demo image couldn't be loaded: {}.", line.trim_end_matches('.')));
     }
-    if tags.iter().any(|name| !is_tag(name, &tag)) || !ready(engine, recipe) {
+    let out = said_out.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let tags = loaded(&String::from_utf8_lossy(&out));
+    if tags.iter().any(|name| !is_tag(name, &tag)) || !ready_or_stop(engine, recipe, stop)? {
         undo();
         return Err(NOT_THE_RECIPES_IMAGE.to_string());
     }

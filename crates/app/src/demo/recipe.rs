@@ -400,14 +400,58 @@ fn problems_with(found: Result<Option<Recipe>, String>, packed: Result<Option<Pa
 /// A folder made to unpack into, removed when this goes.
 pub struct Scratch(PathBuf);
 
+#[cfg(feature = "test-hooks")]
+static SCRATCH_HOOK: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Makes the demo's scratch folders in `folder` (or the system's temp folder, for `None`) in a
+/// build with `test-hooks`, which never uses the app's cache folder.
+#[cfg(feature = "test-hooks")]
+pub fn use_scratch_for_tests(folder: Option<PathBuf>) {
+    *SCRATCH_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = folder;
+}
+
+/// Where the demo's scratch folders go: `demo-scratch/` in the app's cache folder, as its large
+/// files' unpacked videos do, and not the temp folder, which is often in memory and can't hold a
+/// 4 GB image. The system's temp folder only if there is no cache folder.
+fn scratch_root() -> PathBuf {
+    #[cfg(feature = "test-hooks")]
+    {
+        let chosen = SCRATCH_HOOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        chosen.unwrap_or_else(std::env::temp_dir)
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        dirs::cache_dir().map(|cache| cache.join("stagepack-studio").join("demo-scratch")).unwrap_or_else(std::env::temp_dir)
+    }
+}
+
+/// Makes `folder`, readable by its owner only, and fails if it is there already.
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(folder)
+}
+
 impl Scratch {
-    /// A new, empty folder in the system's temp folder.
+    /// A new, empty folder of the owner's only, in the demo's scratch place.
     pub fn make() -> Option<Scratch> {
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = MADE.fetch_add(1, Ordering::SeqCst);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-        let folder = std::env::temp_dir().join(format!("stagepack-demo-{}-{nanos}-{count}", std::process::id()));
-        std::fs::create_dir(&folder).ok()?;
+        let root = scratch_root();
+        if std::fs::symlink_metadata(&root).is_err() {
+            if let Some(parent) = root.parent() {
+                std::fs::create_dir_all(parent).ok()?;
+            }
+            // Another thread may make it at the same moment.
+            let _ = make_private(&root);
+        }
+        let folder = root.join(format!("stagepack-demo-{}-{nanos}-{count}", std::process::id()));
+        make_private(&folder).ok()?;
         Some(Scratch(folder))
     }
 

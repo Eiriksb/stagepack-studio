@@ -8,8 +8,12 @@
 //! The settings are VERSION (printed by `version`; default 29.0.0), DOWN (set: the engine isn't
 //! running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s),
 //! SAVE_MS (how long `save` waits halfway through its output), BUILD_SAYS (what `build` prints
-//! last on its error output before it fails) and LOAD_EXTRA (a tag `load` makes, and says it
-//! made, as well as the one in the archive).
+//! last on its error output before it fails), BUILD_TAGS_FIRST (set: `build` makes its tag before
+//! it waits), LOAD_MS (how long `load` waits once it has read its input) and LOAD_FAILS (set:
+//! `load` makes the tags its archive names, then fails).
+//!
+//! Its images are kept as lines of `<tag> <id>`. `save` writes a tar as an engine does, with a
+//! `manifest.json` naming the tag, and `load` makes the tags the `manifest.json` it is given names.
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -34,29 +38,98 @@ fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter().position(|arg| arg == flag).and_then(|at| args.get(at + 1)).map(String::as_str)
 }
 
-fn images() -> Vec<String> {
-    std::fs::read_to_string(state().join("images")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+fn image_lines() -> Vec<(String, String)> {
+    std::fs::read_to_string(state().join("images"))
+        .map(|text| {
+            text.lines()
+                .map(|line| match line.split_once(' ') {
+                    Some((tag, id)) => (tag.to_string(), id.to_string()),
+                    None => (line.to_string(), format!("sha256:built-{line}")),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-fn forget_image(tag: &str) {
-    let kept: Vec<String> = images().into_iter().filter(|known| known != tag).collect();
-    let text: String = kept.iter().map(|tag| format!("{tag}\n")).collect();
+fn write_images(lines: &[(String, String)]) {
+    let text: String = lines.iter().map(|(tag, id)| format!("{tag} {id}\n")).collect();
     std::fs::write(state().join("images"), text).expect("the image list can be written");
 }
 
+fn images() -> Vec<String> {
+    image_lines().into_iter().map(|(tag, _)| tag).collect()
+}
+
+fn id_of(tag: &str) -> Option<String> {
+    image_lines().into_iter().find(|(known, _)| known == tag).map(|(_, id)| id)
+}
+
+fn forget_image(tag: &str) {
+    let mut lines = image_lines();
+    lines.retain(|(known, _)| known != tag);
+    write_images(&lines);
+}
+
+/// `tag` names the image `id` from now on, whatever it named before.
+fn record_image_as(tag: &str, id: &str) {
+    let mut lines = image_lines();
+    lines.retain(|(known, _)| known != tag);
+    lines.push((tag.to_string(), id.to_string()));
+    write_images(&lines);
+}
+
 fn record_image(tag: &str) {
-    if !images().iter().any(|known| known == tag) {
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(state().join("images")).expect("the image list can be written");
-        writeln!(file, "{tag}").unwrap();
+    record_image_as(tag, &format!("sha256:built-{tag}"));
+}
+
+/// A tar of `entries`, in ustar form.
+fn tar_of(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, bytes) in entries {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", bytes.len()).as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        header[148..156].copy_from_slice(b"        ");
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(bytes);
+        out.resize(out.len().div_ceil(512) * 512, 0);
     }
+    out.extend_from_slice(&[0u8; 1024]);
+    out
+}
+
+/// The entries of the tar `bytes`, by name.
+fn entries_of(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at + 512 <= bytes.len() {
+        let header = &bytes[at..at + 512];
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let name = String::from_utf8_lossy(&header[..100]).trim_end_matches('\0').to_string();
+        let size = usize::from_str_radix(String::from_utf8_lossy(&header[124..136]).trim_matches(|c: char| c == '\0' || c == ' '), 8).unwrap_or(0);
+        at += 512;
+        let end = (at + size).min(bytes.len());
+        found.push((name, bytes[at..end].to_vec()));
+        at += size.div_ceil(512) * 512;
+    }
+    found
 }
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(1)
 }
-
-const SAVE_HEAD: &str = "fake-image:";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -86,6 +159,9 @@ fn main() -> ExitCode {
             };
             println!("STEP 1/2 : the first step");
             println!("building {tag}");
+            if setting("BUILD_TAGS_FIRST").is_some() {
+                record_image(tag);
+            }
             if let Some(ms) = setting("BUILD_MS").and_then(|ms| ms.parse::<u64>().ok()) {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
@@ -101,24 +177,40 @@ fn main() -> ExitCode {
         Some("load") => {
             let mut bytes = Vec::new();
             let _ = std::io::stdin().read_to_end(&mut bytes);
-            let text = String::from_utf8_lossy(&bytes);
-            match text.strip_prefix(SAVE_HEAD).and_then(|rest| rest.lines().next()) {
-                Some(tag) => {
-                    record_image(tag);
-                    println!("Loaded image: {tag}");
-                    if let Some(extra) = setting("LOAD_EXTRA") {
-                        record_image(&extra);
-                        println!("Loaded image: {extra}");
-                    }
-                    ExitCode::SUCCESS
-                }
-                None => fail("Error: not an image archive"),
+            if let Some(ms) = setting("LOAD_MS").and_then(|ms| ms.parse::<u64>().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
             }
+            let entries = entries_of(&bytes);
+            let manifest = entries.iter().find(|(name, _)| name == "manifest.json");
+            let Some(manifest) = manifest.and_then(|(_, json)| serde_json::from_slice::<serde_json::Value>(json).ok()) else {
+                return fail("Error: open manifest.json: no such file or directory");
+            };
+            let id = entries
+                .iter()
+                .find(|(name, _)| name == "config.json")
+                .and_then(|(_, json)| serde_json::from_slice::<serde_json::Value>(json).ok())
+                .and_then(|config| config["id"].as_str().map(str::to_string))
+                .unwrap_or_else(|| "sha256:loaded".to_string());
+            let mut named = false;
+            for image in manifest.as_array().into_iter().flatten() {
+                for tag in image["RepoTags"].as_array().into_iter().flatten().filter_map(|tag| tag.as_str()) {
+                    record_image_as(tag, &id);
+                    println!("Loaded image: {tag}");
+                    named = true;
+                }
+            }
+            if !named {
+                println!("Loaded image ID: {id}");
+            }
+            if setting("LOAD_FAILS").is_some() {
+                return fail("Error: the load failed halfway");
+            }
+            ExitCode::SUCCESS
         }
         Some("image") if word(1) == Some("inspect") => {
             let tag = args.last().map(String::as_str).unwrap_or_default();
-            if images().iter().any(|known| known == tag) {
-                println!("sha256:{:064x}", tag.bytes().fold(0u128, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte as u128)));
+            if let Some(id) = id_of(tag) {
+                println!("{id}");
                 ExitCode::SUCCESS
             } else {
                 fail(&format!("Error: No such image: {tag}"))
@@ -129,9 +221,11 @@ fn main() -> ExitCode {
             if !images().iter().any(|known| known == tag) {
                 return fail(&format!("Error: No such image: {tag}"));
             }
-            let mut out = format!("{SAVE_HEAD}{tag}\n").into_bytes();
             let seed = tag.bytes().fold(7u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
-            out.extend((0..4096u32).map(|at| seed.wrapping_add((at % 251) as u8)));
+            let layer: Vec<u8> = (0..4096u32).map(|at| seed.wrapping_add((at % 251) as u8)).collect();
+            let manifest = serde_json::json!([{ "Config": "config.json", "RepoTags": [tag], "Layers": ["layer.tar"] }]).to_string();
+            let config = serde_json::json!({ "id": id_of(tag) }).to_string();
+            let out = tar_of(&[("manifest.json", manifest.into_bytes()), ("config.json", config.into_bytes()), ("layer.tar", layer)]);
             let mut stdout = std::io::stdout().lock();
             let half = out.len() / 2;
             let _ = stdout.write_all(&out[..half]);
