@@ -6,7 +6,7 @@
 //! (lower case) beside this program, so that a test can copy the program to its own folder, as
 //! `docker`, and give that copy its own settings without touching the shared environment.
 //! The settings are VERSION (printed by `version`; default 29.0.0), DOWN (set: the engine isn't
-//! running) and BUILD_MS (how long `build` takes).
+//! running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s).
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -56,6 +56,11 @@ fn main() -> ExitCode {
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
             let _ = writeln!(file, "{line}");
         }
+    }
+    // A child that keeps our output open for a while after we have gone, as an engine's helper may.
+    #[cfg(unix)]
+    if setting("LINGER").is_some() {
+        let _ = Command::new("sleep").arg("10").spawn();
     }
     let word = |at: usize| args.get(at).map(String::as_str);
     match word(0) {

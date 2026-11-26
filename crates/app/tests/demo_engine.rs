@@ -117,7 +117,7 @@ fn a_test_build_never_finds_the_real_engine() {
     let _turn = HOOK.lock().unwrap_or_else(|e| e.into_inner());
     assert!(std::env::var_os("STUDIO_REAL_ENGINE").is_none());
     engine::use_for_tests(None);
-    assert_eq!(engine::find().unwrap_err(), NO_ENGINE);
+    assert_eq!(engine::find(None).unwrap_err(), NO_ENGINE);
 }
 
 #[test]
@@ -127,9 +127,9 @@ fn the_test_hook_names_the_engine_find_returns() {
     let d = engine_dir(root.path(), "d", "docker", "27.1.0");
     let p = engine_dir(root.path(), "p", "podman", "5.0.0");
     engine::use_for_tests(Some(d.join(if cfg!(windows) { "docker.exe" } else { "docker" })));
-    assert_eq!(engine::find().unwrap().kind, EngineKind::Docker);
+    assert_eq!(engine::find(None).unwrap().kind, EngineKind::Docker);
     engine::use_for_tests(Some(p.join(if cfg!(windows) { "podman.exe" } else { "podman" })));
-    assert_eq!(engine::find().unwrap().kind, EngineKind::Podman);
+    assert_eq!(engine::find(None).unwrap().kind, EngineKind::Podman);
     engine::use_for_tests(None);
 }
 
@@ -199,4 +199,41 @@ fn the_stand_in_runs_exec_in_the_mounted_folder() {
     assert_eq!(inspect("false"), "false");
     let log = std::fs::read_to_string(&log).unwrap();
     assert!(log.lines().next().unwrap().starts_with("[\"run\",\"--rm\""));
+}
+
+#[test]
+fn a_hooked_engine_inside_the_talk_is_refused() {
+    let _turn = HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let talk = root.path().join("talk");
+    let d = engine_dir(&talk, "bin", "docker", "27.1.0");
+    let outside = engine_dir(root.path(), "out", "docker", "27.1.0");
+    let name = if cfg!(windows) { "docker.exe" } else { "docker" };
+    let talk = talk.canonicalize().unwrap();
+    engine::use_for_tests(Some(d.join(name)));
+    let err = engine::find(Some(&talk)).unwrap_err();
+    assert!(err.contains("comes with this talk"), "{err}");
+    assert!(engine::find(None).is_ok());
+    engine::use_for_tests(Some(outside.join(name)));
+    assert!(engine::find(Some(&talk)).is_ok());
+    engine::use_for_tests(None);
+}
+
+#[test]
+fn run_to_end_stops_on_cancel_when_a_grandchild_holds_the_pipes() {
+    let root = tempfile::tempdir().unwrap();
+    let d = engine_dir(root.path(), "d", "docker", "27.1.0");
+    let found = engine::find_with_path(Some(&path_of(&[&d]))).unwrap();
+    std::fs::write(d.join("fake-engine-linger"), "1").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let result = found.run_to_end(&["image", "inspect", "x"], &stop, Duration::from_secs(60));
+    canceller.join().unwrap();
+    assert!(result.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
 }

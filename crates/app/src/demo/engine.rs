@@ -33,10 +33,13 @@ pub struct Engine {
     pub version: String,
 }
 
-/// The engine of the `PATH`: `docker`, else `podman`. In a build with `test-hooks`, the `PATH` is
-/// never read (the tests must not reach a real engine): the engine is the one given to
-/// [`use_for_tests`], and none if there is none. Only `STUDIO_REAL_ENGINE=1` brings the `PATH` back.
-pub fn find() -> Result<Engine, String> {
+/// The engine for a talk whose canonical folder is `folder`, if it has one: `docker`, else
+/// `podman`, on the `PATH`, refused if it is inside the talk. This is the one entry point app code
+/// uses, and the only place that reads the real `PATH` for an engine. In a build with `test-hooks`
+/// the `PATH` is never read (the tests must not reach a real engine): the engine is the one given
+/// to [`use_for_tests`], and none if there is none; it is refused too if it is inside `folder`.
+/// Only `STUDIO_REAL_ENGINE=1` brings the `PATH` back.
+pub fn find(folder: Option<&Path>) -> Result<Engine, String> {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("STUDIO_REAL_ENGINE").is_none_or(|value| value != "1") {
         let chosen = HOOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -46,18 +49,27 @@ pub fn find() -> Result<Engine, String> {
         } else {
             EngineKind::Docker
         };
+        // The hook skips the lookup, so the talk's-folder rule is applied to its file by hand.
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if folder.is_some_and(|folder| real.starts_with(folder)) {
+            let word = if kind == EngineKind::Podman { "podman" } else { "docker" };
+            return Err(format!("The program \"{word}\" would be one that comes with this talk, not one of yours, so it isn't run."));
+        }
         return Engine::check(path, kind);
     }
-    find_with_path(std::env::var_os("PATH").as_deref())
+    find_in(folder, std::env::var_os("PATH").as_deref())
 }
 
-/// Like [`find`], for this `PATH` value, whatever the build.
+/// Like [`find`] with no talk folder, for this `PATH` value, whatever the build. For tests and
+/// tools with a `PATH` of their own: app code must never pass the real `PATH` here, it calls
+/// [`find`].
 pub fn find_with_path(path_var: Option<&OsStr>) -> Result<Engine, String> {
     find_in(None, path_var)
 }
 
 /// Like [`find_with_path`], for a talk whose canonical folder is `folder`: an engine inside it is
-/// refused, as any program that comes with a talk is.
+/// refused, as any program that comes with a talk is. The same warning applies: app code calls
+/// [`find`], not this with the real `PATH`.
 pub fn find_in(folder: Option<&Path>, path_var: Option<&OsStr>) -> Result<Engine, String> {
     for (word, kind) in [("docker", EngineKind::Docker), ("podman", EngineKind::Podman)] {
         match resolve_program(word, folder, path_var) {
@@ -149,11 +161,21 @@ impl Engine {
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
         let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
         let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(error) => return Err(format!("The engine couldn't be waited for: {error}")),
+        let mut status = None;
+        // Until the child has ended and both pipes are read to their end, which a grandchild
+        // that kept them open can delay; stop and the limit are watched all the while.
+        loop {
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(found) => status = found,
+                    Err(error) => return Err(format!("The engine couldn't be waited for: {error}")),
+                }
+            }
+            if let Some(status) = status
+                && out.is_finished()
+                && err.is_finished()
+            {
+                return Ok(Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() });
             }
             let why = if stop.load(Ordering::SeqCst) {
                 Some("Cancelled.")
@@ -165,11 +187,10 @@ impl Engine {
             if let Some(why) = why {
                 let _ = child.kill();
                 let _ = child.wait();
-                // The pipes close with the child, unless it left a child of its own holding them.
+                // A reader still held by a grandchild is left to end by itself.
                 return Err(why.to_string());
             }
             std::thread::sleep(Duration::from_millis(10));
-        };
-        Ok(Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+        }
     }
 }
