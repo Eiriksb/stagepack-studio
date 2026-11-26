@@ -40,7 +40,7 @@ use crate::notes_panel::{
 };
 use crate::demo::ask::{Before, DemoQuestion, ask_demo};
 use crate::demo::recipe::Recipe;
-use crate::live_terminal::{Decision, LiveTerminals, Plan, RunAnswer, RunPermissions, RunQuestion, SessionYes, TalkFolder, ask_to_run, may_run, plan};
+use crate::live_terminal::{ContainerKey, Decision, LiveTerminals, Plan, RunAnswer, RunPermissions, RunQuestion, SessionYes, TalkFolder, ask_to_run, container_key, may_run, plan};
 use crate::permissions::BuildPermissions;
 use crate::present_view::{self, Presentation};
 use crate::recovery::{Found, NotTaken, Recovery};
@@ -988,54 +988,66 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// What may be done about using the talk's container, made from `recipe`, for this talk now.
-    pub fn demo_decision(&self, recipe: &Recipe, cx: &App) -> Decision {
+    /// What may be done about using the talk's container, made from `recipe`, for this talk now,
+    /// `before` what it is about to do. A load is allowed by a yes to load that exact archive
+    /// only; a build or a start by a yes to the recipe, or, for a start, by the yes to load
+    /// `in_place`, the sha256 of the packed image the container was loaded from, if there is one.
+    pub fn demo_decision(&self, recipe: &Recipe, before: &Before, in_place: Option<&str>, cx: &App) -> Decision {
         let Some(document) = &self.document else {
             return Decision::Refused;
         };
         let none = RunPermissions::load(PathBuf::new());
         let remembered = self.run_permissions.as_ref().unwrap_or(&none);
-        crate::demo::may_use(document.read(cx).place(), recipe, &self.run_yes, remembered)
+        let place = document.read(cx).place();
+        match before {
+            Before::Load { archive, .. } => crate::demo::may_load(place, recipe, archive, &self.run_yes, remembered),
+            Before::Build => crate::demo::may_use(place, recipe, None, &self.run_yes, remembered),
+            Before::Start => crate::demo::may_use(place, recipe, in_place, &self.run_yes, remembered),
+        }
     }
 
-    /// Asks whether the talk's container, made from `recipe`, may be used, if it hasn't been said
-    /// yes or no to. This comes before anything of the talk's reaches the engine, even its
-    /// version. `packed_bytes` is the packed image's size, shown `before` a load. The answer is
-    /// kept for the session, and for *Always for this folder* in the app's own permissions. It
-    /// says whether the question was put: while another dialog is showing it isn't, and nothing
-    /// is recorded, so it can be asked again. This starts nothing: what starts the container asks
-    /// [`Self::demo_decision`] again.
-    pub fn ask_for_demo(&mut self, recipe: &Recipe, packed_bytes: Option<u64>, before: Before, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Asks whether the talk's container, made from `recipe`, may be used `before` what it is
+    /// about to do, if it hasn't been said yes or no to. This comes before anything of the talk's
+    /// reaches the engine, even its version. The answer is kept for the session, and for *Always
+    /// for this folder* in the app's own permissions. It says whether the question was put: while
+    /// another dialog is showing it isn't, and nothing is recorded, so it can be asked again.
+    /// This starts nothing: what starts the container asks [`Self::demo_decision`] again.
+    pub fn ask_for_demo(&mut self, recipe: &Recipe, before: Before, in_place: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(document) = &self.document else {
             return false;
         };
-        if self.demo_decision(recipe, cx) != Decision::Ask {
+        if self.demo_decision(recipe, &before, in_place, cx) != Decision::Ask {
             return false;
         }
         let place = document.read(cx).place().clone();
         let folder = TalkFolder::of(&place);
+        let Some(key) = container_key(&place, &recipe.hex(), match &before {
+            Before::Load { archive, .. } => Some(archive.as_str()),
+            _ => None,
+        }) else {
+            return false;
+        };
         let question = DemoQuestion {
             recipe: recipe.clone(),
-            packed_bytes,
             folder: folder.as_ref().map(|folder| crate::live_terminal::spelled_plainly(folder.path())),
             before,
         };
-        let (view, hash) = (cx.weak_entity(), recipe.hex());
+        let view = cx.weak_entity();
         ask_demo(window, cx, question, move |answer, _, cx| {
-            let (hash, folder) = (hash.clone(), folder.clone());
-            view.update(cx, |view, cx| view.demo_answered(&hash, folder.as_ref(), answer, cx)).ok();
+            let (key, folder) = (key.clone(), folder.clone());
+            view.update(cx, |view, cx| view.demo_answered(&key, folder.as_ref(), answer, cx)).ok();
         })
     }
 
-    /// Takes in what was answered about using the container of the recipe with this hash.
-    fn demo_answered(&mut self, hash: &str, folder: Option<&TalkFolder>, answer: RunAnswer, cx: &mut Context<Self>) {
+    /// Takes in what was answered about using the container `key` is for.
+    fn demo_answered(&mut self, key: &ContainerKey, folder: Option<&TalkFolder>, answer: RunAnswer, cx: &mut Context<Self>) {
         match answer {
-            RunAnswer::DontRun => self.run_yes.refuse_container(hash),
-            RunAnswer::Run => self.run_yes.allow_container(hash),
+            RunAnswer::DontRun => self.run_yes.refuse_container(key),
+            RunAnswer::Run => self.run_yes.allow_container(key),
             RunAnswer::Always => {
-                self.run_yes.allow_container(hash);
+                self.run_yes.allow_container(key);
                 let kept = match (folder, &mut self.run_permissions) {
-                    (Some(folder), Some(permissions)) => permissions.remember_container(folder, hash).is_ok(),
+                    (Some(folder), Some(permissions)) => permissions.remember_container(folder, key.recipe(), key.archive()).is_ok(),
                     _ => false,
                 };
                 // A permission that can't be written is still a yes for this session.

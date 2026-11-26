@@ -257,6 +257,27 @@ impl Packed {
     }
 }
 
+/// The sha256 of the talk's packed image, `demo/image.tar.zst`, as 64 hex digits, streamed in
+/// pieces (it may be 4 GB, so callers run this in the background before asking). The yes to load
+/// an image is for exactly these bytes. Setting `stop` ends it early with an error.
+pub fn archive_digest(files: &dyn TalkFiles, stop: &AtomicBool) -> Result<String, String> {
+    const UNREADABLE: &str = "The packed demo image can't be read.";
+    let mut archive = files.open(DEMO_IMAGE).ok_or_else(|| UNREADABLE.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.to_string());
+        }
+        let n = archive.read(&mut buffer).map_err(|_| UNREADABLE.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Whether a talk carries a packed image, and whether it is for this recipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFile {

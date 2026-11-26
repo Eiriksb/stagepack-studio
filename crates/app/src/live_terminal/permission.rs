@@ -48,6 +48,11 @@ struct RememberedContainer {
     folder: PathBuf,
     /// The recipe's hash, as 64 hex digits.
     recipe: String,
+    /// For a yes to load a packed image: the sha256 of that exact archive, 64 hex digits. A yes
+    /// without one is to build, or to start what was built here. An entry from before this
+    /// existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive: Option<String>,
 }
 
 /// The file as it's written. A key it doesn't know is passed over when it's read, so a file
@@ -202,15 +207,16 @@ impl RunPermissions {
     }
 
     /// Whether the demo whose recipe has the hash `recipe` (64 hex digits) is remembered for
-    /// `folder`.
-    pub fn always_container(&self, folder: &TalkFolder, recipe: &str) -> bool {
-        self.stored.containers.iter().any(|one| one.folder == folder.0 && one.recipe == recipe)
+    /// `folder`: for a load of the archive with the sha256 `archive`, or, with none, for a build
+    /// and what is started from it. One is never the other.
+    pub fn always_container(&self, folder: &TalkFolder, recipe: &str, archive: Option<&str>) -> bool {
+        self.stored.containers.iter().any(|one| one.folder == folder.0 && one.recipe == recipe && one.archive.as_deref() == archive)
     }
 
     /// Says from now on that the demo whose recipe has the hash `recipe` runs in `folder` without
     /// asking, and writes that down. Another recipe in the same folder is asked about again.
-    pub fn remember_container(&mut self, folder: &TalkFolder, recipe: &str) -> io::Result<()> {
-        let one = RememberedContainer { folder: folder.0.canonicalize()?, recipe: recipe.to_string() };
+    pub fn remember_container(&mut self, folder: &TalkFolder, recipe: &str, archive: Option<&str>) -> io::Result<()> {
+        let one = RememberedContainer { folder: folder.0.canonicalize()?, recipe: recipe.to_string(), archive: archive.map(str::to_string) };
         self.write_with(Stored { containers: vec![one], ..Stored::default() })
     }
 
@@ -261,10 +267,10 @@ pub struct SessionYes {
     /// to type into it.
     typed_allowed: Vec<TypeKey>,
     typed_refused: Vec<TypeKey>,
-    /// The demo's container has its yes of its own, by the recipe's hash (64 hex digits): a yes
-    /// to it is never one to run a command on the host, nor the other way round.
-    container_allowed: Vec<String>,
-    container_refused: Vec<String>,
+    /// The demo's container has its yes of its own: a yes to it is never one to run a command on
+    /// the host, nor the other way round, and is for one talk and one recipe, or one archive.
+    container_allowed: Vec<ContainerKey>,
+    container_refused: Vec<ContainerKey>,
 }
 
 impl SessionYes {
@@ -310,42 +316,47 @@ impl SessionYes {
         self.refused.contains(key)
     }
 
-    /// Whether the demo whose recipe has the hash `recipe` has been said yes to.
-    pub fn container_allowed(&self, recipe: &str) -> bool {
-        self.container_allowed.iter().any(|one| one == recipe)
+    /// Whether `key`, exactly, has been said yes to.
+    pub fn container_allowed(&self, key: &ContainerKey) -> bool {
+        self.container_allowed.contains(key)
     }
 
-    /// Whether it has been said no to.
-    pub fn container_refused(&self, recipe: &str) -> bool {
-        self.container_refused.iter().any(|one| one == recipe)
+    /// Whether `key`, exactly, has been said no to.
+    pub fn container_refused(&self, key: &ContainerKey) -> bool {
+        self.container_refused.contains(key)
     }
 
-    /// Says yes to the demo whose recipe has the hash `recipe`, for the rest of the session.
-    pub(crate) fn allow_container(&mut self, recipe: &str) {
-        self.container_refused.retain(|one| one != recipe);
-        if !self.container_allowed(recipe) {
-            self.container_allowed.push(recipe.to_string());
+    /// Says yes to `key`, exactly, for the rest of the session.
+    pub(crate) fn allow_container(&mut self, key: &ContainerKey) {
+        self.container_refused.retain(|one| one != key);
+        if !self.container_allowed(key) {
+            self.container_allowed.push(key.clone());
         }
     }
 
-    /// Says no to it, for the rest of the session: it isn't asked again.
-    pub(crate) fn refuse_container(&mut self, recipe: &str) {
-        self.container_allowed.retain(|one| one != recipe);
-        if !self.container_refused(recipe) {
-            self.container_refused.push(recipe.to_string());
+    /// Says no to `key`, exactly, for the rest of the session: it isn't asked again.
+    pub(crate) fn refuse_container(&mut self, key: &ContainerKey) {
+        self.container_allowed.retain(|one| one != key);
+        if !self.container_refused(key) {
+            self.container_refused.push(key.clone());
         }
     }
 
-    /// [`Self::allow_container`], for tests.
+    /// [`Self::allow_container`] for the demo of `talk` with the recipe hash `recipe` (and the
+    /// archive `archive`, for a load), for tests. It does nothing for a talk with no demo.
     #[cfg(feature = "test-hooks")]
-    pub fn allow_container_for_tests(&mut self, recipe: &str) {
-        self.allow_container(recipe);
+    pub fn allow_container_for_tests(&mut self, talk: &TalkPlace, recipe: &str, archive: Option<&str>) {
+        if let Some(key) = container_key(talk, recipe, archive) {
+            self.allow_container(&key);
+        }
     }
 
     /// [`Self::refuse_container`], for tests.
     #[cfg(feature = "test-hooks")]
-    pub fn refuse_container_for_tests(&mut self, recipe: &str) {
-        self.refuse_container(recipe);
+    pub fn refuse_container_for_tests(&mut self, talk: &TalkPlace, recipe: &str, archive: Option<&str>) {
+        if let Some(key) = container_key(talk, recipe, archive) {
+            self.refuse_container(&key);
+        }
     }
 
     /// Says yes to typing what `key` is for, exactly, for the rest of the session.
@@ -380,6 +391,40 @@ impl SessionYes {
             self.refuse_typed(&key);
         }
     }
+}
+
+impl ContainerKey {
+    /// The recipe's hash, as 64 hex digits.
+    pub fn recipe(&self) -> &str {
+        &self.recipe
+    }
+
+    /// The archive's sha256, for a load.
+    pub fn archive(&self) -> Option<&str> {
+        self.archive.as_deref()
+    }
+}
+
+/// What a yes to the demo's container is for: one talk (its canonical folder, or its packed
+/// file), and one recipe by its hash. A yes to load a packed image is also for that exact
+/// archive by its sha256, as the image can't be checked against its recipe. A yes for another
+/// talk, another recipe or another archive is another thing to say yes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerKey {
+    place: PathBuf,
+    recipe: String,
+    archive: Option<String>,
+}
+
+/// What a yes to the demo of `talk` is for, or none for an untitled talk, which has no `demo/`,
+/// or a folder that can't be found.
+pub fn container_key(talk: &TalkPlace, recipe: &str, archive: Option<&str>) -> Option<ContainerKey> {
+    let place = match talk {
+        TalkPlace::Folder(_) => TalkFolder::of(talk)?.0,
+        TalkPlace::Packed(file) => file.canonicalize().unwrap_or_else(|_| file.clone()),
+        TalkPlace::Untitled(_) => return None,
+    };
+    Some(ContainerKey { place, recipe: recipe.to_string(), archive: archive.map(str::to_string) })
 }
 
 /// What a yes to typed text is for: this text, exactly, into a terminal running this command,

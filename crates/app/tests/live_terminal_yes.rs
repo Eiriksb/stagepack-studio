@@ -1353,16 +1353,25 @@ fn stored_permissions_from_before_h2_still_load() {
     // A file with no `containers`, as the app wrote it before.
     let old = serde_json::json!({ "always_run": [{ "folder": canonical, "command": ["/bin/sh"] }] });
     std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
-    let mut remembered = permissions_in(scratch.path());
+    let remembered = permissions_in(scratch.path());
     assert!(remembered.always(folder.path(), &words(&["/bin/sh"])));
     let hash = "ab".repeat(32);
     let talk = TalkFolder::of(&TalkPlace::Folder(folder.path().to_path_buf())).unwrap();
-    assert!(!remembered.always_container(&talk, &hash));
+    assert!(!remembered.always_container(&talk, &hash, None));
+    // A `containers` entry from before an archive was part of it has none, and is for no load.
+    let before_archive = serde_json::json!({
+        "always_run": [{ "folder": canonical, "command": ["/bin/sh"] }],
+        "containers": [{ "folder": canonical, "recipe": hash }]
+    });
+    std::fs::write(&file, serde_json::to_vec(&before_archive).unwrap()).unwrap();
+    let mut remembered = permissions_in(scratch.path());
+    assert!(remembered.always_container(&talk, &hash, None));
+    assert!(!remembered.always_container(&talk, &hash, Some(&"ee".repeat(32))));
 
-    remembered.remember_container(&talk, &hash).unwrap();
+    remembered.remember_container(&talk, &hash, None).unwrap();
     let again = permissions_in(scratch.path());
-    assert!(again.always_container(&talk, &hash), "kept for the folder and the hash");
-    assert!(!again.always_container(&talk, &"cd".repeat(32)), "another hash is another yes");
+    assert!(again.always_container(&talk, &hash, None), "kept for the folder and the hash");
+    assert!(!again.always_container(&talk, &"cd".repeat(32), None), "another hash is another yes");
     assert!(again.always(folder.path(), &words(&["/bin/sh"])), "what was there is kept");
     let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(written["containers"].as_array().map(Vec::len), Some(1), "{written}");
@@ -1370,7 +1379,7 @@ fn stored_permissions_from_before_h2_still_load() {
     let mut more = permissions_in(scratch.path());
     let sh = plan(&TalkPlace::Folder(folder.path().to_path_buf()), &words(&["cat"])).unwrap();
     more.remember(sh.folder().unwrap(), sh.key().command()).unwrap();
-    assert!(permissions_in(scratch.path()).always_container(&talk, &hash));
+    assert!(permissions_in(scratch.path()).always_container(&talk, &hash, None));
 }
 
 #[test]
@@ -1386,20 +1395,82 @@ fn a_yes_for_a_container_is_its_own_and_may_use_follows_it() {
     let mut remembered = permissions_in(scratch.path());
 
     let mut session = SessionYes::new();
-    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Ask);
-    session.allow_container_for_tests(&recipe.hex());
-    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Run);
-    session.refuse_container_for_tests(&recipe.hex());
-    assert_eq!(may_use(&talk, &recipe, &session, &remembered), Decision::Refused);
+    assert_eq!(may_use(&talk, &recipe, None, &session, &remembered), Decision::Ask);
+    session.allow_container_for_tests(&talk, &recipe.hex(), None);
+    assert_eq!(may_use(&talk, &recipe, None, &session, &remembered), Decision::Run);
+    session.refuse_container_for_tests(&talk, &recipe.hex(), None);
+    assert_eq!(may_use(&talk, &recipe, None, &session, &remembered), Decision::Refused);
 
     // A packed talk is asked each session; an untitled one has no demo at all.
     let packed = TalkPlace::Packed(folder.path().join("talk.sptx"));
-    assert_eq!(may_use(&packed, &recipe, &SessionYes::new(), &remembered), Decision::Ask);
+    assert_eq!(may_use(&packed, &recipe, None, &SessionYes::new(), &remembered), Decision::Ask);
     let untitled = TalkPlace::Untitled(UntitledId::random());
-    assert_eq!(may_use(&untitled, &recipe, &SessionYes::new(), &remembered), Decision::Refused);
+    assert_eq!(may_use(&untitled, &recipe, None, &SessionYes::new(), &remembered), Decision::Refused);
 
     // A remembered yes covers the folder, and a yes to a command doesn't touch it.
-    remembered.remember_container(&TalkFolder::of(&talk).unwrap(), &recipe.hex()).unwrap();
-    assert_eq!(may_use(&talk, &recipe, &SessionYes::new(), &remembered), Decision::Run);
-    assert_eq!(may_use(&packed, &recipe, &SessionYes::new(), &remembered), Decision::Ask);
+    remembered.remember_container(&TalkFolder::of(&talk).unwrap(), &recipe.hex(), None).unwrap();
+    assert_eq!(may_use(&talk, &recipe, None, &SessionYes::new(), &remembered), Decision::Run);
+    assert_eq!(may_use(&packed, &recipe, None, &SessionYes::new(), &remembered), Decision::Ask);
+}
+
+#[test]
+fn a_container_yes_is_for_one_talk_and_a_load_is_for_one_archive() {
+    use stagepack_studio::demo::recipe::Recipe;
+    use stagepack_studio::demo::{may_load, may_use};
+    let make = || {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("demo")).unwrap();
+        std::fs::write(folder.path().join("demo/Containerfile"), "FROM scratch\n").unwrap();
+        folder
+    };
+    let (one, two) = (make(), make());
+    let recipe = Recipe::find(one.path()).unwrap().unwrap();
+    assert_eq!(recipe.hex(), Recipe::find(two.path()).unwrap().unwrap().hex(), "the same recipe in two talks");
+    let (talk_one, talk_two) = (TalkPlace::Folder(one.path().to_path_buf()), TalkPlace::Folder(two.path().to_path_buf()));
+    let remembered = permissions_in(tempfile::tempdir().unwrap().path());
+    let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+
+    let mut session = SessionYes::new();
+    session.allow_container_for_tests(&talk_one, &recipe.hex(), None);
+    assert_eq!(may_use(&talk_one, &recipe, None, &session, &remembered), Decision::Run);
+    assert_eq!(may_use(&talk_two, &recipe, None, &session, &remembered), Decision::Ask, "another talk, the same recipe");
+    // A recipe yes doesn't cover a load, and a load yes is for that archive.
+    assert_eq!(may_load(&talk_one, &recipe, &a, &session, &remembered), Decision::Ask);
+    session.allow_container_for_tests(&talk_one, &recipe.hex(), Some(&a));
+    assert_eq!(may_load(&talk_one, &recipe, &a, &session, &remembered), Decision::Run);
+    assert_eq!(may_load(&talk_one, &recipe, &b, &session, &remembered), Decision::Ask);
+    assert_eq!(may_load(&talk_two, &recipe, &a, &session, &remembered), Decision::Ask);
+
+    // A start may go on under the load yes for the archive in place, and under no other.
+    let mut loaded = SessionYes::new();
+    loaded.allow_container_for_tests(&talk_one, &recipe.hex(), Some(&a));
+    assert_eq!(may_use(&talk_one, &recipe, Some(&a), &loaded, &remembered), Decision::Run);
+    assert_eq!(may_use(&talk_one, &recipe, Some(&b), &loaded, &remembered), Decision::Ask);
+    assert_eq!(may_use(&talk_one, &recipe, None, &loaded, &remembered), Decision::Ask);
+
+    // A yes to a host command is not a yes to the demo.
+    let mut host = SessionYes::new();
+    let plan = plan(&talk_one, &words(&["cat"])).unwrap();
+    host.allow_for_tests(plan.key());
+    assert_eq!(may_use(&talk_one, &recipe, None, &host, &remembered), Decision::Ask);
+}
+
+#[test]
+fn the_archive_digest_is_of_the_exact_bytes() {
+    use stagepack_studio::demo::archive_digest;
+    use std::sync::atomic::AtomicBool;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("demo")).unwrap();
+    let file = folder.path().join("demo/image.tar.zst");
+    std::fs::write(&file, b"abc").unwrap();
+    let files = slides_engine::FolderFiles::new(folder.path().to_path_buf());
+    let stop = AtomicBool::new(false);
+    // sha256("abc")
+    assert_eq!(archive_digest(&files, &stop).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    std::fs::write(&file, b"abd").unwrap();
+    assert_ne!(archive_digest(&files, &stop).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(archive_digest(&files, &stop).is_err(), "a stop ends it");
+    std::fs::remove_file(&file).unwrap();
+    assert!(archive_digest(&files, &AtomicBool::new(false)).is_err(), "no archive");
 }
