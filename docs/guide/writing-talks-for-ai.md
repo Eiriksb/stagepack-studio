@@ -10,6 +10,7 @@ A talk is a folder. In it:
 - `assets/` holds the pictures, videos, 3D models, terminal recordings and CSV files the slides use. A slide names one as `assets/name.png`. A path can't leave the talk.
 - `components/` holds the talk's own components, if it has any. See the end of this guide.
 - `fonts/` holds fonts the talk carries.
+- `demo/` holds a recipe for the talk's container, if a live terminal needs one. See *The talk's container*, below.
 
 A talk can also be one `.sptx` file, a pack of the same folder. Read a pack the same way. Don't try to write one.
 
@@ -278,6 +279,16 @@ The second half
 
 <Button label="List the files" run="ls" in="shell" look="secondary" x="810" y="820" w="300" h="96" />
 ```
+
+### The talk's container
+
+A talk can run its live terminals and its buttons' typed text in a container of its own, so that a demo needs nothing installed on the owner's computer but Docker or Podman. Write the recipe in `demo/Containerfile` (or `demo/Dockerfile`, which is used only if there is no `Containerfile`), for example the one line `FROM alpine:3.20`. A talk has a container when it has one, and only a talk in a folder or a `.sptx` can; an untitled talk can't. You can only write the files. This tool never builds, loads or starts anything: `check` and the rest only read them.
+
+- **The owner prepares it.** The File menu has *Prepare demo*, which builds the image (this is the one time the engine goes online, to fetch what the recipe names, and the app itself opens no connection), *Pack for travel*, which saves the image into the talk as `demo/image.tar.zst` with a small `demo/image.json` beside it, so that the talk runs on a computer with no network, and *Reset demo*, which removes the editor's container and starts a clean one. Each is off, saying *This talk has no demo/Containerfile.*, for a talk without a recipe. Opening a talk, presenting, *Try* and *Start* never build or pull anything.
+- **One question.** Before anything of the talk's reaches Docker or Podman, the owner is asked *Run this talk's demo?*, once for each recipe: it shows the `FROM` lines, the whole recipe before a build, *It can use the network.* and *It sees this talk's folder as /talk.*, and offers *Run*, *Always for this folder* (a talk in a folder only) and *Don't run*, which is the default. A changed recipe asks again. A yes for a packed image is a yes for that exact image, which says *This image was built on another computer, and can't be checked against its recipe.* A command or a button's typed text inside an allowed container isn't asked about one by one.
+- **What runs where.** With a recipe, every live terminal, and the text a button types into one, runs inside the container, with the talk's folder as `/talk` (a folder talk's own folder, read-write; a packed talk's is a scratch copy removed with the container). The terminal's `run` words are looked up inside the container, not on the owner's computer, so write a program the image has, such as `run="sh"`. The container has the engine's default network and no other mounts, ports or privileges. Starting the show starts a fresh container, and ending the show removes it; the editor keeps one while the talk is open. Without a recipe, live terminals run on the owner's computer after the owner's yes to the exact command, as described above.
+- **When it can't run.** With no Docker or Podman (*This demo needs Docker or Podman.*), a stopped engine, a demo that isn't prepared (*This talk's demo isn't prepared yet. Choose File → Prepare demo.*) or a refusal, a terminal with a `src` recording plays it, so always give one, and a terminal without one shows a plain panel with the sentence. The image must keep `cat` running: base it on an image that has a shell and `cat`, not on `scratch`.
+- **The limits.** `demo/` is at most 256 MB and 1,000 files, not counting the packed image, and holds no links of any kind (copy the file in instead). A packed image is at most 4 GB. A packed image made from an older recipe is never loaded, and `check` says *The packed demo image was made from an older recipe. Prepare demo and Pack for travel again.* Don't write `demo/image.tar.zst` or `demo/image.json` yourself: the owner's *Pack for travel* makes them.
 
 ### Charts
 

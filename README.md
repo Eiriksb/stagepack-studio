@@ -13,6 +13,7 @@ A native desktop editor for Markdown slide talks, for people who are used to Pow
 - **Presenting.** F5 starts the show. Shift+F5 rehearses it, with a presenter window showing your notes, the next slide and a timer.
 - **Live terminals.** A slide can run a real program during the show. It runs only after you say yes to that exact command.
 - **Clickable slides.** A `<Button>` can go to a click step, type a line into a live terminal after a yes of its own, or send an action to a component of your own, and that component can take clicks and keep a state.
+- **A container for the demo.** A talk with a `demo/Containerfile` runs its live terminals in its own Docker or Podman container, after one yes, and *Pack for travel* takes the image along for a computer with no network.
 - **Your own components.** A talk can bring small pieces of Rust that draw on its slides. The app builds them to WebAssembly with its own bundled compiler and runs them in a sandbox. See [the components guide](docs/guide/components.md).
 - **Files.** A talk can be a folder or a single packed `.sptx` file. It exports to PDF and PowerPoint. With the free Slidev add-on, it also exports to Slidev and opens Slidev talks. The app keeps unsaved work and offers it back after a crash.
 - **For AI assistants and scripts.** Commands work without a window: `describe`, `check` and `picture`, plus an MCP server (`stagepack-studio mcp ./talk`). See [writing talks for an AI](docs/guide/writing-talks-for-ai.md).
