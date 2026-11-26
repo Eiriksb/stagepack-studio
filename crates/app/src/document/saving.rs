@@ -198,6 +198,18 @@ impl Document {
         self.outside = None;
     }
 
+    /// The pack the talk is kept in was written again in place by something other than a save,
+    /// as *Pack for travel* writes the demo's packed image into it, with the same `slides.md`: it
+    /// is read from `files`, the pack opened again, from now on, as after a save in place.
+    pub(crate) fn pack_rewritten(&mut self, files: crate::saving::SharedFiles) {
+        self.index_kept_in_pack = None;
+        self.own_files = files.clone();
+        self.files = Arc::new(WithAdded::new(files, self.added.clone()));
+        self.deck.set_files(Box::new(self.files.clone()));
+        self.follow_files();
+        self.components_looked_at();
+    }
+
     /// What the talk's file held when the app last wrote or read it.
     pub fn stamp_on_disk(&self) -> &str {
         &self.on_disk

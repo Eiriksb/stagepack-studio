@@ -145,6 +145,9 @@ impl WorkspaceView {
         if self.is_closing_window() {
             return self.say(CLOSING_AFTER_SAVE, cx);
         }
+        if self.packing_in_place() {
+            return self.say(PACKING_IN_PLACE, cx);
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -186,6 +189,9 @@ impl WorkspaceView {
         }
         if self.is_closing_window() {
             return self.say(CLOSING_AFTER_SAVE, cx);
+        }
+        if self.packing_in_place() {
+            return self.say(PACKING_IN_PLACE, cx);
         }
         if window.has_active_dialog(cx) {
             // Nothing is asked, so nothing waits on an answer.
@@ -440,6 +446,7 @@ impl WorkspaceView {
             return;
         };
         self.talk_folder = talk_folder_of(document.read(cx).place());
+        self.refresh_demo(cx);
         if made_here && let (Some(folder), Some(permissions)) = (&self.talk_folder, &mut self.permissions) {
             // If it can't be written down, the bar offers it, as for any folder.
             permissions.set_always(folder).ok();

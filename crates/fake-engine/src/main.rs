@@ -6,7 +6,10 @@
 //! (lower case) beside this program, so that a test can copy the program to its own folder, as
 //! `docker`, and give that copy its own settings without touching the shared environment.
 //! The settings are VERSION (printed by `version`; default 29.0.0), DOWN (set: the engine isn't
-//! running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s).
+//! running) and BUILD_MS (how long `build` takes) and LINGER (set: leaves a child holding the output for 10 s),
+//! SAVE_MS (how long `save` waits halfway through its output), BUILD_SAYS (what `build` prints
+//! last on its error output before it fails) and LOAD_EXTRA (a tag `load` makes, and says it
+//! made, as well as the one in the archive).
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -33,6 +36,12 @@ fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn images() -> Vec<String> {
     std::fs::read_to_string(state().join("images")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+}
+
+fn forget_image(tag: &str) {
+    let kept: Vec<String> = images().into_iter().filter(|known| known != tag).collect();
+    let text: String = kept.iter().map(|tag| format!("{tag}\n")).collect();
+    std::fs::write(state().join("images"), text).expect("the image list can be written");
 }
 
 fn record_image(tag: &str) {
@@ -75,10 +84,18 @@ fn main() -> ExitCode {
             let Some(tag) = value_of(&args, "-t") else {
                 return fail("build needs -t");
             };
+            println!("STEP 1/2 : the first step");
+            println!("building {tag}");
             if let Some(ms) = setting("BUILD_MS").and_then(|ms| ms.parse::<u64>().ok()) {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             }
+            if let Some(says) = setting("BUILD_SAYS") {
+                eprintln!("{says}");
+                eprintln!();
+                return ExitCode::from(1);
+            }
             record_image(tag);
+            println!("Successfully tagged {tag}");
             ExitCode::SUCCESS
         }
         Some("load") => {
@@ -88,6 +105,11 @@ fn main() -> ExitCode {
             match text.strip_prefix(SAVE_HEAD).and_then(|rest| rest.lines().next()) {
                 Some(tag) => {
                     record_image(tag);
+                    println!("Loaded image: {tag}");
+                    if let Some(extra) = setting("LOAD_EXTRA") {
+                        record_image(&extra);
+                        println!("Loaded image: {extra}");
+                    }
                     ExitCode::SUCCESS
                 }
                 None => fail("Error: not an image archive"),
@@ -111,7 +133,13 @@ fn main() -> ExitCode {
             let seed = tag.bytes().fold(7u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
             out.extend((0..4096u32).map(|at| seed.wrapping_add((at % 251) as u8)));
             let mut stdout = std::io::stdout().lock();
-            let _ = stdout.write_all(&out);
+            let half = out.len() / 2;
+            let _ = stdout.write_all(&out[..half]);
+            let _ = stdout.flush();
+            if let Some(ms) = setting("SAVE_MS").and_then(|ms| ms.parse::<u64>().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            let _ = stdout.write_all(&out[half..]);
             let _ = stdout.flush();
             ExitCode::SUCCESS
         }
@@ -136,6 +164,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("exec") => exec(&args[1..]),
+        Some("rmi") => {
+            for tag in &args[1..] {
+                forget_image(tag);
+            }
+            ExitCode::SUCCESS
+        }
         Some("rm") => {
             if let Some(name) = args.last() {
                 let _ = std::fs::remove_file(state().join("running").join(name));

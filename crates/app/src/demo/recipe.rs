@@ -398,16 +398,21 @@ fn problems_with(found: Result<Option<Recipe>, String>, packed: Result<Option<Pa
 }
 
 /// A folder made to unpack into, removed when this goes.
-struct Scratch(PathBuf);
+pub struct Scratch(PathBuf);
 
 impl Scratch {
-    fn make() -> Option<Scratch> {
+    /// A new, empty folder in the system's temp folder.
+    pub fn make() -> Option<Scratch> {
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = MADE.fetch_add(1, Ordering::SeqCst);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
         let folder = std::env::temp_dir().join(format!("stagepack-demo-{}-{nanos}-{count}", std::process::id()));
         std::fs::create_dir(&folder).ok()?;
         Some(Scratch(folder))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
     }
 }
 

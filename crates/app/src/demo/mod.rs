@@ -3,6 +3,7 @@
 pub mod engine;
 pub mod recipe;
 pub mod ask;
+pub mod jobs;
 
 pub use recipe::archive_digest;
 

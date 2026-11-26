@@ -65,6 +65,7 @@ use crate::working_copies::{KEEP_FAILED, KeepFailed, WorkingCopies};
 pub use running::{BUTTON_TERMINAL_ENDED, BUTTON_TERMINAL_FULL, BUTTON_TERMINAL_NOT_SHOWN, BUTTON_TERMINAL_REFUSED, BUTTON_TEXT_REFUSED, LiveStep};
 pub(crate) use running::RunPressed;
 
+mod demoing;
 mod editing;
 mod inserting;
 mod running;
@@ -73,6 +74,7 @@ mod starting;
 
 pub use inserting::{DIALOG_FAILED, ONLY_PICTURES, ONLY_THE_FIRST, READING_RECORDING, StopsFraming, hold_recording_checks_for_tests, recording_checks_running, stop_framing_after};
 pub use starting::{open_start_window, open_untitled_ids, refresh_start_screens};
+pub use demoing::{DEMO_BAR_ID, DEMO_BAR_SAYS_ID, DEMO_BUSY, NOTHING_TO_RESET, PACK_DEMO_ITEM_ID, PACKING_IN_PLACE, PREPARE_DEMO_ID, PREPARE_DEMO_ITEM_ID, RESET_DEMO_ITEM_ID};
 
 pub const CANVAS_ID: &str = "canvas";
 pub const TITLE_ID: &str = "title";
@@ -180,6 +182,9 @@ actions!(
         ExportPdf,
         ExportSlidev,
         ShowAddOns,
+        PrepareDemo,
+        PackDemo,
+        ResetDemo,
         Present,
         Rehearse,
         NewSlide,
@@ -349,22 +354,35 @@ const EXPORTING: Wording = Wording {
 };
 /// How far work that moves a large file has got, shared with the background task doing it.
 #[derive(Default)]
-pub(crate) struct Meter {
+pub struct Meter {
     done: std::sync::atomic::AtomicU64,
     total: std::sync::atomic::AtomicU64,
     stop: std::sync::atomic::AtomicBool,
+    /// What the status line says of it in place of a percentage, if anything: the engine's
+    /// latest line while a demo is prepared, or how many bytes have gone.
+    line: std::sync::Mutex<Option<String>>,
 }
 
 impl Meter {
     /// Takes in how far it's got: `done` bytes of `total`.
-    pub(crate) fn tell(&self, done: u64, total: u64) {
+    pub fn tell(&self, done: u64, total: u64) {
         use std::sync::atomic::Ordering::Relaxed;
         self.total.store(total, Relaxed);
         self.done.store(done, Relaxed);
     }
 
+    /// Takes in what the status line is to say of how far it's got, after what it's doing.
+    pub fn say(&self, line: impl Into<String>) {
+        *self.line.lock().unwrap_or_else(|e| e.into_inner()) = Some(line.into());
+    }
+
+    /// What the status line is to say of how far it's got, if it was told.
+    fn line(&self) -> Option<String> {
+        self.line.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// What's set to stop it.
-    pub(crate) fn stop(&self) -> &std::sync::atomic::AtomicBool {
+    pub fn stop(&self) -> &std::sync::atomic::AtomicBool {
         &self.stop
     }
 }
@@ -515,6 +533,18 @@ pub struct WorkspaceView {
     start_when_yes: Option<(usize, slides_engine::TerminalLayer)>,
     /// The button pressed last in the show that waits for a yes before it types.
     type_when_yes: Option<running::ButtonRun>,
+    /// What was last found of the talk's demo, for the File menu and the bar, and how many
+    /// looks have been started, the newest of which counts.
+    demo_seen: demoing::DemoSeen,
+    demo_looks: u64,
+    /// The recipe hash whose image was prepared, loaded or found here, if one was.
+    demo_ready: Option<String>,
+    /// Whether one of the demo's jobs runs, or waits for its yes.
+    demo_busy: bool,
+    /// The demo's job waiting for its yes.
+    demo_when_yes: Option<demoing::WaitingDemo>,
+    /// Whether *Pack for travel* is writing into the packed talk, when no save may.
+    packing_in_place: bool,
     /// Whether this talk's folder is one of them.
     always_build: bool,
     /// Where an untitled talk is first saved, in place of the person's Documents folder.
@@ -843,6 +873,12 @@ impl WorkspaceView {
             live_watch: None,
             start_when_yes: None,
             type_when_yes: None,
+            demo_seen: demoing::DemoSeen::Unknown,
+            demo_looks: 0,
+            demo_ready: None,
+            demo_busy: false,
+            demo_when_yes: None,
+            packing_in_place: false,
             documents: None,
             stagepack: None,
             always_build: false,
@@ -870,6 +906,7 @@ impl WorkspaceView {
         };
         view.always_build = view.is_always_built();
         view.make_stills_aside(cx);
+        view.refresh_demo(cx);
         view
     }
 
@@ -1056,6 +1093,8 @@ impl WorkspaceView {
                 }
             }
         }
+        // A job of the demo's asked: a yes goes on with it.
+        self.demo_yes_answered(cx);
         cx.notify();
     }
 
@@ -1596,7 +1635,11 @@ impl WorkspaceView {
         use std::sync::atomic::Ordering::Relaxed;
         let (done, total) = (progressing.meter.done.load(Relaxed), progressing.meter.total.load(Relaxed));
         let stopping = progressing.meter.stop.load(std::sync::atomic::Ordering::SeqCst);
-        let mut words = if stopping { STOPPING.to_string() } else { crate::large_files::progress_words(&progressing.doing, done, total) };
+        let mut words = match progressing.meter.line() {
+            _ if stopping => STOPPING.to_string(),
+            Some(line) => format!("{}… {line}", progressing.doing),
+            None => crate::large_files::progress_words(&progressing.doing, done, total),
+        };
         if self.finish_closing && self.save_waits() {
             words = format!("{CLOSING_AFTER_SAVE} {words}");
         }
@@ -1885,8 +1928,9 @@ fn talk_folder_of(place: &TalkPlace) -> Option<PathBuf> {
 }
 
 /// The File menu. `packed` says which form the open talk is in, and is `None` with no talk.
-/// `for_code_editor` says whether it offers to set a folder talk up for a code editor.
-fn file_menu(packed: Option<bool>, for_code_editor: bool) -> impl IntoElement {
+/// `for_code_editor` says whether it offers to set a folder talk up for a code editor, and
+/// `has_recipe` whether the demo's items are on.
+fn file_menu(packed: Option<bool>, for_code_editor: bool, has_recipe: bool) -> impl IntoElement {
     Button::new(FILE_MENU_ID)
         .ghost()
         .small()
@@ -1901,6 +1945,7 @@ fn file_menu(packed: Option<bool>, for_code_editor: bool) -> impl IntoElement {
                 .separator()
                 .menu_with_disabled("Save", Box::new(Save), no_talk)
                 .menu_with_disabled("Save As…", Box::new(SaveAs), no_talk)
+                .when(!no_talk, |menu| demoing::demo_items(menu, has_recipe))
                 .separator()
                 .menu("Add-ons…", Box::new(ShowAddOns))
                 .when(for_code_editor && packed == Some(false), |menu| {
@@ -2069,6 +2114,7 @@ impl Render for WorkspaceView {
             return self.render_start(start, cx).into_any_element();
         }
         let build_bar = self.build_bar(cx);
+        let demo_bar = self.demo_bar(cx);
         // The bars that need an answer.
         let bars: Vec<AnyElement> = self
             .recovery_bar(cx)
@@ -2262,6 +2308,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export(ExportKind::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportSlidev, window, cx| this.export_slidev(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAddOns, window, cx| this.show_add_ons(window, cx)))
+            .on_action(cx.listener(|this, _: &PrepareDemo, window, cx| this.demo_job(demoing::DemoJob::Prepare, window, cx)))
+            .on_action(cx.listener(|this, _: &PackDemo, window, cx| this.demo_job(demoing::DemoJob::Pack, window, cx)))
+            .on_action(cx.listener(|this, _: &ResetDemo, _, cx| this.reset_demo(cx)))
             .on_action(cx.listener(|this, _: &Present, _, cx| this.present(false, cx)))
             .on_action(cx.listener(|this, _: &Rehearse, _, cx| this.present(true, cx)))
             .size_full()
@@ -2272,7 +2321,7 @@ impl Render for WorkspaceView {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(file_menu(packed, self.bundle.is_some() && self.talk_folder.is_some()))
+                        .child(file_menu(packed, self.bundle.is_some() && self.talk_folder.is_some(), self.has_demo_recipe()))
                         .child(export_menu(packed.is_some(), self.slidev_export_ready()))
                         .child(
                             div()
@@ -2289,6 +2338,7 @@ impl Render for WorkspaceView {
             .child(self.editor_area(canvas, bars, window.viewport_size().width, cx))
             .children(component_problems)
             .children(build_bar)
+            .children(demo_bar)
             .when(!notices.is_empty(), |this| {
                 this.child(footer_line(
                     NOTICES_ID,

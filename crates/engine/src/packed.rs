@@ -1390,7 +1390,7 @@ pub fn repack_with_slides(
     app_version: &str,
     extra: &[NewFile],
 ) -> Result<(), PackError> {
-    repack(packed, out, slides, app_version, &given_bytes(extra), &|_, _| {}, &AtomicBool::new(false))
+    repack(packed, out, slides, app_version, &[], &given_bytes(extra), &|_, _| {}, &AtomicBool::new(false))
 }
 
 /// Copies a packed talk as [`repack_with_slides`] does, with the files of `extra` taken from where
@@ -1405,7 +1405,25 @@ pub fn repack_with_slides_from(
     progress: &dyn Fn(u64, u64),
     stop: &AtomicBool,
 ) -> Result<(), PackError> {
-    repack(packed, out, slides, app_version, &given_from(extra), progress, stop)
+    repack(packed, out, slides, app_version, &[], &given_from(extra), progress, stop)
+}
+
+/// Copies a packed talk as [`repack_with_slides_from`] does, but without its entries named in
+/// `replaced`, so that `extra` can hold new files of those names. This is how a talk's packed
+/// demo image, `demo/image.tar.zst` and `demo/image.json`, is written again into a pack that has
+/// one. Nothing else is ever replaced.
+#[allow(clippy::too_many_arguments)]
+pub fn repack_replacing_from(
+    packed: &Path,
+    out: &Path,
+    slides: &str,
+    app_version: &str,
+    replaced: &[&str],
+    extra: &[NewFileFrom],
+    progress: &dyn Fn(u64, u64),
+    stop: &AtomicBool,
+) -> Result<(), PackError> {
+    repack(packed, out, slides, app_version, replaced, &given_from(extra), progress, stop)
 }
 
 /// The pack being copied from, read through this so that while `counting`, the copy can be
@@ -1437,11 +1455,13 @@ impl Seek for Watched<'_, '_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn repack(
     packed: &Path,
     out: &Path,
     slides: &str,
     app_version: &str,
+    replaced: &[&str],
     extra: &[(&str, Given<'_>)],
     progress: &dyn Fn(u64, u64),
     stop: &AtomicBool,
@@ -1453,7 +1473,12 @@ fn repack(
             files.entry_bytes
         )));
     }
-    let names = files.names();
+    // The talk's own files and folders are never replaced: only what isn't one of them.
+    if replaced.iter().any(|name| *name == SLIDES_NAME || *name == MANIFEST_NAME || *name == INDEX_FILE) {
+        return Err(PackError::UnsafeName(replaced.join(", ")));
+    }
+    let kept = |name: &str| !replaced.contains(&name);
+    let names: Vec<String> = files.names().into_iter().filter(|name| kept(name)).collect();
     let extra = new_files(&names, |name, source| files.holds(name, source), extra, files.entry_bytes)?;
     if !extra.is_empty() {
         let limits = PackLimits::default();
@@ -1470,7 +1495,7 @@ fn repack(
     }
     let manifest = manifest_for(app_version);
     let own_index = !replaces_index(&extra);
-    let copied = |name: &str| name != SLIDES_NAME && name != MANIFEST_NAME && (own_index || name != INDEX_FILE);
+    let copied = |name: &str| name != SLIDES_NAME && name != MANIFEST_NAME && (own_index || name != INDEX_FILE) && kept(name);
     let total = {
         let zip = files.zip();
         let mut total = 0u64;
@@ -1494,7 +1519,7 @@ fn repack(
             moving.borrow().check()?;
             let entry = zip.by_index_raw(i)?;
             let name = entry.name()?.to_string();
-            if !own_index && name == INDEX_FILE {
+            if (!own_index && name == INDEX_FILE) || !kept(&name) {
                 continue;
             }
             let replacement = match name.as_str() {
