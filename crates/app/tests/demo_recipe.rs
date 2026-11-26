@@ -194,15 +194,15 @@ fn an_image_json_with_unknown_fields_is_refused() {
     demo_file(&talk, "Containerfile", b"FROM alpine:3\n");
     assert_eq!(Packed::read(&talk), Ok(None));
     let hex = "a".repeat(64);
+    demo_file(&talk, "image.tar.zst", b"1234");
     demo_file(&talk, "image.json", &image_json(&hex, 4));
     assert_eq!(Packed::read(&talk), Ok(Some(Packed { recipe: hex.clone(), bytes: 4 })));
     demo_file(&talk, "image.json", format!(r#"{{"recipe":"{hex}","bytes":4,"extra":1}}"#).as_bytes());
     assert_eq!(Packed::read(&talk), Err(IMAGE_JSON_UNREADABLE.to_string()));
     demo_file(&talk, "image.json", br#"{"recipe":"nothex","bytes":4}"#);
     assert_eq!(Packed::read(&talk), Err(IMAGE_JSON_UNREADABLE.to_string()));
-    // The size must be the image's, when there is one.
+    // The size must be the image's.
     demo_file(&talk, "image.json", &image_json(&hex, 4));
-    demo_file(&talk, "image.tar.zst", b"1234");
     assert!(Packed::read(&talk).unwrap().is_some());
     demo_file(&talk, "image.tar.zst", b"12345");
     assert_eq!(Packed::read(&talk), Err(IMAGE_SIZE_DIFFERS.to_string()));
@@ -283,4 +283,82 @@ fn a_packed_talks_recipe_hashes_as_its_folder() {
     let stopped = dir.path().join("stopped");
     assert!(unpack_demo(&sptx, &stopped, &AtomicBool::new(true)).is_err());
     assert!(!stopped.exists());
+}
+
+#[test]
+fn an_image_json_without_its_archive_is_no_packed_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = talk(dir.path());
+    demo_file(&talk, "Containerfile", b"FROM alpine:3\n");
+    let recipe = found(&talk);
+    demo_file(&talk, "image.json", &image_json(&recipe.hex(), 4));
+    let packed = Packed::read(&talk).unwrap();
+    assert_eq!(packed, None);
+    assert_eq!(image_state(&recipe, packed.as_ref()), ImageFile::None);
+    assert_eq!(checked(&talk), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_or_folder_recipe_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = talk(dir.path());
+    let outside = dir.path().join("Containerfile.real");
+    std::fs::write(&outside, b"FROM alpine:3\n").unwrap();
+    std::fs::create_dir_all(talk.join("demo")).unwrap();
+    for name in ["Containerfile", "Dockerfile"] {
+        std::os::unix::fs::symlink(&outside, talk.join("demo").join(name)).unwrap();
+        assert_eq!(Recipe::find(&talk), Err(HOLDS_A_LINK.to_string()), "{name}");
+        std::fs::remove_file(talk.join("demo").join(name)).unwrap();
+    }
+    // A link to nothing is a link too.
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), talk.join("demo/Containerfile")).unwrap();
+    assert_eq!(Recipe::find(&talk), Err(HOLDS_A_LINK.to_string()));
+    std::fs::remove_file(talk.join("demo/Containerfile")).unwrap();
+    // A folder with the name isn't a recipe, and isn't "no recipe".
+    std::fs::create_dir(talk.join("demo/Containerfile")).unwrap();
+    assert_eq!(Recipe::find(&talk), Err(NOT_A_RECIPE_FILE.to_string()));
+}
+
+fn pack_entries(path: &Path, entries: &[(String, Vec<u8>)]) {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let own = [("talk.json".to_string(), br#"{"format":1,"app":"0.1.0","entry":"slides.md"}"#.to_vec()), ("slides.md".to_string(), b"# One\n".to_vec())];
+    for (name, bytes) in own.iter().chain(entries.iter()) {
+        // The packed image is stored, as a pack stores it.
+        let options = if name == "demo/image.tar.zst" { options.compression_method(zip::CompressionMethod::Stored) } else { options };
+        zip.start_file(name.clone(), options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn a_packed_demo_over_the_limits_is_refused_before_anything_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+
+    // Over 1,000 files, none of them empty.
+    let many: Vec<(String, Vec<u8>)> = (0..1001).map(|i| (format!("demo/many/{i}"), b"x".to_vec())).collect();
+    let sptx = dir.path().join("many.sptx");
+    pack_entries(&sptx, &many);
+    assert_eq!(unpack_demo(&sptx, &scratch, &AtomicBool::new(false)), Err(OVER_FILES.to_string()));
+    assert!(!scratch.exists());
+
+    // Over 256 MB as the pack states it: three 100 MB entries of zeros, which deflate to little.
+    let big: Vec<(String, Vec<u8>)> = (0..3).map(|i| (format!("demo/big{i}"), vec![0u8; 100 * 1024 * 1024])).collect();
+    let sptx = dir.path().join("big.sptx");
+    pack_entries(&sptx, &big);
+    assert_eq!(unpack_demo(&sptx, &scratch, &AtomicBool::new(false)), Err(OVER_SIZE.to_string()));
+    assert!(!scratch.exists());
+
+    // The packed image doesn't count, however big.
+    let mut with_image = vec![("demo/Containerfile".to_string(), b"FROM alpine:3\n".to_vec())];
+    with_image.push(("demo/image.tar.zst".to_string(), vec![1u8; 300 * 1024 * 1024]));
+    let sptx = dir.path().join("image.sptx");
+    pack_entries(&sptx, &with_image);
+    unpack_demo(&sptx, &scratch, &AtomicBool::new(false)).unwrap();
+    assert!(scratch.join("demo/Containerfile").exists());
+    assert!(!scratch.join("demo/image.tar.zst").exists());
 }

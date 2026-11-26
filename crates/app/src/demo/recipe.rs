@@ -17,6 +17,7 @@ pub const IMAGE_OVER_4_GB: &str = "The packed demo image is over 4 GB.";
 pub const NOT_THE_RECIPES_IMAGE: &str = "The packed demo image isn't the one its recipe makes.";
 pub const IMAGE_JSON_UNREADABLE: &str = "The packed demo image's image.json can't be read.";
 pub const IMAGE_SIZE_DIFFERS: &str = "The packed demo image isn't the size its image.json says.";
+pub const NOT_A_RECIPE_FILE: &str = "The demo folder has a folder called Containerfile or Dockerfile, which isn't a recipe.";
 pub const STOPPED: &str = "It was stopped before it was done.";
 
 /// The most files the recipe's folder can hold.
@@ -123,10 +124,6 @@ fn demo_folder(root: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn is_plain_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-}
-
 impl Recipe {
     /// The recipe of the talk whose folder is `files_root`, or `None` if it has no
     /// `demo/Containerfile` or `demo/Dockerfile`. A folder over the limits or holding a link is
@@ -135,7 +132,20 @@ impl Recipe {
         let Some(demo) = demo_folder(files_root)? else {
             return Ok(None);
         };
-        let Some(file) = ["Containerfile", "Dockerfile"].iter().map(|name| demo.join(name)).find(|path| is_plain_file(path)) else {
+        let mut file = None;
+        for name in ["Containerfile", "Dockerfile"] {
+            let path = demo.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => return Err(HOLDS_A_LINK.to_string()),
+                Ok(metadata) if metadata.is_file() => {
+                    file = file.or(Some(path));
+                }
+                Ok(_) => return Err(NOT_A_RECIPE_FILE.to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("The demo folder can't be read: {e}.")),
+            }
+        }
+        let Some(file) = file else {
             return Ok(None);
         };
         let found = walk(&demo)?;
@@ -228,7 +238,8 @@ impl Packed {
 
     /// The same, from any talk's files, a packed talk's among them.
     pub fn from_files(files: &dyn TalkFiles) -> Result<Option<Packed>, String> {
-        let Some(json) = files.read("demo/image.json") else {
+        // An image.json without its archive says of an image that isn't there.
+        let (Some(len), Some(json)) = (files.len(DEMO_IMAGE), files.read("demo/image.json")) else {
             return Ok(None);
         };
         let packed: Packed = serde_json::from_slice(&json).map_err(|_| IMAGE_JSON_UNREADABLE.to_string())?;
@@ -236,13 +247,11 @@ impl Packed {
         if !hex {
             return Err(IMAGE_JSON_UNREADABLE.to_string());
         }
-        if let Some(len) = files.len(DEMO_IMAGE) {
-            if len > slides_engine::MAX_LARGE_FILE {
-                return Err(IMAGE_OVER_4_GB.to_string());
-            }
-            if len != packed.bytes {
-                return Err(IMAGE_SIZE_DIFFERS.to_string());
-            }
+        if len > slides_engine::MAX_LARGE_FILE {
+            return Err(IMAGE_OVER_4_GB.to_string());
+        }
+        if len != packed.bytes {
+            return Err(IMAGE_SIZE_DIFFERS.to_string());
         }
         Ok(Some(packed))
     }
@@ -279,21 +288,34 @@ pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), Stri
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(format!("The demo files couldn't be unpacked: {e}.")),
     };
+    // Held to the limits from what the pack says, before anything is written.
+    let wanted: Vec<String> = files
+        .names()
+        .into_iter()
+        .filter(|name| name.strip_prefix("demo/").is_some_and(|inside| !is_image_file(inside)))
+        .collect();
+    if wanted.len() > MAX_FILES {
+        return Err(OVER_FILES.to_string());
+    }
+    let mut budget = MAX_BYTES;
+    for name in &wanted {
+        let size = files.len(name).unwrap_or(0);
+        budget = budget.checked_sub(size).ok_or_else(|| OVER_SIZE.to_string())?;
+    }
     let result = (|| -> Result<(), String> {
         let io = |e: std::io::Error| format!("The demo files couldn't be unpacked: {e}.");
         std::fs::create_dir_all(to).map_err(io)?;
-        for name in files.names() {
-            let Some(inside) = name.strip_prefix("demo/") else { continue };
-            if is_image_file(inside) {
-                continue;
-            }
+        for name in &wanted {
             // Names in a pack are checked when it opens: never absolute, never climbing out.
-            let target = to.join(&name);
+            let target = to.join(name);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(io)?;
             }
-            let mut out = std::fs::File::create(&target).map_err(io)?;
-            files.copy_entry(&name, &mut out, &|_, _| {}, stop).map_err(|e| e.to_string())?;
+            let out = std::fs::File::create(&target).map_err(io)?;
+            // A stated size can lie: no more is written than what is left of the budget.
+            let mut out = Capped { out, left: budget };
+            files.copy_entry(name, &mut out, &|_, _| {}, stop).map_err(|e| e.to_string())?;
+            budget = out.left;
         }
         Ok(())
     })();
@@ -366,5 +388,25 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A file written to, up to a number of bytes; more is an error.
+struct Capped {
+    out: std::fs::File,
+    left: u64,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.left {
+            return Err(std::io::Error::other(OVER_SIZE));
+        }
+        self.left -= bytes.len() as u64;
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
     }
 }
