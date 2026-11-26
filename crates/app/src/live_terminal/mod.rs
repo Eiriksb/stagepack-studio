@@ -22,7 +22,7 @@ pub use live::{
     COULDNT_START, DIDNT_END, LiveId, LiveTerminals, MOST_LIVE, NOT_INSTALLED, PROGRAM_ENDED, Polled, TOO_MANY, GIVE_BACK_HINT, gives_keys_back,
 };
 pub use permission::{
-    Decision, MOST_TYPED_BYTES, Permit, Plan, RunKey, RunPermissions, SessionYes, TYPED_CONTROL, TYPED_HIDES, TYPED_TOO_LONG, TalkFolder, may_run, may_type, untypable, plain_drive_path, spelled_plainly, may_run_with_path, permit, plan, plan_with_path, start_after_yes,
+    Decision, MOST_TYPED_BYTES, Permit, Plan, RunKey, RunPermissions, SessionYes, TYPED_CONTROL, TYPED_HIDES, TYPED_TOO_LONG, TalkFolder, may_run, may_type, untypable, plain_drive_path, spelled_plainly, may_run_with_path, permit, permit_in, plan, plan_with_path, start_after_yes, start_in, words_problem,
 };
 pub(crate) use permission::{TypeKey, hides, type_key};
 pub use permission::{ContainerKey, container_key};

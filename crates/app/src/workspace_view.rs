@@ -2,7 +2,9 @@
 //! slide with its notes and notices, the talk's Markdown, the bar that offers to build the
 //! talk's components, and saving the talk.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -62,9 +64,10 @@ use crate::slide_strip::{
 use crate::watcher::{self, Change};
 use crate::working_copies::{KEEP_FAILED, KeepFailed, WorkingCopies};
 
-pub use running::{BUTTON_TERMINAL_ENDED, BUTTON_TERMINAL_FULL, BUTTON_TERMINAL_NOT_SHOWN, BUTTON_TERMINAL_REFUSED, BUTTON_TEXT_REFUSED, LiveStep};
+pub use running::{BUTTON_DEMO_STARTING, BUTTON_TERMINAL_ENDED, BUTTON_TERMINAL_FULL, BUTTON_TERMINAL_NOT_SHOWN, BUTTON_TERMINAL_REFUSED, BUTTON_TEXT_REFUSED, LiveStep};
 pub(crate) use running::RunPressed;
 
+mod containing;
 mod demoing;
 mod editing;
 mod inserting;
@@ -548,6 +551,10 @@ pub struct WorkspaceView {
     demo_when_yes: Option<demoing::WaitingDemo>,
     /// Whether *Pack for travel* is writing into the packed talk, when no save may.
     packing_in_place: bool,
+    /// The talk's containers that run, for the editor and the show, shared with what removes
+    /// them when the window closes, and what's known of those starting.
+    demos: Rc<RefCell<crate::demo::Demos>>,
+    containers: containing::Containers,
     /// Whether this talk's folder is one of them.
     always_build: bool,
     /// Where an untitled talk is first saved, in place of the person's Documents folder.
@@ -819,7 +826,8 @@ impl WorkspaceView {
         let run_permissions = RunPermissions::default_file().map(RunPermissions::load);
         let live = LiveTerminals::new();
         slide_editor.update(cx, |editor, cx| editor.set_live(live.clone(), cx));
-        let window_closed = Self::end_live_with_window(window, live.clone(), cx);
+        let demos = containing::new_demos();
+        let window_closed = Self::end_live_with_window(window, live.clone(), demos.clone(), cx);
         let mut view = Self {
             document,
             problem,
@@ -883,6 +891,8 @@ impl WorkspaceView {
             demo_load_refused: None,
             demo_when_yes: None,
             packing_in_place: false,
+            demos,
+            containers: containing::Containers::default(),
             documents: None,
             stagepack: None,
             always_build: false,
@@ -1097,8 +1107,9 @@ impl WorkspaceView {
                 }
             }
         }
-        // A job of the demo's asked: a yes goes on with it.
+        // A job of the demo's asked, or a container waits: a yes goes on with it.
         self.demo_yes_answered(cx);
+        self.container_answered(cx);
         cx.notify();
     }
 
@@ -1451,6 +1462,8 @@ impl WorkspaceView {
             editor.stop_turning(cx);
             editor.stop_trying(cx);
         });
+        // A fresh container for the show, started now so the first command doesn't wait.
+        self.begin_show_demo(cx);
         let this = cx.entity().downgrade();
         let owner = (this.clone(), self.live.clone());
         // Once this window is free again, as the show asks it which screen it's on.
@@ -1459,6 +1472,7 @@ impl WorkspaceView {
             this.update(cx, |this, cx| {
                 if show.read(cx).has_ended() {
                     this.say("Could not open a window for the show.", cx);
+                    this.end_show_demo(cx);
                 }
                 this.show = Some(show.downgrade());
             })

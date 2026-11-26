@@ -249,6 +249,12 @@ impl Presentation {
         self.ask_in_window(cx, |workspace, window, cx| workspace.ask_for_button(window, cx));
     }
 
+    /// Asks, in the window the presenter looks at, whether the talk's container may run for the
+    /// show, unless a question is already on its way.
+    pub(crate) fn ask_for_demo(&mut self, cx: &mut Context<Self>) {
+        self.ask_in_window(cx, |workspace, window, cx| workspace.ask_waiting_container(window, cx));
+    }
+
     /// Has the window of the talk `ask` in the window the presenter looks at, once the window is free
     /// to, unless a question is already on its way.
     fn ask_in_window(&mut self, cx: &mut Context<Self>, ask: impl FnOnce(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>) + 'static) {
@@ -731,6 +737,14 @@ pub(crate) fn act(show: &mut Presentation, button: &ButtonLayer, cx: &mut Contex
             }
         }
     }
+}
+
+/// The plain panels over `terminals` that the window of the talk has say something: that its
+/// container is starting, or why it can't run.
+fn demo_panels(workspace: &WeakEntity<WorkspaceView>, terminals: &[TerminalLayer], cx: &App) -> Vec<(slides_engine::Rect, SharedString)> {
+    let Some(workspace) = workspace.upgrade() else { return Vec::new() };
+    let workspace = workspace.read(cx);
+    terminals.iter().filter_map(|terminal| Some((terminal.on.rect, workspace.show_demo_says(terminal, cx)?))).collect()
 }
 
 /// What's said of a button that types, in a show that runs no live terminals.
@@ -1292,7 +1306,9 @@ impl AudienceView {
     /// Lays the running terminals of the slide shown over their layers, those that run, and takes
     /// them off when none does.
     fn apply_live(&mut self, cx: &mut Context<Self>) {
-        let Some((_, live)) = self.show.read(cx).owner.clone() else { return };
+        let Some((workspace, live)) = self.show.read(cx).owner.clone() else { return };
+        let panels = demo_panels(&workspace, &self.live_on, cx);
+        self.current.update(cx, |canvas, cx| canvas.set_demo_panels(panels, cx));
         // Keys held by a terminal this slide doesn't show are given back.
         if let Some(held) = live.keys()
             && !self.live_on.iter().any(|terminal| terminal.source.clone().zip(terminal.on.run.clone()).is_some_and(|(source, run)| LiveId::new(source, run) == held))
@@ -1856,7 +1872,9 @@ impl PresenterView {
     /// Lays the running terminals of the current slide over their layers, to show the pictures the
     /// audience's window has them draw, and takes them off when none runs.
     fn apply_live(&mut self, cx: &mut Context<Self>) {
-        let Some((_, live)) = self.show.read(cx).owner.clone() else { return };
+        let Some((workspace, live)) = self.show.read(cx).owner.clone() else { return };
+        let panels = demo_panels(&workspace, &self.live_on, cx);
+        self.current.update(cx, |canvas, cx| canvas.set_demo_panels(panels, cx));
         let keys = live.keys();
         let places: Vec<LivePlace> = self
             .live_on

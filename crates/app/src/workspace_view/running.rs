@@ -5,9 +5,13 @@ use super::*;
 
 use slides_engine::{BUTTON_IN_NOTHING, TerminalLayer, duplicate_id_notice};
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::demo::Demos;
 use crate::live_terminal::{
     COULDNT_START, LiveId, LiveTerminals, NOT_INSTALLED, TOO_MANY, TalkFolder, TypeKey, find_helper, may_type, spelled_plainly, split_command, start_after_yes,
-    type_key,
+    type_key, untypable,
 };
 
 /// What came of trying to have a terminal run.
@@ -34,15 +38,20 @@ pub const BUTTON_TERMINAL_ENDED: &str = "This button's terminal has ended, so no
 pub const BUTTON_TERMINAL_NOT_SHOWN: &str = "This button's terminal isn't on the slide yet.";
 /// What's said of a button whose text was said no to.
 pub const BUTTON_TEXT_REFUSED: &str = "This button's text was said no to, so it isn't typed.";
+/// What's said of a button whose terminal waits for the talk's container to start.
+pub const BUTTON_DEMO_STARTING: &str = "This button's terminal waits for the demo to start. Press it again in a moment.";
 
 /// Why a terminal doesn't run.
-enum NotLive {
+pub(super) enum NotLive {
     /// For this, which is said.
     Said(String),
     /// Its command was said no to.
     Refused,
     /// Its program couldn't be started.
     Failed,
+    /// The talk's container it runs in is starting, or waits for its yes: it starts once that's
+    /// done.
+    Starting,
 }
 
 impl NotLive {
@@ -53,6 +62,7 @@ impl NotLive {
             NotLive::Said(why) => format!("This button's terminal can't start. {why}"),
             NotLive::Refused => BUTTON_TERMINAL_REFUSED.to_string(),
             NotLive::Failed => "This button's terminal couldn't be started.".to_string(),
+            NotLive::Starting => BUTTON_DEMO_STARTING.to_string(),
         }
     }
 }
@@ -122,7 +132,7 @@ impl WorkspaceView {
                 }
                 LiveStep::Nothing
             }
-            Err(NotLive::Refused | NotLive::Failed) => LiveStep::Nothing,
+            Err(NotLive::Refused | NotLive::Failed | NotLive::Starting) => LiveStep::Nothing,
         }
     }
 
@@ -132,7 +142,9 @@ impl WorkspaceView {
             return Ok(LiveStep::Nothing);
         };
         let id = LiveId::new(source.clone(), run.clone());
-        if self.live.get(&id).is_some_and(|session| !explicit || !session.state().is_over()) {
+        let contained = self.talk_has_container(cx);
+        // In a talk with a container, only a session in the container wanted now counts.
+        if self.live.get(&id).is_some_and(|session| (!explicit || !session.state().is_over()) && (!contained || self.runs_in_wanted_container(&id))) {
             return Ok(LiveStep::Going);
         }
         // One whose tag or screen is wrong never starts.
@@ -143,6 +155,10 @@ impl WorkspaceView {
             return Err(NotLive::Said(NOT_INSTALLED.to_string()));
         };
         let command = split_command(&run).map_err(NotLive::Said)?;
+        // A talk with a container runs every terminal in it, never on this computer.
+        if contained {
+            return self.container_step(slide, terminal, id, &command, &helper, explicit, cx);
+        }
         // A program that isn't there, or a command that can't be run.
         if let Err(why) = plan(document.read(cx).place(), &command) {
             return Err(NotLive::Said(format!("{COULDNT_START}{why}")));
@@ -324,6 +340,17 @@ impl WorkspaceView {
         if session.state().is_over() {
             return ButtonNext::Refused(BUTTON_TERMINAL_ENDED.to_string());
         }
+        // Into a terminal in the talk's container, text is typed with no question of its own,
+        // unless it's text that can't be.
+        if self.talk_has_container(cx) {
+            if let Some(why) = untypable(&press.text) {
+                return ButtonNext::Refused(why.to_string());
+            }
+            let mut bytes = press.text.clone().into_bytes();
+            bytes.push(b'\r');
+            session.send_keys(&bytes);
+            return ButtonNext::Typed;
+        }
         // The terminal's command as the talk writes it, both for the yes and for the question.
         let Ok(words) = split_command(&run) else { return ButtonNext::Refused(BUTTON_IN_NOTHING.to_string()) };
         let place = document.read(cx).place().clone();
@@ -367,12 +394,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Has `live` end when `window` is closed, however it's closed.
-    pub(super) fn end_live_with_window(window: &Window, live: LiveTerminals, cx: &mut Context<Self>) -> Subscription {
+    /// Has `live` end, and the talk's containers be removed, when `window` is closed, however it's
+    /// closed.
+    pub(super) fn end_live_with_window(window: &Window, live: LiveTerminals, demos: Rc<RefCell<Demos>>, cx: &mut Context<Self>) -> Subscription {
         let id = window.window_handle().window_id();
         cx.on_window_closed(move |_, closed| {
             if closed == id {
                 live.clone().end_all();
+                demos.borrow_mut().end_all();
             }
         })
     }
@@ -386,6 +415,8 @@ impl WorkspaceView {
         for sentence in said {
             self.say(sentence, cx);
         }
+        // The show's container goes with it; the editor's is kept.
+        self.end_show_demo(cx);
         self.watch_live(cx);
         cx.notify();
     }
@@ -415,7 +446,7 @@ impl WorkspaceView {
 
     /// Looks at the sessions now and then, while there are any, to say what became of them and to
     /// let go of those that are over.
-    fn watch_live(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn watch_live(&mut self, cx: &mut Context<Self>) {
         if self.live_watch.is_some() || !self.live.busy() {
             return;
         }
@@ -453,5 +484,6 @@ impl Drop for WorkspaceView {
     /// The window going, or another talk taking its place, ends what ran in it.
     fn drop(&mut self) {
         self.live.end_all();
+        self.drop_demos();
     }
 }

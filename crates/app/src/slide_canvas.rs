@@ -24,6 +24,8 @@ pub use slides_engine::SLIDE_WIDTH;
 pub const LIVE_ENDED_ID: &str = "live-ended";
 /// The id of the small words at the foot of a live terminal that has the keys.
 pub const LIVE_HINT_ID: &str = "live-hint";
+/// The plain panel over a terminal whose demo can't run, or is starting, saying so.
+pub const DEMO_PANEL_ID: &str = "demo-panel";
 
 /// How many frames are drawn after a terminal's program ended, for the last pictures of its screen to come.
 const LAST_PICTURES_WAIT: u8 = 20;
@@ -172,6 +174,8 @@ pub struct SlideCanvas {
     /// The live terminals laid over their layers, and the fonts they're drawn with.
     live: Vec<LiveOver>,
     live_fonts: Option<FontsSeed>,
+    /// The terminals whose demo can't run, or is starting, each with what its plain panel says.
+    demo_panels: Vec<(Rect, SharedString)>,
 }
 
 /// Set, to anything, to have a window playing a video write how many of its pictures were
@@ -975,6 +979,21 @@ impl SlideCanvas {
         }
     }
 
+    /// Lays a plain panel over each of `panels`, a terminal's box, saying what it's given: why its
+    /// demo can't run, or that it's starting. Those laid before go.
+    pub fn set_demo_panels(&mut self, panels: Vec<(Rect, SharedString)>, cx: &mut Context<Self>) {
+        if self.demo_panels != panels {
+            self.demo_panels = panels;
+            cx.notify();
+        }
+    }
+
+    /// What the plain panels over terminals say.
+    #[doc(hidden)]
+    pub fn demo_panels(&self) -> Vec<String> {
+        self.demo_panels.iter().map(|(_, said)| said.to_string()).collect()
+    }
+
     /// Takes the live terminals off their layers, each showing its still again.
     pub fn clear_live(&mut self, cx: &mut Context<Self>) {
         if self.live.is_empty() {
@@ -1393,6 +1412,39 @@ impl Render for SlideCanvas {
                     .collect()
             })
             .unwrap_or_default();
+        // A terminal whose demo can't run, or is starting, says so on a plain panel.
+        let panels: Vec<AnyElement> = self
+            .placed
+            .map(|(slide, area)| {
+                let unit = f32::from(slide.size.width) / SLIDE_WIDTH;
+                let across = slide.origin - area.origin;
+                self.demo_panels
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (rect, said))| {
+                        div()
+                            .id((DEMO_PANEL_ID, at))
+                            .test_support()
+                            .aria_label(said.clone())
+                            .absolute()
+                            .left(across.x + px(rect.x * unit))
+                            .top(across.y + px(rect.y * unit))
+                            .w(px(rect.w * unit))
+                            .h(px(rect.h * unit))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_2()
+                            .bg(black())
+                            .text_color(white())
+                            .text_center()
+                            .whitespace_normal()
+                            .child(said.clone())
+                            .into_any_element()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         div()
             .absolute()
             .size_full()
@@ -1401,6 +1453,7 @@ impl Render for SlideCanvas {
             .children(runs)
             .children(ended)
             .children(hints)
+            .children(panels)
     }
 }
 

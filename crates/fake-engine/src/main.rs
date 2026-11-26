@@ -10,7 +10,8 @@
 //! SAVE_MS (how long `save` waits halfway through its output), BUILD_SAYS (what `build` prints
 //! last on its error output before it fails), BUILD_TAGS_FIRST (set: `build` makes its tag before
 //! it waits), LOAD_MS (how long `load` waits once it has read its input) and LOAD_FAILS (set:
-//! `load` makes the tags its archive names, then fails).
+//! `load` makes the tags its archive names, then fails) and NO_CAT (set: the image has no `cat`,
+//! so `run` fails at once).
 //!
 //! Its images are kept as lines of `<tag> <id>`. `save` writes a tar as an engine does, with a
 //! `manifest.json` naming the tag, and `load` makes the tags the `manifest.json` it is given names.
@@ -135,8 +136,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(log) = std::env::var_os("FAKE_ENGINE_LOG") {
         let line = serde_json::to_string(&args).unwrap();
+        // One write, so that lines of engines run at once never mix.
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-            let _ = writeln!(file, "{line}");
+            let _ = file.write_all(format!("{line}\n").as_bytes());
         }
     }
     // A child that keeps our output open for a while after we have gone, as an engine's helper may.
@@ -252,6 +254,10 @@ fn main() -> ExitCode {
             let source = value_of(&args, "--mount")
                 .and_then(|mount| mount.split(',').find_map(|part| part.strip_prefix("source=")))
                 .unwrap_or_default();
+            if setting("NO_CAT").is_some() {
+                eprintln!("docker: Error response from daemon: failed to create task: exec: \"cat\": executable file not found in $PATH");
+                return ExitCode::from(127);
+            }
             let record = state().join("running").join(name);
             std::fs::write(&record, source).expect("the record can be written");
             // Like `cat`: until the input ends.

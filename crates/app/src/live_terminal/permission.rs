@@ -810,3 +810,26 @@ pub fn start_after_yes(
 ) -> Result<Session, Decision> {
     permit(talk, command, session, remembered, size).map(|permit| Session::start(helper, permit))
 }
+
+/// Why the words of a command can't be run, if they can't, wherever they would run: the checks
+/// [`permit`] makes of them, without looking for the program.
+pub fn words_problem(command: &[String]) -> Option<String> {
+    unrunnable(command)
+}
+
+/// The right to start `command`, the words of a terminal's `run` as the talk splits them, inside
+/// `container`, the talk's own, on a screen `cols` by `rows`. Only a container of the talk's that
+/// was started after its yes can be held, so there is no question of its own: the words are never
+/// looked for on this computer, but those that can't be run are refused as [`permit`] refuses them.
+pub fn permit_in(container: &crate::demo::Container, command: &[String], size: (u16, u16)) -> Result<Permit, Decision> {
+    if unrunnable(command).is_some() {
+        return Err(Decision::Refused);
+    }
+    Ok(Permit { spec: container.exec_spec(command, size), scratch: None })
+}
+
+/// Starts `command` inside `container` with the helper at `helper`, as [`start_after_yes`] does on
+/// this computer.
+pub fn start_in(container: &crate::demo::Container, command: &[String], helper: &Path, size: (u16, u16)) -> Result<Session, Decision> {
+    permit_in(container, command, size).map(|permit| Session::start(helper, permit))
+}

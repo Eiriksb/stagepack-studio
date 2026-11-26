@@ -1259,3 +1259,37 @@ fn a_run_button_reaches_no_terminal_the_slide_does_not_show_yet(cx: &mut TestApp
     press(cx, show.presenter, "escape");
     nothing_left(cx, &[typing.handle], &live, "31608");
 }
+
+#[path = "support/engine.rs"]
+mod engine_support;
+
+#[gpui_kit::test]
+fn a_talk_without_a_recipe_still_runs_on_the_host(cx: &mut TestAppContext) {
+    let around = surroundings(Some(&helper::helper_program()));
+    // An engine is there, logging whatever it's asked.
+    let log = around.scratch.path().join("engine-log");
+    // SAFETY: the tests that read the environment take their turn on `ENVIRONMENT`.
+    unsafe {
+        std::env::set_var("FAKE_ENGINE_LOG", &log);
+        std::env::set_var("FAKE_ENGINE_STATE", around.scratch.path().join("engine-state"));
+    }
+    stagepack_studio::demo::engine::use_for_tests(Some(engine_support::fake_engine()));
+    let talk = format!("# One\n\n{}\n", tag("sh -c \"echo host; exec sleep 31701\"", 100));
+    let typing = open_talk(cx, &around, &talk);
+    let live = live_of(&typing, cx);
+    let windows = [typing.handle];
+    // G5's question, as ever.
+    let terminal = thing(&typing, cx, "<Terminal");
+    let at = typing.at(cx, terminal.rect.x + terminal.rect.w / 5., terminal.rect.y + terminal.rect.h / 5.);
+    typing.click(cx, at);
+    click_on(&typing, cx, TERMINAL_START_ID);
+    assert!(until(cx, &windows, 5, |cx| dialog_open(cx, typing.handle)), "G5's question");
+    assert_eq!(question_title(cx, typing.handle).as_deref(), Some(RUN_TITLE));
+    click_on(&typing, cx, RUN_YES_ID);
+    assert!(until(cx, &windows, 10, |_| live.running() == 1));
+    assert!(!processes_with("sleep 31701").is_empty(), "on the host");
+    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "", "no engine is asked anything");
+    stagepack_studio::demo::engine::use_for_tests(None);
+    live_of(&typing, cx).end_all();
+    nothing_left(cx, &windows, &live, "31701");
+}

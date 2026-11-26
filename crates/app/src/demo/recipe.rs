@@ -298,6 +298,19 @@ pub fn image_state(recipe: &Recipe, packed: Option<&Packed>) -> ImageFile {
 /// image and its `image.json`, so that `Recipe::find(to)` gives the hash the talk's folder would.
 /// `to` must be missing or empty. A failure or a stop leaves `to` as it was.
 pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), String> {
+    unpack_some(sptx, to, stop, |name| name.strip_prefix("demo/").is_some_and(|inside| !is_image_file(inside)), Some(MAX_BYTES))
+}
+
+/// Unpacks every file of the packed talk at `sptx` into `to`, but its packed demo image and that
+/// image's `image.json`: the copy a container of the talk sees as `/talk`. `to` must be missing or
+/// empty. A failure or a stop leaves `to` as it was.
+pub fn unpack_talk(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), String> {
+    unpack_some(sptx, to, stop, |name| !name.strip_prefix("demo/").is_some_and(is_image_file), None)
+}
+
+/// Unpacks the files of `sptx` that are `wanted` into `to`, no more than `most` bytes of them if
+/// that's given, and no more than [`MAX_FILES`] of them then too.
+fn unpack_some(sptx: &Path, to: &Path, stop: &AtomicBool, wanted: impl Fn(&str) -> bool, most: Option<u64>) -> Result<(), String> {
     let files = open_packed(sptx).map_err(|e| e.to_string())?;
     let existed = match std::fs::read_dir(to) {
         Ok(mut entries) => {
@@ -310,20 +323,16 @@ pub fn unpack_demo(sptx: &Path, to: &Path, stop: &AtomicBool) -> Result<(), Stri
         Err(e) => return Err(format!("The demo files couldn't be unpacked: {e}.")),
     };
     // Held to the limits from what the pack says, before anything is written.
-    let wanted: Vec<String> = files
-        .names()
-        .into_iter()
-        .filter(|name| name.strip_prefix("demo/").is_some_and(|inside| !is_image_file(inside)))
-        .collect();
-    if wanted.len() > MAX_FILES {
+    let wanted: Vec<String> = files.names().into_iter().filter(|name| wanted(name)).collect();
+    if most.is_some() && wanted.len() > MAX_FILES {
         return Err(OVER_FILES.to_string());
     }
-    let mut stated = MAX_BYTES;
+    let mut stated = most.unwrap_or(u64::MAX);
     for name in &wanted {
         stated = stated.checked_sub(files.len(name).unwrap_or(0)).ok_or_else(|| OVER_SIZE.to_string())?;
     }
     // What may still be written, in all: the whole limit less what has been.
-    let mut budget = MAX_BYTES;
+    let mut budget = most.unwrap_or(u64::MAX);
     let result = (|| -> Result<(), String> {
         let io = |e: std::io::Error| format!("The demo files couldn't be unpacked: {e}.");
         std::fs::create_dir_all(to).map_err(io)?;

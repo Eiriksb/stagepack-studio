@@ -1,11 +1,13 @@
 //! A talk's container: the recipe in its `demo/` folder, and what is made from it.
 
+pub mod container;
 pub mod engine;
 pub mod recipe;
 pub mod ask;
 pub mod jobs;
 pub mod tar;
 
+pub use container::{Container, Demos};
 pub use recipe::archive_digest;
 
 use crate::document::TalkPlace;

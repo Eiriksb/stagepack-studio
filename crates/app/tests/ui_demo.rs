@@ -481,6 +481,8 @@ impl Drop for Stand {
         }
         engine::use_for_tests(None);
         stagepack_studio::demo::recipe::use_scratch_for_tests(None);
+        // SAFETY: this still holds the turn on `ENVIRONMENT`.
+        unsafe { std::env::remove_var(stagepack_studio::live_terminal::HELPER_ENV) };
     }
 }
 
@@ -672,7 +674,7 @@ fn a_failed_build_says_the_engines_last_line(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn prepare_is_the_only_thing_that_builds(cx: &mut TestAppContext) {
-    let stand = Stand::new(&[]);
+    let stand = Stand::new(&[]).with_helper();
     let (folder, recipe, _scratch) = talk_with(cx, RECIPE, None);
     let (packed, packed_recipe) = packed_with(cx, RECIPE);
     for typing in [&folder, &packed] {
@@ -693,6 +695,22 @@ fn prepare_is_the_only_thing_that_builds(cx: &mut TestAppContext) {
     stand.forget_images();
     dispatch(&folder, cx, PackDemo);
     assert_eq!(done(&folder, cx), NOT_PREPARED);
+    assert!(!stand.ran("build") && !stand.ran("pull"), "{:?}", stand.logged());
+    // Presenting, and Start (Try) in the editor, prepared or not, run a container and build nothing.
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : n\"", 100));
+    for prepared in [false, true] {
+        let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+        if !prepared {
+            stand.forget_images();
+        }
+        let show = rehearse(&typing, cx);
+        assert!(until_in(cx, &show.windows(), 10, |cx| !panels(&show, cx).iter().any(|said| said == STARTING_DEMO)));
+        show.press(cx, "escape");
+        press_start(&typing, cx);
+        assert!(until(&typing, cx, 10, |t, cx| t.status(cx).is_some() || live_of(t, cx).running() == 1));
+        close_and_wait(&typing, cx, &stand);
+    }
+    assert!(stand.ran("run"), "the prepared one ran: {:?}", stand.logged());
     assert!(!stand.ran("build") && !stand.ran("pull"), "{:?}", stand.logged());
 }
 
@@ -1499,3 +1517,454 @@ fn a_load_that_couldnt_start_is_tried_again_and_a_new_archive_is_asked_about(cx:
     assert!(label(&typing, cx, DEMO_SIZE_ID).is_some(), "the new archive's load is asked about");
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Running inside the container: every live terminal and every button's text of a talk with a
+// recipe goes to its container, by `exec`, with the stand-in engine and the real helper.
+
+#[path = "support/helper.rs"]
+mod helper;
+#[path = "support/show.rs"]
+mod show;
+
+use show::{Rehearsal, rehearse, until_in};
+use stagepack_studio::demo::container::{CANT_KEEP_RUNNING, Container, STARTING_DEMO};
+use stagepack_studio::live_terminal::{HELPER_ENV, LiveTerminals, Session, TYPED_HIDES};
+use stagepack_studio::slide_editor::{TERMINAL_KEEP_ID, TERMINAL_START_ID};
+use stagepack_studio::workspace_view::{NOTHING_TO_RESET, ResetDemo};
+
+/// A terminal tag running `command` at `x`, with a screen of 40 by 6.
+fn terminal(command: &str, x: u32) -> String {
+    format!("<Terminal id=\"t\" run='{command}' cols=\"40\" rows=\"6\" x=\"{x}\" y=\"100\" w=\"640\" h=\"360\" />")
+}
+
+/// A button that types `text` into the terminal `t`, at (1000, 600) to (1400, 800).
+fn typing_button(text: &str) -> String {
+    format!("<Button label=\"Type\" run=\"{text}\" in=\"t\" x=\"1000\" y=\"600\" w=\"400\" h=\"200\" />")
+}
+
+impl Stand {
+    /// The helper is found, for as long as this is held.
+    fn with_helper(self) -> Stand {
+        // SAFETY: tests that set these take their turn on `ENVIRONMENT`, which this holds.
+        unsafe { std::env::set_var(HELPER_ENV, helper::helper_program()) };
+        self
+    }
+
+    /// The containers the engine has running now, by name, each with its mount's source.
+    fn running(&self) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(self.dir.path().join("state/running")) else { return Vec::new() };
+        entries
+            .flatten()
+            .map(|entry| (entry.file_name().to_string_lossy().to_string(), PathBuf::from(std::fs::read_to_string(entry.path()).unwrap_or_default())))
+            .collect()
+    }
+
+    fn is_running(&self, name: &str) -> bool {
+        self.running().iter().any(|(known, _)| known == name)
+    }
+
+    /// Each `run` the engine was asked for, in order.
+    fn runs(&self) -> Vec<Vec<String>> {
+        self.logged().into_iter().filter(|args| args.first().is_some_and(|word| word == "run")).collect()
+    }
+
+    fn execs(&self) -> Vec<Vec<String>> {
+        self.logged().into_iter().filter(|args| args.first().is_some_and(|word| word == "exec")).collect()
+    }
+}
+
+/// A folder talk of `slides` with the recipe, whose image the engine has, opened in a window that
+/// remembers in a scratch file. With `allowed`, the talk's demo has its yes for this session.
+fn container_talk(cx: &mut TestAppContext, stand: &Stand, slides: &str, allowed: bool) -> (Typing, Recipe, tempfile::TempDir) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("slides.md"), slides).unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    stand.add_image(&recipe.tag());
+    let typing = open_folder(cx, folder, None);
+    let scratch = tempfile::tempdir().unwrap();
+    let permissions = RunPermissions::load(scratch.path().join("terminal-permissions.json"));
+    typing.view.update(cx, |view, _| view.set_run_permissions_for_test(permissions));
+    if allowed {
+        allow(&typing, cx, &recipe);
+    }
+    (typing, recipe, scratch)
+}
+
+fn allow(typing: &Typing, cx: &mut TestAppContext, recipe: &Recipe) {
+    let hex = recipe.hex();
+    typing.view.update(cx, |view, cx| view.allow_demo_for_test(&hex, cx));
+}
+
+fn live_of(typing: &Typing, cx: &TestAppContext) -> LiveTerminals {
+    typing.view.read_with(cx, |view, _| view.live())
+}
+
+/// The names of the editor's container and the show's, as the window has them.
+fn containers(typing: &Typing, cx: &TestAppContext) -> (Option<String>, Option<String>) {
+    typing.view.read_with(cx, |view, _| view.demo_containers())
+}
+
+fn screen_text(session: &Session) -> String {
+    let screen = session.screen();
+    let mut text = String::new();
+    for row in screen.rows() {
+        let line: String = row.iter().map(|cell| cell.text).collect();
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    text
+}
+
+/// Selects the terminal on the slide shown and presses *Start*.
+fn press_start(typing: &Typing, cx: &mut TestAppContext) {
+    let tag = thing(typing, cx, "<Terminal");
+    let at = typing.at(cx, tag.rect.x + tag.rect.w / 5., tag.rect.y + tag.rect.h / 5.);
+    typing.click(cx, at);
+    click_on(typing, cx, TERMINAL_START_ID);
+}
+
+/// The sentences shown on plain panels over the show's terminals.
+fn panels(show: &Rehearsal, cx: &TestAppContext) -> Vec<String> {
+    show.canvas(cx).read_with(cx, |canvas, _| canvas.demo_panels())
+}
+
+/// Closes `typing`'s window and waits for every container to be gone.
+fn close_and_wait(typing: &Typing, cx: &mut TestAppContext, stand: &Stand) {
+    let _ = cx.update_window(typing.handle, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !stand.running().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+    assert!(stand.running().is_empty(), "left running: {:?}", stand.running());
+}
+
+#[gpui_kit::test]
+fn a_terminal_in_a_talk_with_a_container_runs_by_exec(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"echo ready; cat\"", 100));
+    let (typing, recipe, _scratch) = container_talk(cx, &stand, &slides, false);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    // The demo's own question, and not G5's.
+    assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)), "the demo's question; status {:?}", typing.status(cx));
+    assert!(!showing(&typing, cx, RUN_ASK_ID));
+    assert_eq!(stand.logged(), Vec::<Vec<String>>::new(), "nothing before the yes");
+    click(&typing, cx, DEMO_YES_ID);
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1), "it runs; status {:?}", typing.status(cx));
+    let session = live.get(&live.ids()[0]).unwrap();
+    assert!(until(&typing, cx, 10, |_, _| screen_text(&session).contains("ready")), "{}", screen_text(&session));
+    assert!(!showing(&typing, cx, RUN_ASK_ID), "G5's question is never asked");
+
+    let name = containers(&typing, cx).0.expect("the editor's container");
+    assert!(name.starts_with(&format!("stagepack-{}-", std::process::id())), "{name}");
+    let folder = typing._folder.path().canonicalize().unwrap();
+    let mount = format!("type=bind,source={},target=/talk", folder.display());
+    let tag = recipe.tag();
+    let want_run: Vec<String> = [
+        "run", "--rm", "-i", "--name", &name, "--label", "io.stagepack-studio=1", "--security-opt", "no-new-privileges", "--mount", &mount, "-w",
+        "/talk", "--entrypoint", "cat", &tag,
+    ]
+    .iter()
+    .map(|word| word.to_string())
+    .collect();
+    assert_eq!(stand.runs(), vec![want_run]);
+    let want_exec: Vec<String> =
+        ["exec", "-it", "-w", "/talk", "-e", "TERM=xterm-256color", "-e", "COLUMNS=40", "-e", "LINES=6", &name, "sh", "-c", "echo ready; cat"]
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
+    assert_eq!(stand.execs(), vec![want_exec]);
+    assert!(stand.is_running(&name));
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn a_button_types_into_the_container_terminal_without_asking(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n\n{}\n\n---\n\n# Two\n\n{}\n\n{}\n", terminal("sh -c \"cat; : 1\"", 100), typing_button("hello"), terminal("sh -c \"cat; : 2\"", 100), typing_button("hel\u{200B}lo"));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 20, |_| live.running() == 1), "the terminal runs; status {:?}", typing.status(cx));
+    show.click_slide(cx, 1200., 700.);
+    let session = live.get(&live.ids()[0]).unwrap();
+    assert!(until_in(cx, &show.windows(), 10, |_| screen_text(&session).lines().filter(|line| line.trim() == "hello").count() == 2), "{}", screen_text(&session));
+    for window in show.windows() {
+        assert!(!cx.update_window(window, |_, window, cx| { window.render_frame(cx); window.try_find(RUN_ASK_ID).is_some() }).unwrap(), "nothing is asked");
+    }
+    // Text that hides a character is still refused.
+    show.press(cx, "right");
+    assert_eq!(show.counter(cx), "2 / 2");
+    assert!(until_in(cx, &show.windows(), 20, |_| live.running() >= 1));
+    show.click_slide(cx, 1200., 700.);
+    assert!(until(&typing, cx, 5, |t, cx| t.status(cx).as_deref() == Some(TYPED_HIDES)), "{:?}", typing.status(cx));
+    show.press(cx, "escape");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_terminal_word_is_refused_before_exec(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"echo\u{200B} hi\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(
+        until(&typing, cx, 10, |t, cx| t.status(cx).is_some_and(|said| said.contains("a character that can't be seen"))),
+        "{:?}",
+        typing.status(cx)
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(stand.execs().is_empty(), "{:?}", stand.logged());
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn the_show_starts_its_container_as_it_starts(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n---\n\n# Two\n\n{}\n", terminal("sh -c \"echo two; cat\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).1.is_some()), "the show's container; status {:?}", typing.status(cx));
+    assert_eq!(show.counter(cx), "1 / 2", "before any slide with a terminal");
+    assert_eq!(stand.runs().len(), 1);
+    let name = containers(&typing, cx).1.unwrap();
+    assert!(stand.is_running(&name));
+    assert_eq!(live.sessions(), 0);
+    // Coming to the terminal's slide, it runs at once, in it.
+    show.press(cx, "right");
+    assert!(until_in(cx, &show.windows(), 10, |_| live.running() == 1));
+    assert!(stand.execs().iter().all(|exec| exec.contains(&name)), "{:?}", stand.execs());
+    show.press(cx, "escape");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn ending_the_show_removes_its_container_and_keeps_the_editors(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : e\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1), "{:?}", typing.status(cx));
+    let editor = containers(&typing, cx).0.expect("the editor's");
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).1.is_some()));
+    let shown = containers(&typing, cx).1.unwrap();
+    assert_ne!(shown, editor, "a fresh one for the show");
+    assert!(until_in(cx, &show.windows(), 10, |_| live.running() == 1 && stand.execs().iter().any(|exec| exec.contains(&shown))), "{:?}", stand.execs());
+    show.press(cx, "escape");
+    assert!(until(&typing, cx, 15, |_, _| !stand.is_running(&shown)), "the show's is removed");
+    assert!(stand.logged().iter().any(|args| args[..] == ["rm", "-f", shown.as_str()]), "{:?}", stand.logged());
+    assert_eq!(containers(&typing, cx), (Some(editor.clone()), None));
+    assert!(stand.is_running(&editor), "the editor's is left as it is");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn rehearsing_twice_gives_two_fresh_containers(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : r\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let mut names = Vec::new();
+    for _ in 0..2 {
+        let show = rehearse(&typing, cx);
+        assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).1.is_some()), "{:?}", typing.status(cx));
+        names.push(containers(&typing, cx).1.unwrap());
+        show.press(cx, "escape");
+        let last = names.last().unwrap().clone();
+        assert!(until(&typing, cx, 15, |_, _| !stand.is_running(&last)), "removed with its show");
+    }
+    assert_ne!(names[0], names[1]);
+    assert_eq!(stand.runs().len(), 2);
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn reset_demo_starts_a_clean_editor_container(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : z\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    dispatch(&typing, cx, ResetDemo);
+    assert_eq!(typing.status(cx).as_deref(), Some(NOTHING_TO_RESET));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1));
+    let first = containers(&typing, cx).0.unwrap();
+    dispatch(&typing, cx, ResetDemo);
+    assert!(until(&typing, cx, 20, |t, cx| containers(t, cx).0.is_some_and(|name| name != first)), "a clean one; {:?}", typing.status(cx));
+    let second = containers(&typing, cx).0.unwrap();
+    assert!(until(&typing, cx, 15, |_, _| !stand.is_running(&first) && stand.is_running(&second)));
+    assert!(until(&typing, cx, 10, |_, _| live.running() == 0), "what ran in the old one ended with it");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn closing_the_window_removes_every_container(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : w\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |_, _| live.running() == 1));
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 20, |cx| containers(&typing, cx).1.is_some()));
+    assert_eq!(stand.running().len(), 2);
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[test]
+fn the_app_dying_leaves_nothing_running() {
+    let stand = Stand::new(&[]);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("slides.md"), "# T\n").unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    stand.add_image(&recipe.tag());
+    let found = engine::find(None).unwrap();
+    let place = stagepack_studio::document::TalkPlace::Folder(folder.path().to_path_buf());
+    let mut container = Container::start(&found, &recipe, &place, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let name = container.name().to_string();
+    assert!(stand.is_running(&name));
+    // As when the app ends however it ends: its end of `cat`'s input closes, and nothing else.
+    container.close_input_for_tests();
+    let end = Instant::now() + Duration::from_secs(10);
+    while stand.is_running(&name) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!stand.is_running(&name), "`cat` saw the end of its input, and the container went");
+    assert!(!stand.ran("rm"), "nothing else did it: {:?}", stand.logged());
+    drop(container);
+}
+
+#[gpui_kit::test]
+fn a_packed_talk_runs_on_a_scratch_copy(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let folder = tempfile::tempdir().unwrap();
+    let unpacked = folder.path().join("talk");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    std::fs::write(unpacked.join("slides.md"), format!("# Packed\n\n{}\n", terminal("sh -c \"echo made > made.txt; echo done; cat\"", 100))).unwrap();
+    let recipe = write_recipe(&unpacked, RECIPE);
+    stand.add_image(&recipe.tag());
+    let file = folder.path().join("talk.sptx");
+    slides_engine::pack_folder(&unpacked, &file, "test").unwrap();
+    let talk = stagepack_studio::document::Document::open_packed(&file, slides_engine::Fonts::bundled_only()).unwrap();
+    let typing = open_document(cx, talk, folder, file.clone(), |_, _| {});
+    allow(&typing, cx, &recipe);
+    let live = live_of(&typing, cx);
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 20, |_| live.running() == 1), "{:?}", typing.status(cx));
+    let session = live.get(&live.ids()[0]).unwrap();
+    assert!(until_in(cx, &show.windows(), 10, |_| screen_text(&session).contains("done")), "{}", screen_text(&session));
+    let (_, source) = stand.running().into_iter().next().expect("its container");
+    assert!(source.join("made.txt").is_file(), "the demo wrote into /talk");
+    assert!(source.starts_with(stand.dir.path().join("scratch")), "a scratch copy: {}", source.display());
+    assert!(source.join("slides.md").is_file());
+    show.press(cx, "escape");
+    assert!(until(&typing, cx, 15, |_, _| !source.exists()), "the scratch copy is gone with the show");
+    let names = slides_engine::open_packed(&file).unwrap().names();
+    assert!(!names.iter().any(|name| name.contains("made.txt")), "{names:?}");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn no_engine_shows_the_recording_or_the_sentence(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("assets")).unwrap();
+    std::fs::write(folder.path().join("assets/demo.cast"), "{\"version\": 2, \"width\": 40, \"height\": 6}\n[0.1, \"o\", \"hello\\r\\n\"]\n").unwrap();
+    let slides = format!(
+        "# One\n\n<Terminal run=\"sh\" src=\"assets/demo.cast\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n\n{}\n",
+        terminal("sh", 1000)
+    );
+    std::fs::write(folder.path().join("slides.md"), &slides).unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    let typing = open_folder(cx, folder, None);
+    allow(&typing, cx, &recipe);
+    engine::use_for_tests(None);
+    let live = live_of(&typing, cx);
+    let show = rehearse(&typing, cx);
+    assert!(
+        until_in(cx, &show.windows(), 10, |cx| panels(&show, cx) == vec!["This demo needs Docker or Podman.".to_string()]),
+        "{:?}",
+        panels(&show, cx)
+    );
+    assert!(until_in(cx, &show.windows(), 10, |cx| show.canvas(cx).read_with(cx, |canvas, _| !canvas.playing_recordings().is_empty())), "its recording plays");
+    assert_eq!(live.sessions(), 0);
+    assert!(stand.logged().is_empty(), "{:?}", stand.logged());
+    show.press(cx, "escape");
+}
+
+#[gpui_kit::test]
+fn not_prepared_says_choose_prepare_demo(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    stand.forget_images();
+    let show = rehearse(&typing, cx);
+    assert!(until_in(cx, &show.windows(), 10, |cx| panels(&show, cx) == vec![NOT_PREPARED.to_string()]), "{:?}", panels(&show, cx));
+    assert!(!stand.ran("build") && !stand.ran("run"), "{:?}", stand.logged());
+    show.press(cx, "escape");
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.status(cx).as_deref() == Some(NOT_PREPARED)), "{:?}", typing.status(cx));
+    assert!(!stand.ran("build"));
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn an_image_without_cat_says_so(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[("no-cat", "1")]).with_helper();
+    assert_eq!(CANT_KEEP_RUNNING, "This demo's image can't be kept running: it needs `cat`. Base it on an image with a shell.");
+    let slides = format!("# One\n\n{}\n", terminal("sh", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |t, cx| t.status(cx).as_deref() == Some(CANT_KEEP_RUNNING)), "{:?}", typing.status(cx));
+    assert!(stand.execs().is_empty());
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn the_show_says_starting_the_demo_while_it_starts(cx: &mut TestAppContext) {
+    assert_eq!(STARTING_DEMO, "Starting the demo…");
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("sh -c \"cat; : s\"", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, false);
+    let live = live_of(&typing, cx);
+    let show = rehearse(&typing, cx);
+    // Waiting for its yes, the terminal says the demo is starting.
+    assert!(until_in(cx, &show.windows(), 10, |cx| panels(&show, cx) == vec![STARTING_DEMO.to_string()]), "{:?}", panels(&show, cx));
+    assert!(until_in(cx, &show.windows(), 10, |cx| cx.update_window(show.presenter, |_, window, cx| { window.render_frame(cx); window.try_find(DEMO_ASK_ID).is_some() }).unwrap()), "the presenter is asked");
+    cx.update_window(show.presenter, |_, window, cx| { window.render_frame(cx); window.click(DEMO_YES_ID, cx); }).unwrap();
+    assert!(until_in(cx, &show.windows(), 20, |_| live.running() == 1), "it starts as soon as it's ready; {:?}", typing.status(cx));
+    assert!(until_in(cx, &show.windows(), 10, |cx| panels(&show, cx).is_empty()));
+    show.press(cx, "escape");
+    close_and_wait(&typing, cx, &stand);
+}
+
+#[gpui_kit::test]
+fn keep_as_recording_works_in_a_container(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]).with_helper();
+    let slides = format!("# One\n\n{}\n", terminal("printf hello", 100));
+    let (typing, _recipe, _scratch) = container_talk(cx, &stand, &slides, true);
+    let live = live_of(&typing, cx);
+    assert!(until(&typing, cx, 10, |t, cx| t.view.read_with(cx, |view, _| view.has_demo_recipe_for_test())));
+    press_start(&typing, cx);
+    assert!(until(&typing, cx, 20, |_, _| live.sessions() == 1 && live.running() == 0), "the program ended; {:?}", typing.status(cx));
+    assert!(stand.execs().len() == 1, "{:?}", stand.logged());
+    let session = live.get(&live.ids()[0]).unwrap();
+    assert!(screen_text(&session).contains("hello"));
+    assert!(session.can_keep());
+    click_on(&typing, cx, TERMINAL_KEEP_ID);
+    assert!(typing.source(cx).contains("src=\"assets/printf.cast\""), "{}", typing.source(cx));
+    drop(session);
+    close_and_wait(&typing, cx, &stand);
+}

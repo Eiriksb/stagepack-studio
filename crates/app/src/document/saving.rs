@@ -32,6 +32,17 @@ impl Document {
         &self.place
     }
 
+    /// Whether the talk has a container: its `demo/` holds a `Containerfile` or a `Dockerfile`,
+    /// whether or not it's one that can be used. Looked at as it is now, without reading either.
+    pub fn has_demo_recipe(&self) -> bool {
+        const RECIPES: [&str; 2] = ["demo/Containerfile", "demo/Dockerfile"];
+        match &self.place {
+            TalkPlace::Folder(folder) => RECIPES.iter().any(|name| std::fs::symlink_metadata(folder.join(name)).is_ok()),
+            TalkPlace::Packed(_) => RECIPES.iter().any(|name| self.own_files.len(name).is_some()),
+            TalkPlace::Untitled(_) => false,
+        }
+    }
+
     /// Whether this talk has no place yet: a new presentation, not saved.
     pub fn is_untitled(&self) -> bool {
         matches!(self.place, TalkPlace::Untitled(_))

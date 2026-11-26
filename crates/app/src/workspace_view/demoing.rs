@@ -30,7 +30,7 @@ pub const PACKING_IN_PLACE: &str = "Pack for travel is writing into this talk. S
 /// Said when *Pack for travel* is asked for while the packed talk is being saved.
 const SAVING_FIRST: &str = "This talk is being saved. Pack for travel once it's done.";
 /// Said when the demo's question can't be asked, as another is open.
-const ANSWER_FIRST: &str = "Answer the question that's open first, then try again.";
+pub(super) const ANSWER_FIRST: &str = "Answer the question that's open first, then try again.";
 /// What *Reset demo* says while no container of the talk's runs.
 pub const NOTHING_TO_RESET: &str = "This talk's demo isn't running, so there's nothing to reset.";
 
@@ -87,7 +87,7 @@ enum Done {
 
 /// Runs `work` on a thread of its own, and hands back what it gives. A real thread, not the
 /// executor's, as the engine is waited on.
-fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+pub(super) fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
     let (sender, receiver) = oneshot::channel();
     std::thread::spawn(move || {
         let _ = sender.send(work());
@@ -100,7 +100,7 @@ const POLL: Duration = Duration::from_millis(20);
 
 /// What `receiver` is given, looked at now and then on the executor's clock: the thread that
 /// gives it must never wake the window's tasks itself.
-async fn arrived<T>(mut receiver: oneshot::Receiver<T>, executor: BackgroundExecutor) -> Option<T> {
+pub(super) async fn arrived<T>(mut receiver: oneshot::Receiver<T>, executor: BackgroundExecutor) -> Option<T> {
     loop {
         match receiver.try_recv() {
             Ok(Some(given)) => return Some(given),
@@ -361,12 +361,15 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// *Reset demo*. The editor's container comes with starting one; until then there's none.
+    /// *Reset demo*: the editor's container is taken away and a clean one started. Until one
+    /// has been started there's none to reset.
     pub(super) fn reset_demo(&mut self, cx: &mut Context<Self>) {
         if !self.has_demo_recipe() {
             return self.say(NO_RECIPE, cx);
         }
-        self.say(NOTHING_TO_RESET, cx);
+        if !self.reset_editor_demo(cx) {
+            self.say(NOTHING_TO_RESET, cx);
+        }
     }
 
     /// The bar that offers *Prepare demo*, while the talk has a recipe whose image isn't known to
