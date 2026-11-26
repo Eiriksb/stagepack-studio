@@ -218,7 +218,10 @@ impl WorkspaceView {
     /// The recipe is found: the work goes on with a yes, or asks for one.
     fn demo_looked(&mut self, job: DemoJob, looked: Arc<Looked>, window: &mut Window, cx: &mut Context<Self>) {
         // A packed image said no to, or that failed to load, in this window is built past.
-        let load_refused = self.demo_load_refused.as_deref() == Some(looked.recipe.hex().as_str());
+        let load_refused = match (&self.demo_load_refused, &looked.archive) {
+            (Some((hex, archive)), Some(this_one)) => *hex == looked.recipe.hex() && archive == this_one,
+            _ => false,
+        };
         let before = match (job, &looked.archive, &looked.packed) {
             (DemoJob::Prepare, Some(archive), Some(packed)) if !load_refused => Before::Load { archive: archive.clone(), bytes: packed.bytes },
             (DemoJob::Prepare, _, _) => Before::Build,
@@ -249,8 +252,8 @@ impl WorkspaceView {
             // Don't run: nothing is done, and nothing more said. Told no to the load, Prepare demo
             // offers the build from now on.
             _ => {
-                if matches!(before, Before::Load { .. }) {
-                    self.demo_load_refused = Some(looked.recipe.hex());
+                if let Before::Load { archive, .. } = &before {
+                    self.demo_load_refused = Some((looked.recipe.hex(), archive.clone()));
                 }
                 self.demo_busy = false;
                 cx.notify();
@@ -275,7 +278,10 @@ impl WorkspaceView {
             (DemoJob::Pack, _) => jobs::PACKING,
         };
         let in_place = job == DemoJob::Pack && looked.sptx.is_some();
-        let loading = matches!(before, Before::Load { .. });
+        let loading = match &before {
+            Before::Load { archive, .. } => Some(archive.clone()),
+            _ => None,
+        };
         self.packing_in_place = in_place;
         let meter = self.start_progress(doing, true, cx);
         let running = meter.clone();
@@ -313,10 +319,13 @@ impl WorkspaceView {
                         this.demo_finished(PREPARED, cx);
                     }
                     Ok(Done::Packed) => {
+                        // A new archive, asked about afresh.
+                        this.demo_load_refused = None;
                         this.demo_ready = Some(hex);
                         this.demo_finished(PACKED, cx);
                     }
                     Ok(Done::PackedIn(files)) => {
+                        this.demo_load_refused = None;
                         this.demo_ready = Some(hex);
                         match files {
                             Ok(files) => {
@@ -332,9 +341,13 @@ impl WorkspaceView {
                     }
                     Err(_) if stopped => this.demo_finished(STOPPED, cx),
                     Err(why) => {
-                        // A load that failed isn't tried again here: Prepare demo builds.
-                        if loading {
-                            this.demo_load_refused = Some(hex.clone());
+                        // An archive refused as not the recipe's, or unreadable, isn't loaded again
+                        // here: Prepare demo builds. A load that couldn't start, with no engine
+                        // say, is tried again.
+                        if let Some(archive) = loading
+                            && jobs::refuses_the_archive(&why)
+                        {
+                            this.demo_load_refused = Some((hex.clone(), archive));
                         }
                         if why == NOT_PREPARED && this.demo_ready.as_deref() == Some(hex.as_str()) {
                             this.demo_ready = None;
@@ -365,7 +378,9 @@ impl WorkspaceView {
         }
         let (sentence, offer): (SharedString, bool) = match &self.demo_seen {
             DemoSeen::Recipe { hex, .. } if self.demo_ready.as_ref() == Some(hex) => return None,
-            DemoSeen::Recipe { hex, image: ImageFile::Current } if self.demo_load_refused.as_ref() == Some(hex) => (NOT_PREPARED.into(), true),
+            DemoSeen::Recipe { hex, image: ImageFile::Current } if self.demo_load_refused.as_ref().is_some_and(|(refused, _)| refused == hex) => {
+                (NOT_PREPARED.into(), true)
+            }
             DemoSeen::Recipe { image: ImageFile::Current, .. } => return None,
             DemoSeen::Recipe { image: ImageFile::OutOfDate, .. } => (OUT_OF_DATE.into(), true),
             DemoSeen::Recipe { image: ImageFile::None, .. } => (NOT_PREPARED.into(), true),

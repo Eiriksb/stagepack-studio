@@ -1055,3 +1055,281 @@ fn a_recipe_changed_after_its_yes_is_not_built() {
     assert_eq!(said, jobs::RECIPE_CHANGED);
     assert!(!stand.ran("build"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The packed image's tar is read more strictly than the engine reads it: what the engine could
+// read as a manifest.json the scan didn't is refused, before anything is loaded.
+
+/// One tar entry, as written byte for byte.
+struct Raw {
+    name: String,
+    kind: u8,
+    data: Vec<u8>,
+    link: String,
+    /// The eight bytes of magic and version.
+    magic: [u8; 8],
+    /// What goes in bytes 345..500: a ustar prefix, or a GNU header's times.
+    prefix: Vec<u8>,
+}
+
+fn raw(name: &str, kind: u8, data: &[u8]) -> Raw {
+    Raw { name: name.to_string(), kind, data: data.to_vec(), link: String::new(), magic: *b"ustar\x0000", prefix: Vec::new() }
+}
+
+fn raw_tar(entries: &[Raw]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let mut header = [0u8; 512];
+        header[..entry.name.len()].copy_from_slice(entry.name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", entry.data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[156] = entry.kind;
+        header[157..157 + entry.link.len()].copy_from_slice(entry.link.as_bytes());
+        header[257..265].copy_from_slice(&entry.magic);
+        header[345..345 + entry.prefix.len()].copy_from_slice(&entry.prefix);
+        header[148..156].copy_from_slice(b"        ");
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&entry.data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.extend_from_slice(&[0u8; 1024]);
+    out
+}
+
+/// Pax records, each length-prefixed as the format has it.
+fn pax(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (key, value) in records {
+        let body = format!(" {key}={value}\n");
+        let mut len = body.len() + 1;
+        while format!("{len}{body}").len() != len {
+            len += 1;
+        }
+        out.extend_from_slice(format!("{len}{body}").as_bytes());
+    }
+    out
+}
+
+fn manifest_for(tags: &[&str]) -> Vec<u8> {
+    serde_json::json!([{ "Config": "blobs/sha256/c0", "RepoTags": tags, "Layers": ["blobs/sha256/l0"] }]).to_string().into_bytes()
+}
+
+/// Loads the packed image `tar` for `recipe` with its own yes, and says what came of it.
+fn load_tar(stand: &Stand, tar: &[u8]) -> (Result<(), String>, Recipe) {
+    let folder = tempfile::tempdir().unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    put_image(folder.path(), &recipe, &compressed(tar));
+    let files = FolderFiles::new(folder.path().to_path_buf());
+    let found = engine::find(None).unwrap();
+    let digest = stagepack_studio::demo::archive_digest(&files, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let result = jobs::load(&found, &recipe, &files, &digest, &Meter::default());
+    assert!(stand.scratch_left().is_empty());
+    (result, recipe)
+}
+
+/// `tar` is refused before the engine's `load` sees it.
+fn refused(what: &str, tar: Vec<u8>) {
+    let stand = Stand::new(&[]);
+    let (result, _) = load_tar(&stand, &tar);
+    assert_eq!(result, Err(NOT_THE_RECIPES_IMAGE.to_string()), "{what}");
+    assert!(!stand.ran("load"), "{what}: {:?}", stand.logged());
+}
+
+fn tag_of_recipe() -> String {
+    let folder = tempfile::tempdir().unwrap();
+    write_recipe(folder.path(), RECIPE).tag()
+}
+
+#[test]
+fn a_pax_path_is_refused_duplicated_or_not() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let bad = manifest_for(&["busybox:latest"]);
+    refused(
+        "a pax path, twice",
+        raw_tar(&[
+            raw("manifest.json", b'0', &good),
+            raw("PaxHeaders/x", b'x', &pax(&[("path", "elsewhere"), ("path", "manifest.json")])),
+            raw("x", b'0', &bad),
+        ]),
+    );
+    refused("a pax path at all", raw_tar(&[raw("manifest.json", b'0', &good), raw("PaxHeaders/x", b'x', &pax(&[("path", "other")])), raw("x", b'0', b"{}")]));
+    refused("a key twice", raw_tar(&[raw("PaxHeaders/m", b'x', &pax(&[("mtime", "1"), ("mtime", "2")])), raw("manifest.json", b'0', &good)]));
+    refused("a GNU key", raw_tar(&[raw("PaxHeaders/m", b'x', &pax(&[("GNU.sparse.name", "manifest.json")])), raw("x", b'0', &bad), raw("manifest.json", b'0', &good)]));
+    refused("a record that isn't one", raw_tar(&[raw("PaxHeaders/m", b'x', b"99 mtime=1\n"), raw("manifest.json", b'0', &good)]));
+}
+
+#[test]
+fn a_gnu_long_name_is_refused() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let bad = manifest_for(&["busybox:latest"]);
+    refused("GNU L", raw_tar(&[raw("manifest.json", b'0', &good), raw("././@LongLink", b'L', b"manifest.json\0"), raw("x", b'0', &bad)]));
+}
+
+#[test]
+fn a_gnu_header_has_no_prefix() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let bad = manifest_for(&["busybox:latest"]);
+    // Read with its times as a prefix, it would be "14567012345/manifest.json"; the engine reads
+    // "manifest.json", a second one.
+    let mut gnu = raw("manifest.json", b'0', &bad);
+    gnu.magic = *b"ustar  \0";
+    gnu.prefix = b"14567012345\0".to_vec();
+    refused("GNU magic", raw_tar(&[raw("manifest.json", b'0', &good), gnu]));
+    // Any other magic at all.
+    let mut odd = raw("manifest.json", b'0', &good);
+    odd.magic = *b"posix\x0000";
+    refused("other magic", raw_tar(&[odd]));
+}
+
+#[test]
+fn a_path_through_a_link_is_refused() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let bad = manifest_for(&["busybox:latest"]);
+    let mut here = raw("d", b'2', b"");
+    here.link = ".".to_string();
+    refused("d -> . then d/manifest.json", raw_tar(&[here, raw("d/manifest.json", b'0', &bad), raw("manifest.json", b'0', &good)]));
+    let mut out = raw("e", b'2', b"");
+    out.link = "../..".to_string();
+    refused("a link out of the archive", raw_tar(&[out, raw("manifest.json", b'0', &good)]));
+    let mut at_manifest = raw("manifest.json", b'2', b"");
+    at_manifest.link = "m.json".to_string();
+    refused("a link at manifest.json", raw_tar(&[raw("m.json", b'0', &good), at_manifest]));
+}
+
+#[test]
+fn a_hard_link_and_other_kinds_are_refused() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let mut hard = raw("h", b'1', b"");
+    hard.link = "manifest.json".to_string();
+    refused("a hard link", raw_tar(&[raw("manifest.json", b'0', &good), hard]));
+    for kind in *b"3467gKSV" {
+        refused(&format!("kind {}", kind as char), raw_tar(&[raw("manifest.json", b'0', &good), raw("odd", kind, b"")]));
+    }
+}
+
+#[test]
+fn a_second_manifest_and_odd_names_are_refused() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    refused("two manifests", raw_tar(&[raw("manifest.json", b'0', &good), raw("manifest.json", b'0', &good)]));
+    refused("two indexes", raw_tar(&[raw("manifest.json", b'0', &good), raw("index.json", b'0', b"{}"), raw("./index.json", b'0', b"{}")]));
+    for name in ["a/../manifest.json", "/manifest.json", "a//b", "./a/./b", "..", "a\\b"] {
+        refused(name, raw_tar(&[raw(name, b'0', b"x"), raw("manifest.json", b'0', &good)]));
+    }
+}
+
+#[test]
+fn a_tar_shaped_like_a_docker_save_is_loaded() {
+    let stand = Stand::new(&[]);
+    let tag = tag_of_recipe();
+    let (config, layer) = ("c".repeat(64), "d".repeat(64));
+    let manifest = serde_json::json!([{ "Config": format!("blobs/sha256/{config}"), "RepoTags": [tag], "Layers": [format!("blobs/sha256/{layer}")] }]).to_string();
+    let index = serde_json::json!({
+        "schemaVersion": 2,
+        "manifests": [{ "mediaType": "application/vnd.oci.image.manifest.v1+json", "annotations": {
+            "io.containerd.image.name": format!("docker.io/library/{tag}"),
+            "org.opencontainers.image.ref.name": tag.rsplit_once(':').unwrap().1,
+        } }],
+    })
+    .to_string();
+    let mut legacy = raw("abc/layer.tar", b'2', b"");
+    legacy.link = format!("../blobs/sha256/{layer}");
+    let tar = raw_tar(&[
+        raw("blobs/", b'5', b""),
+        raw("blobs/sha256/", b'5', b""),
+        raw(&format!("blobs/sha256/{config}"), b'0', br#"{"id":"sha256:loaded"}"#),
+        raw(&format!("blobs/sha256/{layer}"), b'0', &[7u8; 1500]),
+        raw("abc/", b'5', b""),
+        legacy,
+        raw("PaxHeaders/i", b'x', &pax(&[("mtime", "1700000000.5"), ("uname", "root")])),
+        raw("index.json", b'0', index.as_bytes()),
+        raw("manifest.json", b'0', manifest.as_bytes()),
+        raw("oci-layout", b'0', br#"{"imageLayoutVersion":"1.0.0"}"#),
+    ]);
+    let (result, recipe) = load_tar(&stand, &tar);
+    assert_eq!(result, Ok(()));
+    assert!(stand.ran("load"));
+    assert!(stand.has_image(&recipe.tag()));
+}
+
+#[test]
+fn a_tidying_after_cancel_leaves_a_tag_a_later_job_made() {
+    let stand = Stand::new(&[("build-ms", "300"), ("build-tags-first", "1")]);
+    let folder = tempfile::tempdir().unwrap();
+    let recipe = write_recipe(folder.path(), RECIPE);
+    let found = engine::find(None).unwrap();
+    jobs::delay_tidying_for_tests(Duration::from_millis(1500));
+    // Cancelled once the build has made its tag.
+    let meter = std::sync::Arc::new(Meter::default());
+    let cancelled = {
+        let (found, recipe, meter) = (found.clone(), recipe.clone(), meter.clone());
+        std::thread::spawn(move || jobs::prepare(&found, &recipe, &meter))
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !stand.has_image(&recipe.tag()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    meter.stop().store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(cancelled.join().unwrap(), Err(STOPPED.to_string()));
+    // Prepared again before the tidying comes round.
+    assert_eq!(jobs::prepare(&found, &recipe, &Meter::default()), Ok(()));
+    let end = Instant::now() + Duration::from_secs(10);
+    while jobs::cleanups_running() > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    jobs::delay_tidying_for_tests(Duration::ZERO);
+    assert!(stand.has_image(&recipe.tag()), "the later job's image stays");
+}
+
+#[gpui_kit::test]
+fn a_load_that_couldnt_start_is_tried_again_and_a_new_archive_is_asked_about(cx: &mut TestAppContext) {
+    let stand = Stand::new(&[]);
+    let same = tempfile::tempdir().unwrap();
+    let tag = write_recipe(same.path(), RECIPE);
+    let archive = image_archive(&[&tag.tag()]);
+    let json = image_json(&tag.hex(), archive.len());
+    let (typing, recipe, _scratch) = talk_with(cx, RECIPE, Some((&archive, &json)));
+    assert!(until(&typing, cx, 10, |t, cx| t.status(cx).is_none() && !showing(t, cx, PROGRESS_ID)));
+    // No engine: the load can't start, which isn't the archive's fault.
+    engine::use_for_tests(None);
+    with_yes(&typing, cx, PrepareDemo);
+    assert_eq!(done(&typing, cx), "This demo needs Docker or Podman.");
+    engine::use_for_tests(Some(stand.engine.clone()));
+    dispatch(&typing, cx, PrepareDemo);
+    assert_eq!(done(&typing, cx), PREPARED);
+    assert!(stand.ran("load") && !stand.ran("build"), "{:?}", stand.logged());
+
+    // Said no to, an archive is built past; a newly packed one is asked about.
+    let (typing, recipe2, _scratch2) = talk_with(cx, RECIPE, Some((&archive, &json)));
+    assert_eq!(recipe2.hex(), recipe.hex());
+    assert!(until(&typing, cx, 10, |t, cx| t.status(cx).is_none() && !showing(t, cx, PROGRESS_ID)));
+    dispatch(&typing, cx, PrepareDemo);
+    assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)));
+    assert!(label(&typing, cx, DEMO_SIZE_ID).is_some());
+    click(&typing, cx, DEMO_NO_ID);
+    let other = compressed(&tar_of(&[("manifest.json", manifest_for(&[&recipe.tag()]).as_slice()), ("blobs/sha256/c0", b"{}")]));
+    put_image(typing._folder.path(), &recipe, &other);
+    dispatch(&typing, cx, PrepareDemo);
+    assert!(until(&typing, cx, 10, |t, cx| showing(t, cx, DEMO_ASK_ID)));
+    assert!(label(&typing, cx, DEMO_SIZE_ID).is_some(), "the new archive's load is asked about");
+}
+
+#[test]
+fn a_folder_or_link_that_says_it_holds_data_is_refused() {
+    let good = manifest_for(&[&tag_of_recipe()]);
+    let bad = manifest_for(&["busybox:latest"]);
+    // The engine reads no data after a folder's header, so its "data" is the next header: a
+    // second manifest.json that a scan skipping the data would never see.
+    let hidden = raw_tar(&[raw("manifest.json", b'0', &bad)]);
+    let hidden = hidden[..hidden.len() - 1024].to_vec();
+    refused("a folder with data", raw_tar(&[raw("manifest.json", b'0', &good), raw("d/", b'5', &hidden)]));
+    let mut link = raw("l", b'2', &hidden);
+    link.link = "manifest.json.bak".to_string();
+    refused("a link with data", raw_tar(&[raw("manifest.json", b'0', &good), link]));
+    refused("a file named like a folder", raw_tar(&[raw("manifest.json", b'0', &good), raw("f/", b'0', b"")]));
+    refused("one with no kind, named like a folder", raw_tar(&[raw("manifest.json", b'0', &good), raw("f/", 0, b"")]));
+}

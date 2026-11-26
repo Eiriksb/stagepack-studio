@@ -53,6 +53,7 @@ const PIECE: usize = 256 * 1024;
 /// Whether the recipe's image is there in the engine: `<e> image inspect --format {{.Id}} <tag>`.
 pub fn ready(engine: &Engine, recipe: &Recipe) -> bool {
     let tag = recipe.tag();
+    begin(&tag);
     engine
         .run_to_end(&["image", "inspect", "--format", "{{.Id}}", &tag], &AtomicBool::new(false), SHORT)
         .is_ok_and(|output| output.status.success())
@@ -61,6 +62,7 @@ pub fn ready(engine: &Engine, recipe: &Recipe) -> bool {
 /// Whether the recipe's image is there, asked so that `stop` ends the asking.
 fn ready_or_stop(engine: &Engine, recipe: &Recipe, stop: &AtomicBool) -> Result<bool, String> {
     let tag = recipe.tag();
+    begin(&tag);
     match engine.run_to_end(&["image", "inspect", "--format", "{{.Id}}", &tag], stop, SHORT) {
         Ok(output) => Ok(output.status.success()),
         Err(_) if stop.load(Ordering::SeqCst) => Err(STOPPED.to_string()),
@@ -79,14 +81,44 @@ pub fn cleanups_running() -> usize {
     TIDYING.load(Ordering::SeqCst)
 }
 
+/// How many times a job has begun, or looked whether the image is there, for each tag.
+static BEGUN: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
+
+/// A job for `tag` begins, or finds its image: a tidying scheduled before this leaves the tag be.
+fn begin(tag: &str) {
+    let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
+    *begun.get_or_insert_with(Default::default).entry(tag.to_string()).or_insert(0) += 1;
+}
+
+/// How many times a job for `tag` has begun.
+fn begun(tag: &str) -> u64 {
+    BEGUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|begun| begun.get(tag).copied()).unwrap_or(0)
+}
+
+/// How long a tidying waits before it looks, in a test.
+#[cfg(feature = "test-hooks")]
+static TIDY_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Makes each tidying after a cancelled job wait `delay` first, in a build with `test-hooks`.
+#[cfg(feature = "test-hooks")]
+pub fn delay_tidying_for_tests(delay: Duration) {
+    TIDY_DELAY_MS.store(delay.as_millis() as u64, Ordering::SeqCst);
+}
+
 /// Takes the tag `tag` away from the engine, which made it for a job that didn't finish, on a
 /// thread of its own, after the job has ended, for [`TIDY_LIMIT`] at most. Only a tag that wasn't
-/// there before the job is ever given here: nothing of the owner's is taken away.
+/// there before the job is ever given here: nothing of the owner's is taken away. If another job
+/// for the tag begins meanwhile, as a Prepare demo straight after, the tag is left to it.
 fn tidy_away_later(engine: &Engine, tag: String) {
     let engine = engine.clone();
+    let when = begun(&tag);
     TIDYING.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
+        #[cfg(feature = "test-hooks")]
+        std::thread::sleep(Duration::from_millis(TIDY_DELAY_MS.load(Ordering::SeqCst)));
+        if begun(&tag) == when {
+            let _ = engine.run_to_end(&["rmi", &tag], &AtomicBool::new(false), TIDY_LIMIT);
+        }
         TIDYING.fetch_sub(1, Ordering::SeqCst);
     });
 }
@@ -189,6 +221,7 @@ fn spawn_failed(error: std::io::Error) -> String {
 /// allowed, is built with `<e> build -f <file> -t <tag> <context>`. The engine's latest line shows
 /// on the status line meanwhile. Stopped, the engine is killed, and a tag it made is taken away.
 pub fn prepare(engine: &Engine, recipe: &Recipe, meter: &Meter) -> Result<(), String> {
+    begin(&recipe.tag());
     let stop = meter.stop();
     let scratch = Scratch::make().ok_or_else(|| "The demo files couldn't be copied: there's no room for them.".to_string())?;
     let context = scratch.path().join("demo");
@@ -628,29 +661,40 @@ fn copy_hashed(files: &dyn TalkFiles, to: &Path, total: u64, meter: &Meter) -> R
     Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The most a `manifest.json` or `index.json` in an image may be.
+/// The most a `manifest.json`, an `index.json` or a pax header in an image may be.
 const MOST_MANIFEST: u64 = 1 << 20;
+/// The most the image's tar may be once decompressed, while it is looked through: past it, it is
+/// refused as [`NOT_THE_RECIPES_IMAGE`], so that a small archive can't unpack without end.
+const MOST_SCANNED: u64 = 64 << 30;
 
-/// `path` as the engine would find it once the tar is unpacked: without `.` or empty parts, and
-/// with each `..` taking away the part before it.
-fn cleaned(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            part => parts.push(part),
+/// The decompressed tar as it is looked through, counted, and ending once it is past
+/// [`MOST_SCANNED`].
+struct Bounded<R> {
+    inner: R,
+    read: u64,
+    over: bool,
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.read > MOST_SCANNED {
+            self.over = true;
+            return Err(std::io::Error::other(NOT_THE_RECIPES_IMAGE));
         }
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        Ok(n)
     }
-    parts.join("/")
 }
 
 /// A number in a tar header: octal, or base-256 when its first byte has its top bit set.
 fn tar_number(field: &[u8]) -> Option<u64> {
     if field.first().is_some_and(|first| first & 0x80 != 0) {
-        let mut value: u64 = u64::from(field[0] & 0x7f);
+        if field[0] & 0x40 != 0 {
+            // Negative.
+            return None;
+        }
+        let mut value: u64 = u64::from(field[0] & 0x3f);
         for &byte in &field[1..] {
             value = value.checked_mul(256)?.checked_add(u64::from(byte))?;
         }
@@ -670,8 +714,102 @@ fn tar_text(field: &[u8]) -> String {
     String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
+/// Whether the header's checksum is right, summed as unsigned bytes or as signed ones.
+fn checksum_holds(header: &[u8; 512]) -> bool {
+    let Some(stated) = tar_number(&header[148..156]) else {
+        return false;
+    };
+    let (mut unsigned, mut signed) = (0i64, 0i64);
+    for (at, &byte) in header.iter().enumerate() {
+        let byte = if (148..156).contains(&at) { b' ' } else { byte };
+        unsigned += i64::from(byte);
+        signed += i64::from(byte as i8);
+    }
+    stated as i64 == unsigned || stated as i64 == signed
+}
+
+/// The pax keys a header may have: none of them names an entry or what it links to.
+fn pax_key_allowed(key: &str) -> bool {
+    matches!(key, "mtime" | "atime" | "ctime" | "size" | "uid" | "gid" | "uname" | "gname")
+        || key.starts_with("SCHILY.")
+        || key.starts_with("LIBARCHIVE.")
+}
+
+/// The records of a pax header, each `<length> <key>=<value>\n` with the length counting the
+/// whole record, read exactly. Refused (`None`) if one is malformed, a key comes twice, or a key
+/// isn't one [`pax_key_allowed`] allows. Gives the `size` it states, if it states one.
+fn pax_size(records: &[u8]) -> Option<Option<u64>> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut size = None;
+    let mut at = 0;
+    while at < records.len() {
+        let rest = &records[at..];
+        let space = rest.iter().position(|&b| b == b' ')?;
+        let digits = std::str::from_utf8(&rest[..space]).ok()?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || (digits.len() > 1 && digits.starts_with('0')) {
+            return None;
+        }
+        let len: usize = digits.parse().ok()?;
+        if len <= space + 1 || len > rest.len() || rest[len - 1] != b'\n' {
+            return None;
+        }
+        let body = std::str::from_utf8(&rest[space + 1..len - 1]).ok()?;
+        let (key, value) = body.split_once('=')?;
+        if seen.contains(&key) || !pax_key_allowed(key) {
+            return None;
+        }
+        seen.push(key);
+        if key == "size" {
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            size = Some(value.parse().ok()?);
+        }
+        at += len;
+    }
+    Some(size)
+}
+
+/// An entry's name, held to what reads the same however it is read: no leading `/`, no `..`, `.`
+/// or empty part (one leading `./` aside), no `\`, and a trailing `/` only on a folder. It is
+/// given back in its parts.
+fn plain_name(name: &str, folder: bool) -> Option<Vec<String>> {
+    let name = name.strip_prefix("./").unwrap_or(name);
+    let name = if folder { name.strip_suffix('/').unwrap_or(name) } else { name };
+    if name.is_empty() || name.starts_with('/') || name.contains('\\') {
+        return None;
+    }
+    let parts: Vec<String> = name.split('/').map(str::to_string).collect();
+    if parts.iter().any(|part| part.is_empty() || part == "." || part == "..") {
+        return None;
+    }
+    Some(parts)
+}
+
+/// Whether a link at `parts` to `target` stays inside the archive: relative, and never climbing
+/// above its top.
+fn link_stays_inside(parts: &[String], target: &str) -> bool {
+    if target.is_empty() || target.starts_with('/') || target.contains('\\') {
+        return false;
+    }
+    let mut at: Vec<&str> = parts[..parts.len() - 1].iter().map(String::as_str).collect();
+    for part in target.split('/') {
+        match part {
+            "" => return false,
+            "." => {}
+            ".." => {
+                if at.pop().is_none() {
+                    return false;
+                }
+            }
+            part => at.push(part),
+        }
+    }
+    true
+}
+
 /// Reads and drops `count` bytes of `from`, a piece at a time, ending early if `stop` is set.
-fn skip(from: &mut impl Read, count: u64, stop: &AtomicBool) -> Result<(), String> {
+fn skip(from: &mut Bounded<impl Read>, count: u64, stop: &AtomicBool) -> Result<(), String> {
     let mut left = count;
     let mut buffer = vec![0u8; PIECE];
     while left > 0 {
@@ -679,16 +817,146 @@ fn skip(from: &mut impl Read, count: u64, stop: &AtomicBool) -> Result<(), Strin
             return Err(STOPPED.to_string());
         }
         let want = left.min(PIECE as u64) as usize;
-        from.read_exact(&mut buffer[..want]).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+        from.read_exact(&mut buffer[..want]).map_err(|_| scan_failed(from))?;
         left -= want as u64;
     }
     Ok(())
 }
 
-/// The path a pax header's records give, if they give one.
-fn pax_path(records: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(records);
-    text.lines().find_map(|record| record.split_once(' ').and_then(|(_, rest)| rest.strip_prefix("path=")).map(str::to_string))
+/// What a read of the tar that failed says: past [`MOST_SCANNED`] it is refused; otherwise it
+/// can't be read.
+fn scan_failed<R>(tar: &Bounded<R>) -> String {
+    if tar.over { NOT_THE_RECIPES_IMAGE.to_string() } else { IMAGE_UNREADABLE.to_string() }
+}
+
+/// Looks through the image in the private copy `archive`, decompressed, a tar, before anything of
+/// it reaches the engine. It is read more strictly than any engine reads one, and what it can't
+/// read plainly is refused rather than read the way it guesses an engine would:
+/// - only files, folders and symbolic links (the last two with a size of 0, and no file named with
+///   a trailing `/`) and pax headers, the last naming nothing (no `path`,
+///   `linkpath` or `GNU.*` key, no key twice, every record exact, its `size` the header's);
+/// - only ustar (`ustar\0` `00`, with its prefix) or GNU (`ustar  \0`, without one) headers, each
+///   with its checksum right;
+/// - plain names ([`plain_name`]), and none through an earlier link;
+/// - links relative, staying inside the archive, and never at `manifest.json` or `index.json`;
+/// - one `manifest.json`, which must name only `tag`, and at most one `index.json`, which must
+///   name nothing else; each a file of at most a megabyte;
+/// - at most [`MOST_SCANNED`] bytes decompressed, read to the tar's end.
+///
+/// Anything else is [`NOT_THE_RECIPES_IMAGE`].
+fn check_names(archive: &Path, tag: &str, stop: &AtomicBool) -> Result<(), String> {
+    let refused = || NOT_THE_RECIPES_IMAGE.to_string();
+    let file = std::fs::File::open(archive).map_err(|_| IMAGE_UNREADABLE.to_string())?;
+    let mut tar = Bounded { inner: Frames::new(BufReader::with_capacity(PIECE, file)), read: 0, over: false };
+    let mut header = [0u8; 512];
+    let mut links: Vec<Vec<String>> = Vec::new();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    let (mut manifest, mut index) = (false, false);
+    // The size the pax header before an entry gives it, and whether there was one.
+    let mut pax: Option<Option<u64>> = None;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.to_string());
+        }
+        match tar.read_exact(&mut header) {
+            Ok(()) => {}
+            // The tar ends with blocks of zeros: one cut short is refused.
+            Err(_) => return Err(if tar.over { refused() } else { IMAGE_UNREADABLE.to_string() }),
+        }
+        if header.iter().all(|&b| b == 0) {
+            if pax.is_some() {
+                return Err(refused());
+            }
+            break;
+        }
+        if !checksum_holds(&header) {
+            return Err(refused());
+        }
+        let prefix = match &header[257..265] {
+            b"ustar\x0000" => tar_text(&header[345..500]),
+            b"ustar  \0" => String::new(),
+            _ => return Err(refused()),
+        };
+        let size = tar_number(&header[124..136]).ok_or_else(refused)?;
+        let padded = size.div_ceil(512).checked_mul(512).ok_or_else(refused)?;
+        let kind = header[156];
+        if kind == b'x' {
+            // A pax header for the next entry, which must be one.
+            if pax.is_some() || size > MOST_MANIFEST {
+                return Err(refused());
+            }
+            let mut records = vec![0u8; size as usize];
+            tar.read_exact(&mut records).map_err(|_| scan_failed(&tar))?;
+            skip(&mut tar, padded - size, stop)?;
+            pax = Some(pax_size(&records).ok_or_else(refused)?);
+            continue;
+        }
+        if let Some(Some(stated)) = pax.take()
+            && stated != size
+        {
+            return Err(refused());
+        }
+        let name = tar_text(&header[..100]);
+        let name = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        if !matches!(kind, b'0' | 0 | b'5' | b'2') {
+            return Err(refused());
+        }
+        // A folder or a link holds no data, whatever its size says, as an engine reads it: one that
+        // says it holds some is refused, so nothing is skipped that the engine reads as headers.
+        // A file named like a folder is refused too, rather than read as one.
+        let folder = kind == b'5';
+        if ((folder || kind == b'2') && size != 0) || (!folder && kind != b'2' && name.ends_with('/')) {
+            return Err(refused());
+        }
+        let parts = plain_name(&name, folder).ok_or_else(refused)?;
+        // Nothing reached through a link, nor a link where something already is.
+        if (1..parts.len()).any(|end| links.iter().any(|link| link[..] == parts[..end])) || (kind == b'2' && seen.contains(&parts)) {
+            return Err(refused());
+        }
+        if links.contains(&parts) {
+            return Err(refused());
+        }
+        let top = parts.len() == 1;
+        let watched = top && (parts[0] == "manifest.json" || parts[0] == "index.json");
+        if kind == b'2' {
+            if watched || !link_stays_inside(&parts, &tar_text(&header[157..257])) {
+                return Err(refused());
+            }
+            links.push(parts.clone());
+            seen.push(parts);
+            continue;
+        }
+        seen.push(parts.clone());
+        if !watched || folder {
+            if watched {
+                return Err(refused());
+            }
+            skip(&mut tar, padded, stop)?;
+            continue;
+        }
+        if size > MOST_MANIFEST {
+            return Err(refused());
+        }
+        let mut json = vec![0u8; size as usize];
+        tar.read_exact(&mut json).map_err(|_| scan_failed(&tar))?;
+        skip(&mut tar, padded - size, stop)?;
+        let fine = if parts[0] == "manifest.json" {
+            let first = !manifest;
+            manifest = true;
+            first && manifest_names_only(&json, tag)
+        } else {
+            let first = !index;
+            index = true;
+            first && index_names_only(&json, tag)
+        };
+        if !fine {
+            return Err(refused());
+        }
+    }
+    if !manifest {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// Whether a `manifest.json` names only `tag`, in every image it lists, and lists one.
@@ -722,85 +990,6 @@ fn index_names_only(json: &[u8], tag: &str) -> bool {
             _ => true,
         })
     })
-}
-
-/// Looks through the image in the private copy `archive`, decompressed, a tar, before anything of
-/// it reaches the engine: every `manifest.json` (there must be one) must name only `tag`, and
-/// so must any `index.json`. Anything that could change what the engine reads as those, a link
-/// called so or a global pax header, is refused too. It reads to the tar's end.
-fn check_names(archive: &Path, tag: &str, stop: &AtomicBool) -> Result<(), String> {
-    let refused = || NOT_THE_RECIPES_IMAGE.to_string();
-    let file = std::fs::File::open(archive).map_err(|_| IMAGE_UNREADABLE.to_string())?;
-    let mut tar = Frames::new(BufReader::with_capacity(PIECE, file));
-    let mut header = [0u8; 512];
-    let mut next_name: Option<String> = None;
-    let mut manifests = 0usize;
-    loop {
-        if stop.load(Ordering::SeqCst) {
-            return Err(STOPPED.to_string());
-        }
-        match tar.read_exact(&mut header) {
-            Ok(()) => {}
-            // A tar ends with blocks of zeros, but one cut short after its last entry is read as ended too.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(_) => return Err(IMAGE_UNREADABLE.to_string()),
-        }
-        if header.iter().all(|&b| b == 0) {
-            break;
-        }
-        let size = tar_number(&header[124..136]).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
-        let padded = size.div_ceil(512).checked_mul(512).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
-        let kind = header[156];
-        let mut name = tar_text(&header[..100]);
-        if header[257..262] == *b"ustar" {
-            let prefix = tar_text(&header[345..500]);
-            if !prefix.is_empty() {
-                name = format!("{prefix}/{name}");
-            }
-        }
-        match kind {
-            // A long name, GNU's or pax's, is the next entry's.
-            b'L' | b'x' => {
-                if size > MOST_MANIFEST {
-                    return Err(refused());
-                }
-                let mut records = vec![0u8; size as usize];
-                tar.read_exact(&mut records).map_err(|_| IMAGE_UNREADABLE.to_string())?;
-                skip(&mut tar, padded - size, stop)?;
-                next_name = if kind == b'L' { Some(tar_text(&records)) } else { pax_path(&records).or(next_name) };
-                continue;
-            }
-            // What would hold for every entry after it is refused rather than followed.
-            b'g' => return Err(refused()),
-            _ => {}
-        }
-        let name = cleaned(&next_name.take().unwrap_or(name));
-        let watched = name == "manifest.json" || name == "index.json";
-        if !watched {
-            skip(&mut tar, padded, stop)?;
-            continue;
-        }
-        // Only a plain file of the name is read as it: a link, a folder or anything else isn't.
-        if !(kind == b'0' || kind == 0) || size > MOST_MANIFEST {
-            return Err(refused());
-        }
-        let mut json = vec![0u8; size as usize];
-        tar.read_exact(&mut json).map_err(|_| IMAGE_UNREADABLE.to_string())?;
-        skip(&mut tar, padded - size, stop)?;
-        let fine = if name == "manifest.json" {
-            manifests += 1;
-            manifest_names_only(&json, tag)
-        } else {
-            index_names_only(&json, tag)
-        };
-        if !fine {
-            return Err(refused());
-        }
-    }
-    if manifests == 0 {
-        return Err(refused());
-    }
-    Ok(())
 }
 
 /// Why the image didn't all go into the engine.
@@ -858,6 +1047,7 @@ fn is_tag(name: &str, tag: &str) -> bool {
 /// had is ever removed. Its bytes show on the status line as they go, and the copy is gone when
 /// this returns.
 pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &str, meter: &Meter) -> Result<(), String> {
+    begin(&recipe.tag());
     let stop = meter.stop();
     let total = files.len(DEMO_IMAGE).ok_or_else(|| IMAGE_UNREADABLE.to_string())?;
     if total > MAX_LARGE_FILE {
@@ -927,6 +1117,12 @@ pub fn load(engine: &Engine, recipe: &Recipe, files: &dyn TalkFiles, approved: &
         return Err(NOT_THE_RECIPES_IMAGE.to_string());
     }
     Ok(())
+}
+
+/// Whether `why`, what a load said, refuses the archive itself, rather than saying the load
+/// couldn't be done now (no engine, a stop): such an archive isn't offered for loading again.
+pub fn refuses_the_archive(why: &str) -> bool {
+    why == NOT_THE_RECIPES_IMAGE || why == IMAGE_UNREADABLE || why == IMAGE_OVER_4_GB
 }
 
 /// Makes sure the recipe's image is there: it is, or else the talk's packed image is loaded, if it
