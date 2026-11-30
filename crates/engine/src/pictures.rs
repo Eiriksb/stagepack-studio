@@ -543,7 +543,7 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         let room = (f64::from(job.room.0.max(1.0)), f64::from(job.room.1.max(1.0)));
         let fitted = || crate::map_bounds(&data).map(|bounds| MapView::fitting(bounds, room.0, room.1));
         let view = job.on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
-        let projected = crate::Projected::new(&data);
+        let projected = crate::Projected::new(&data, &styles);
         let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32 };
         crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h)
     }));
@@ -872,9 +872,9 @@ impl PictureCache {
 
     /// The still of the map `on`, in a box `room` slide units large, in `theme`, drawn at its
     /// starting view `size` pixels large: made once for each version of its files and their style
-    /// files, its tag, theme, box and size. It's read and drawn aside, if stills are made aside and
-    /// the files can be read on another thread, and a still of it drawn before at another size
-    /// shows meanwhile; otherwise it's read and drawn here.
+    /// files, its tag, theme, box and size. If stills are made aside, it's read and drawn aside,
+    /// and a still of it drawn before at another size shows meanwhile; if the files can't be read
+    /// on another thread, it isn't drawn at all. Otherwise it's read and drawn here.
     pub(crate) fn map_still(&mut self, on: &MapOn, room: (f32, f32), size: (u32, u32), theme: &Theme, fonts: &mut crate::Fonts, files: &dyn TalkFiles) -> MapStill {
         let text = format!("map {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, theme);
         self.stills_asked.push(text.clone());
@@ -918,9 +918,12 @@ impl PictureCache {
                     .map(|(_, still)| still);
                 MapStill::Coming(before)
             }
-            // Files that can't be read on another thread, or no stills made aside, as for an
-            // export, which lays its slides out on a thread of its own.
-            _ => MapStill::Drawn(Arc::new(draw_map_still(&job, files, fonts))),
+            // Stills are made aside, as this may be the window's thread, but these files can't
+            // be read on another: the placeholder shows, and nothing is kept, so nothing waits.
+            (Some(_), None) => return MapStill::Coming(None),
+            // No stills made aside, as for an export, which lays its slides out on a thread of
+            // its own.
+            (None, _) => MapStill::Drawn(Arc::new(draw_map_still(&job, files, fonts))),
         };
         self.bytes += still.bytes();
         self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });

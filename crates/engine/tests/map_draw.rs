@@ -114,7 +114,7 @@ fn drawn(files: &Held, srcs: &[&str], style: StyleAttrs, theme: &Theme, w: f64, 
     let data = read_map_data(files, &on.srcs);
     let (styles, notices) = layer_styles(&on, &data, files, theme);
     let view = MapView::fitting(map_bounds(&data).expect("the data has places"), w, h);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     Drawn { data, projected, styles, notices, view }
 }
 
@@ -150,7 +150,7 @@ fn geometry_outside_the_box_is_clipped_not_grown() {
     let on = map_on(&["assets/far.geojson"], StyleAttrs::default());
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     let view = MapView { lat: 0.0, lon: 0.0, zoom: 12.0, turn: 0.0, tilt: 0.0 };
     let mut fonts = Fonts::bundled_only();
     let picture = draw_map(&projected, &styles, &look(view), &theme, &mut fonts, 320, 200);
@@ -279,7 +279,7 @@ fn labels_never_overlap_and_stop_at_300() {
     let on = map_on(&["assets/grid.csv"], label.clone());
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     let boxes = label_boxes(&projected, &styles, &look(view), &theme, &mut fonts, w as u32, h as u32);
     assert_eq!(boxes.len(), 300, "at most 300 a frame");
     for (at, a) in boxes.iter().enumerate() {
@@ -293,7 +293,7 @@ fn labels_never_overlap_and_stop_at_300() {
     let on = map_on(&["assets/crowd.csv"], label);
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     assert_eq!(label_boxes(&projected, &styles, &look(view), &theme, &mut fonts, 800, 600).len(), 1, "later labels are skipped");
     // A layer without a label field has none.
     let (styles, _) = layer_styles(&map_on(&["assets/crowd.csv"], StyleAttrs::default()), &data, &files, &theme);
@@ -376,7 +376,7 @@ fn a_point_is_hit_within_its_radius_plus_6() {
     let on = map_on(&["assets/one.csv"], StyleAttrs::default());
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     let view = MapView { lat: 0.0, lon: 0.0, zoom: 5.0, turn: 0.0, tilt: 0.0 };
     // A point 10 units across: hit within 5 + 6 units of its middle.
     let one = look(view);
@@ -393,7 +393,7 @@ fn a_point_is_hit_within_its_radius_plus_6() {
     let on = map_on(&["assets/line.geojson"], StyleAttrs::default());
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     assert_eq!(feature_at(&projected, &styles, &one, 400, 400, (230.0, 207.0)), Some((0, 0)));
     assert_eq!(feature_at(&projected, &styles, &one, 400, 400, (230.0, 208.0)), None);
 }
@@ -440,7 +440,7 @@ fn turn_rotates_the_map_about_its_centre() {
     let on = map_on(&["assets/north.csv"], tag);
     let data = read_map_data(&files, &on.srcs);
     let (styles, _) = layer_styles(&on, &data, &files, &theme);
-    let projected = Projected::new(&data);
+    let projected = Projected::new(&data, &styles);
     let mut fonts = Fonts::bundled_only();
     let north = MapView { lat: 0.0, lon: 0.0, zoom: 7.0, turn: 0.0, tilt: 0.0 };
     let east = MapView { turn: 90.0, ..north };
@@ -471,6 +471,83 @@ fn antimeridian_data_draws_as_one_shape() {
         assert!(close(pixel(&picture, x, y), filled, 2), "{view:?}: the middle at 180 is filled: {:?}", pixel(&picture, x, y));
         assert!(close(pixel(&picture, 2.0, 2.0), ground(&theme), 1), "{view:?}: and the corner isn't");
         assert_eq!(feature_at(&map.projected, &map.styles, &look(view), 400, 400, (x as f32, y as f32)), Some((0, 0)), "{view:?}");
+    }
+
+    // Scattered points of one feature are each drawn in the copy of the world nearest the view,
+    // never moved a world away by being taken as a line.
+    let scattered = br#"{"type":"Feature","properties":{"name":"Harbours"},"geometry":{"type":"MultiPoint","coordinates":[[0,0],[170,0],[-20,0],[150,0]]}}"#;
+    let files = held(&[("assets/harbours.geojson", scattered)]);
+    let theme = Theme::default();
+    let on = map_on(&["assets/harbours.geojson"], StyleAttrs::default());
+    let data = read_map_data(&files, &on.srcs);
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    for lon in [0.0, 170.0, -20.0, 150.0] {
+        let view = MapView { lat: 0.0, lon, zoom: 4.0, turn: 0.0, tilt: 0.0 };
+        let picture = draw_map(&projected, &styles, &look(view), &theme, &mut fonts, 400, 400);
+        assert!(close(pixel(&picture, 200.0, 200.0), theme.accent, 2), "the point at {lon} is drawn: {:?}", pixel(&picture, 200.0, 200.0));
+        assert_eq!(feature_at(&projected, &styles, &look(view), 400, 400, (200.0, 200.0)), Some((0, 0)), "and hit at {lon}");
+    }
+}
+
+#[test]
+fn a_continent_polygon_at_zoom_20_clips_without_drift() {
+    let continent = square(10.0, 50.0, 20.0);
+    let files = held(&[("assets/continent.geojson", &polygons(&[&[&continent]]))]);
+    let theme = Theme::default();
+    let on = map_on(&["assets/continent.geojson"], StyleAttrs::default());
+    let data = read_map_data(&files, &on.srcs);
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let mut fonts = Fonts::bundled_only();
+    let filled = blend(ground(&theme), styles[0].fill, 0.35);
+    for (lat, lon) in [(50.0, 10.0), (44.123456, -3.987654), (55.5, 23.25)] {
+        let view = MapView { lat, lon, zoom: 20.0, turn: 0.0, tilt: 0.0 };
+        let look = MapLook { scale: 2.0, ..look(view) };
+        let picture = draw_map(&projected, &styles, &look, &theme, &mut fonts, 640, 400);
+        for (x, y) in [(0.0, 0.0), (639.0, 0.0), (0.0, 399.0), (639.0, 399.0), (320.0, 200.0)] {
+            assert!(close(pixel(&picture, x, y), filled, 2), "{lat},{lon}: {x},{y} is {:?}", pixel(&picture, x, y));
+        }
+    }
+
+    // A triangle the size of the world whose long edge crosses the box: its edge is where it is,
+    // to the pixel, though its corners are a billion pixels away.
+    // Each step under 180 degrees, so that nothing is taken across the antimeridian.
+    let (a, b, c) = ((80.0, -80.0), (-80.0, 80.0), (-80.0, -80.0));
+    let files = held(&[("assets/world.geojson", &polygons(&[&[&[a, b, c]]]))]);
+    let on = map_on(&["assets/world.geojson"], StyleAttrs::default());
+    let data = read_map_data(&files, &on.srcs);
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let filled = blend(ground(&theme), styles[0].fill, 0.35);
+    let (w, h) = (640.0, 400.0);
+    for (lat, lon) in [(0.0, 0.0), (0.0012345, 0.0054321), (-0.002, 0.0031)] {
+        let view = MapView { lat, lon, zoom: 20.0, turn: 0.0, tilt: 0.0 };
+        let look = MapLook { scale: 2.0, ..look(view) };
+        let picture = draw_map(&projected, &styles, &look, &theme, &mut fonts, w as u32, h as u32);
+        // Where the corners are, in pixels: at twice the box's units.
+        let pixel_of = |(lon, lat): (f64, f64)| {
+            let (x, y) = view.to_box(to_world(LonLat { lon, lat }), w / 2.0, h / 2.0);
+            (x * 2.0, y * 2.0)
+        };
+        let (pa, pb, pc) = (pixel_of(a), pixel_of(b), pixel_of(c));
+        let side = |p: (f64, f64)| (pb.0 - pa.0) * (p.1 - pa.1) - (pb.1 - pa.1) * (p.0 - pa.0);
+        let length = ((pb.0 - pa.0).powi(2) + (pb.1 - pa.1).powi(2)).sqrt();
+        let inside = side(pc).signum();
+        let mut checked = 0;
+        for y in (0..400).step_by(7) {
+            for x in (0..640).step_by(7) {
+                let p = (f64::from(x), f64::from(y));
+                let apart = side(p) / length;
+                if apart.abs() < 6.0 {
+                    continue;
+                }
+                checked += 1;
+                let wanted = if apart.signum() == inside { filled } else { ground(&theme) };
+                assert!(close(pixel(&picture, p.0, p.1), wanted, 2), "{lat},{lon}: {x},{y}, {apart:.1} px from the edge, is {:?} not {wanted:?}", pixel(&picture, p.0, p.1));
+            }
+        }
+        assert!(checked > 1000);
     }
 }
 
@@ -618,4 +695,19 @@ fn the_look_pictures_are_there() {
     for name in names {
         assert!(folder.join(name).is_file(), "{name} is in {}; make it with STUDIO_WRITE_LOOK=1", folder.display());
     }
+}
+
+#[test]
+fn a_still_is_not_drawn_on_the_layout_thread_when_files_cannot_be_shared() {
+    // Files that can't be read on another thread, while stills are made aside.
+    let files = held(&[("assets/places.csv", PLACES)]);
+    let mut deck = Deck::open(Box::new(files), Fonts::bundled_only(), "# One\n\n<Map src=\"assets/places.csv\" x=\"0\" y=\"0\" />\n".to_string());
+    deck.make_stills_aside(Arc::new(|| {}), Arc::new(|_: &str| None));
+    let made_here = stills_decoded_on_this_thread();
+    let spec = map_spec(&mut deck);
+    assert!(still_of(&spec).is_none(), "the placeholder shows");
+    assert!(!spec.items.is_empty());
+    assert_eq!(stills_decoded_on_this_thread(), made_here, "nothing was read or drawn here");
+    assert!(deck.still_jobs().is_empty(), "nothing can make it aside");
+    assert!(!deck.stills_coming(), "and nothing waits for it");
 }

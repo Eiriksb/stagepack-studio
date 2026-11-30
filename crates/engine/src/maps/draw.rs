@@ -6,7 +6,7 @@
 //! as a whole, and maps it into the box: see the antimeridian contract in `view.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Shader, Stroke, Transform};
 use toolkit::{Color, Theme};
@@ -55,15 +55,15 @@ enum Parts {
 }
 
 /// A feature projected once: its shape, made continuous across ±180, the world x of its first
-/// vertex, which the whole of it is moved by, its world bounds, where its label goes, and its
-/// fields.
+/// vertex, which the whole of it is moved by, its world bounds, where its label goes, and the
+/// text of its label, if its layer's style names a field it has: none of its other fields.
 struct Placed {
     parts: Parts,
     reference: f64,
     /// West, north, east, south: least x, least y, most x, most y.
     bounds: [f64; 4],
     label_at: Option<World>,
-    fields: Vec<(Arc<str>, String)>,
+    label: Option<Box<str>>,
 }
 
 /// What a label is shaped from: its text, its size's bits, its font and its colour.
@@ -78,10 +78,19 @@ pub struct Projected {
 
 impl Projected {
     /// `data` projected to Web Mercator world units at zoom 0: each line and ring made
-    /// continuous across ±180, and each part of a feature moved by whole worlds to lie by its
-    /// first.
-    pub fn new(data: &MapData) -> Projected {
-        let layers = data.layers.iter().map(|layer| layer.features.iter().map(place).collect()).collect();
+    /// continuous across ±180, each point and each part of a feature moved by whole worlds to lie
+    /// by its first, and each feature's label kept from the field its layer's style in `styles`
+    /// names, if any. Only the labels are kept of the fields.
+    pub fn new(data: &MapData, styles: &[MapStyle]) -> Projected {
+        let layers = data
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(at, layer)| {
+                let field = styles.get(at).and_then(|style| style.label.as_deref());
+                layer.features.iter().map(|feature| place(feature, field)).collect()
+            })
+            .collect();
         Projected { layers, labels: Mutex::new(HashMap::new()) }
     }
 
@@ -109,7 +118,7 @@ fn beside(mut part: Vec<World>, reference: Option<f64>) -> Vec<World> {
     part
 }
 
-fn place(feature: &Feature) -> Placed {
+fn place(feature: &Feature, label_field: Option<&str>) -> Placed {
     let mut reference = None;
     let mut next = |points: &[LonLat]| {
         let part = beside(unwrapped(points), reference);
@@ -119,7 +128,12 @@ fn place(feature: &Feature) -> Placed {
         part
     };
     let parts = match &feature.shape {
-        Shape::Points(points) => Parts::Points(next(points)),
+        // Points aren't a line: each is moved by whole worlds to lie by the first, alone.
+        Shape::Points(points) => {
+            let first = points.first().map(|first| to_world(*first).0);
+            reference = first;
+            Parts::Points(points.iter().map(|point| beside(vec![to_world(*point)], first)[0]).collect())
+        }
         Shape::Lines(lines) => Parts::Lines(lines.iter().map(|line| next(line)).collect()),
         Shape::Polygons(polygons) => Parts::Polygons(polygons.iter().map(|rings| rings.iter().map(|ring| next(ring)).collect()).collect()),
     };
@@ -140,7 +154,12 @@ fn place(feature: &Feature) -> Placed {
             centroid(outer).filter(|middle| contains(rings, *middle)).or_else(|| outer.first().copied())
         }),
     };
-    Placed { parts, reference: reference.unwrap_or(0.0), bounds, label_at, fields: feature.fields.clone() }
+    let label = label_field
+        .and_then(|field| feature.fields.iter().find(|(name, _)| &**name == field))
+        .map(|(_, value)| value.trim())
+        .filter(|text| !text.is_empty())
+        .map(Box::from);
+    Placed { parts, reference: reference.unwrap_or(0.0), bounds, label_at, label }
 }
 
 /// The middle of the area `ring` encloses, if it encloses any.
@@ -193,6 +212,7 @@ impl MapLook<'_> {
 
 /// A view mapped into a box in pixels: [`MapView::to_box`], at a scale, worked out once a frame.
 struct Frame {
+    view: MapView,
     middle: World,
     /// Pixels a world unit.
     k: f64,
@@ -207,19 +227,20 @@ impl Frame {
         let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
         let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
         let (sin, cos) = view.turn.to_radians().sin_cos();
-        Frame { middle, k: view.zoom.exp2() * scale, sin, cos, half: (f64::from(w) / 2.0, f64::from(h) / 2.0) }
+        Frame { view, middle, k: view.zoom.exp2() * scale, sin, cos, half: (f64::from(w) / 2.0, f64::from(h) / 2.0) }
     }
 
     /// How far a feature whose first vertex is at world x `reference` is moved: to the copy of
     /// the world nearest the view's middle, as [`MapView::nearest_copy`] says.
     fn shift(&self, reference: f64) -> f64 {
-        let worlds = ((self.middle.0 - reference) / MAP_WORLD).round();
-        if worlds.is_finite() { worlds * MAP_WORLD } else { 0.0 }
+        self.view.nearest_copy(reference)
     }
 
-    fn to_pixel(&self, (x, y): World, shift: f64) -> (f32, f32) {
+    /// Where `vertex`, moved `shift` east, lies in the box, in pixels: kept in f64, as at zoom 20
+    /// a far vertex is a billion pixels away, until it's clipped to the box.
+    fn to_pixel(&self, (x, y): World, shift: f64) -> (f64, f64) {
         let (dx, dy) = ((x + shift - self.middle.0) * self.k, (y - self.middle.1) * self.k);
-        ((self.half.0 + dx * self.cos + dy * self.sin) as f32, (self.half.1 - dx * self.sin + dy * self.cos) as f32)
+        (self.half.0 + dx * self.cos + dy * self.sin, self.half.1 - dx * self.sin + dy * self.cos)
     }
 
     fn to_world(&self, (px, py): (f64, f64)) -> World {
@@ -259,9 +280,9 @@ fn round_stroke(width: f32) -> Stroke {
 struct Paths<'f> {
     frame: &'f Frame,
     /// The box and its room, in pixels: left, top, right, bottom.
-    clip: [f32; 4],
-    mapped: Vec<(f32, f32)>,
-    clipped: Vec<(f32, f32)>,
+    clip: [f64; 4],
+    mapped: Vec<(f64, f64)>,
+    clipped: Vec<(f64, f64)>,
 }
 
 impl Paths<'_> {
@@ -271,7 +292,7 @@ impl Paths<'_> {
         for &vertex in part {
             let at = self.frame.to_pixel(vertex, shift);
             match self.mapped.last() {
-                Some(last) if (at.0 - last.0).powi(2) + (at.1 - last.1).powi(2) < LEAST_STEP * LEAST_STEP => {}
+                Some(last) if (at.0 - last.0).powi(2) + (at.1 - last.1).powi(2) < f64::from(LEAST_STEP * LEAST_STEP) => {}
                 _ => self.mapped.push(at),
             }
         }
@@ -284,14 +305,14 @@ impl Paths<'_> {
         }
     }
 
-    fn inside(&self, (x, y): (f32, f32)) -> bool {
+    fn inside(&self, (x, y): (f64, f64)) -> bool {
         x >= self.clip[0] && x <= self.clip[2] && y >= self.clip[1] && y <= self.clip[3]
     }
 
     /// Adds the ring `part`, moved `shift` east, to `path`, clipped to the box.
     fn ring(&mut self, path: &mut PathBuilder, part: &[World], shift: f64) {
         self.map(part, shift, true);
-        let ring: &[(f32, f32)] = if self.mapped.iter().all(|at| self.inside(*at)) {
+        let ring: &[(f64, f64)] = if self.mapped.iter().all(|at| self.inside(*at)) {
             &self.mapped
         } else {
             clip_ring(&self.mapped, self.clip, &mut self.clipped);
@@ -300,9 +321,9 @@ impl Paths<'_> {
         if ring.len() < 3 {
             return;
         }
-        path.move_to(ring[0].0, ring[0].1);
+        path.move_to(ring[0].0 as f32, ring[0].1 as f32);
         for at in &ring[1..] {
-            path.line_to(at.0, at.1);
+            path.line_to(at.0 as f32, at.1 as f32);
         }
         path.close();
     }
@@ -314,35 +335,35 @@ impl Paths<'_> {
         if self.mapped.len() < 2 {
             if let Some(&(x, y)) = self.mapped.first().filter(|at| self.inside(**at)) {
                 // A line of one place, all its points within half a pixel, is a dot.
-                path.move_to(x, y);
-                path.line_to(x, y);
+                path.move_to(x as f32, y as f32);
+                path.line_to(x as f32, y as f32);
             }
             return;
         }
         if self.mapped.iter().all(|at| self.inside(*at)) {
-            path.move_to(self.mapped[0].0, self.mapped[0].1);
+            path.move_to(self.mapped[0].0 as f32, self.mapped[0].1 as f32);
             for at in &self.mapped[1..] {
-                path.line_to(at.0, at.1);
+                path.line_to(at.0 as f32, at.1 as f32);
             }
             return;
         }
-        let mut drawn_to: Option<(f32, f32)> = None;
+        let mut drawn_to: Option<(f64, f64)> = None;
         for pair in self.mapped.windows(2) {
             let Some((from, to)) = clip_segment(pair[0], pair[1], self.clip) else {
                 drawn_to = None;
                 continue;
             };
             if drawn_to != Some(from) {
-                path.move_to(from.0, from.1);
+                path.move_to(from.0 as f32, from.1 as f32);
             }
-            path.line_to(to.0, to.1);
+            path.line_to(to.0 as f32, to.1 as f32);
             drawn_to = (to == pair[1]).then_some(to);
         }
     }
 }
 
 /// `ring` clipped to the box `clip`, into `out`: Sutherland and Hodgman, an edge at a time.
-fn clip_ring(ring: &[(f32, f32)], clip: [f32; 4], out: &mut Vec<(f32, f32)>) {
+fn clip_ring(ring: &[(f64, f64)], clip: [f64; 4], out: &mut Vec<(f64, f64)>) {
     out.clear();
     out.extend_from_slice(ring);
     let mut from = Vec::with_capacity(ring.len() + 4);
@@ -351,8 +372,8 @@ fn clip_ring(ring: &[(f32, f32)], clip: [f32; 4], out: &mut Vec<(f32, f32)>) {
         std::mem::swap(&mut from, out);
         out.clear();
         let Some(&last) = from.last() else { return };
-        let get = |at: (f32, f32)| if axis == 0 { at.0 } else { at.1 };
-        let keeps = |at: (f32, f32)| if above { get(at) >= edge } else { get(at) <= edge };
+        let get = |at: (f64, f64)| if axis == 0 { at.0 } else { at.1 };
+        let keeps = |at: (f64, f64)| if above { get(at) >= edge } else { get(at) <= edge };
         let mut before = last;
         for &now in &from {
             if keeps(now) != keeps(before) {
@@ -368,9 +389,9 @@ fn clip_ring(ring: &[(f32, f32)], clip: [f32; 4], out: &mut Vec<(f32, f32)>) {
 }
 
 /// The part of the segment `a` to `b` inside the box `clip`, if any: Liang and Barsky.
-fn clip_segment(a: (f32, f32), b: (f32, f32), clip: [f32; 4]) -> Option<((f32, f32), (f32, f32))> {
+fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Option<((f64, f64), (f64, f64))> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     for (p, q) in [(-dx, a.0 - clip[0]), (dx, clip[2] - a.0), (-dy, a.1 - clip[1]), (dy, clip[3] - a.1)] {
         if p == 0.0 {
             if q < 0.0 {
@@ -388,7 +409,7 @@ fn clip_segment(a: (f32, f32), b: (f32, f32), clip: [f32; 4]) -> Option<((f32, f
     if t0 > t1 {
         return None;
     }
-    let at = |t: f32| if t == 0.0 { a } else if t == 1.0 { b } else { (a.0 + dx * t, a.1 + dy * t) };
+    let at = |t: f64| if t == 0.0 { a } else if t == 1.0 { b } else { (a.0 + dx * t, a.1 + dy * t) };
     Some((at(t0), at(t1)))
 }
 
@@ -405,8 +426,9 @@ pub fn draw_map(projected: &Projected, styles: &[MapStyle], look: &MapLook, them
     let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let frame = Frame::new(look.view, scale, pixmap.width(), pixmap.height());
     let room = (24.0 + HIGHLIGHT_WIDER + 64.0) * scale;
-    let clip = [-room, -room, pixmap.width() as f32 + room, pixmap.height() as f32 + room];
-    let seen = frame.seen(f64::from(room));
+    let room = f64::from(room);
+    let clip = [-room, -room, f64::from(pixmap.width()) + room, f64::from(pixmap.height()) + room];
+    let seen = frame.seen(room);
     let mut paths = Paths { frame: &frame, clip, mapped: Vec::new(), clipped: Vec::new() };
     let lit: HashSet<(usize, usize)> = look.highlight.iter().copied().collect();
     let identity = Transform::identity();
@@ -507,11 +529,12 @@ pub fn draw_map(projected: &Projected, styles: &[MapStyle], look: &MapLook, them
 }
 
 /// Adds a circle of `radius` pixels at each of `points`, moved `shift` east, that's near the box.
-fn add_dots(path: &mut PathBuilder, frame: &Frame, points: &[World], shift: f64, radius: f32, clip: [f32; 4]) {
+fn add_dots(path: &mut PathBuilder, frame: &Frame, points: &[World], shift: f64, radius: f32, clip: [f64; 4]) {
     for &point in points {
         let (x, y) = frame.to_pixel(point, shift);
-        if x + radius >= clip[0] && x - radius <= clip[2] && y + radius >= clip[1] && y - radius <= clip[3] {
-            path.push_circle(x, y, radius.max(0.25));
+        let r = f64::from(radius);
+        if x + r >= clip[0] && x - r <= clip[2] && y + r >= clip[1] && y - r <= clip[3] {
+            path.push_circle(x as f32, y as f32, radius.max(0.25));
         }
     }
 }
@@ -526,8 +549,7 @@ fn placed_labels(projected: &Projected, styles: &[MapStyle], look: &MapLook, the
     let mut tried = 0;
     let mut kept = projected.labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     'layers: for (at, (layer, style)) in projected.layers.iter().zip(styles).enumerate() {
-        let Some(field) = style.label.as_deref() else { continue };
-        if look.hides(at) {
+        if style.label.is_none() || look.hides(at) {
             continue;
         }
         for feature in layer {
@@ -535,11 +557,13 @@ fn placed_labels(projected: &Projected, styles: &[MapStyle], look: &MapLook, the
                 break 'layers;
             }
             let Some(anchor) = feature.label_at else { continue };
-            let Some(text) = feature.fields.iter().find(|(name, _)| &**name == field).map(|(_, value)| value.trim()).filter(|text| !text.is_empty()) else { continue };
+            let Some(text) = feature.label.as_deref() else { continue };
             let (ax, ay) = frame.to_pixel(anchor, frame.shift(feature.reference));
-            if !(ax.is_finite() && ay.is_finite()) || ax < -(w as f32) || ay < -(h as f32) || ax > 2.0 * w as f32 || ay > 2.0 * h as f32 {
+            let (w, h) = (f64::from(w), f64::from(h));
+            if !(ax.is_finite() && ay.is_finite()) || ax < -w || ay < -h || ax > 2.0 * w || ay > 2.0 * h {
                 continue;
             }
+            let (ax, ay) = (ax as f32, ay as f32);
             tried += 1;
             let key: LabelKey = (text.to_string(), MAP_LABEL_SIZE.to_bits(), theme.font.clone(), [theme.text.r, theme.text.g, theme.text.b, theme.text.a]);
             if kept.len() >= MOST_LABELS_KEPT && !kept.contains_key(&key) {
@@ -597,10 +621,7 @@ pub fn feature_at(projected: &Projected, styles: &[MapStyle], look: &MapLook, w:
             if x < b[0] + shift - slack || x > b[2] + shift + slack || y < b[1] - slack || y > b[3] + slack {
                 continue;
             }
-            let pixel = |vertex: World| {
-                let (x, y) = frame.to_pixel(vertex, shift);
-                (f64::from(x), f64::from(y))
-            };
+            let pixel = |vertex: World| frame.to_pixel(vertex, shift);
             let hit = match &placed.parts {
                 Parts::Points(points) => {
                     let reach = f64::from(style.point_size / 2.0 + HIT_SLACK) * f64::from(scale);
