@@ -1963,3 +1963,97 @@ fn the_button_takes_what_its_form_shows() {
     let names: Vec<&str> = schema.props.iter().map(|prop| prop.name.as_str()).collect();
     assert_eq!(names, ["src", "run", "cols", "rows"]);
 }
+
+/// A made-up harbour, as a map's one feature.
+const HARBOURS: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Gull Harbour"},"geometry":{"type":"Point","coordinates":[10,20]}}]}"#;
+
+/// A slide with a map, `id` m, of the layer `harbours` and two views, and a button on it giving
+/// `attrs`.
+fn map_and_button(attrs: &str) -> LaidOutSlide {
+    let source = format!(
+        "<Map id=\"m\" src=\"assets/harbours.geojson\" views=\"20 10 4; 0 0 2\" x=\"0\" y=\"0\" w=\"960\" h=\"540\" />\n\n\
+         <Button label=\"Go\" on=\"m\" {attrs} x=\"1000\" y=\"600\" w=\"300\" h=\"100\" />\n"
+    );
+    lay_out(&source, &[("assets/harbours.geojson", HARBOURS.as_bytes().to_vec())]).0
+}
+
+/// The sentences a map's buttons have, those of `slide`'s notices.
+fn map_button_notices(slide: &LaidOutSlide) -> Vec<String> {
+    let sentences = [MAP_BUTTON_NO_ACTION, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_BUTTON_NEEDS_VALUE, BUTTON_ON_NOTHING];
+    slide.notices.iter().filter(|notice| sentences.contains(&notice.0.as_str())).map(|notice| notice.0.clone()).collect()
+}
+
+#[test]
+fn a_button_on_a_map_with_an_unknown_action_says_so() {
+    assert_eq!(MAP_BUTTON_NO_ACTION, "A map can highlight, fly-to, show, hide or toggle, so this button does nothing.");
+    let slide = map_and_button("do=\"spin\" value=\"harbours\"");
+    assert_eq!(map_button_notices(&slide), [MAP_BUTTON_NO_ACTION]);
+    assert_eq!(read_map_action("spin", Some("harbours")), Err(MAP_BUTTON_NO_ACTION));
+    assert_eq!(read_map_action("", None), Err(MAP_BUTTON_NO_ACTION));
+}
+
+#[test]
+fn show_hide_toggle_need_a_layer_the_map_has() {
+    assert_eq!(MAP_BUTTON_NO_LAYER, "This map has no layer by that name, so this button does nothing.");
+    for action in ["show", "hide", "toggle"] {
+        let slide = map_and_button(&format!("do=\"{action}\" value=\"roads\""));
+        assert_eq!(map_button_notices(&slide), [MAP_BUTTON_NO_LAYER], "{action}");
+        let slide = map_and_button(&format!("do=\"{action}\""));
+        assert_eq!(map_button_notices(&slide), [MAP_BUTTON_NO_LAYER], "{action} with no value");
+        let slide = map_and_button(&format!("do=\"{action}\" value=\"harbours\""));
+        assert!(map_button_notices(&slide).is_empty(), "{action}: {:?}", slide.notices);
+    }
+    assert_eq!(read_map_action("show", None), Err(MAP_BUTTON_NO_LAYER));
+}
+
+#[test]
+fn fly_to_a_view_number_past_the_views_says_so() {
+    assert_eq!(MAP_BUTTON_NO_VIEW, "This map has no view by that number, so this button does nothing.");
+    for past in ["3", "0", "-1", "99999999999999999999"] {
+        let slide = map_and_button(&format!("do=\"fly-to\" value=\"{past}\""));
+        assert_eq!(map_button_notices(&slide), [MAP_BUTTON_NO_VIEW], "{past}");
+    }
+    for view in ["1", " 2 "] {
+        let slide = map_and_button(&format!("do=\"fly-to\" value=\"{view}\""));
+        assert!(map_button_notices(&slide).is_empty(), "{view}: {:?}", slide.notices);
+    }
+}
+
+#[test]
+fn highlight_without_field_equals_value_says_so() {
+    assert_eq!(MAP_BUTTON_NEEDS_VALUE, "To highlight or fly to features, give the button a value like name=Harbour.");
+    for attrs in ["do=\"highlight\"", "do=\"highlight\" value=\"Gull Harbour\"", "do=\"highlight\" value=\"=Gull Harbour\"", "do=\"fly-to\" value=\"Gull Harbour\"", "do=\"fly-to\""] {
+        let slide = map_and_button(attrs);
+        assert_eq!(map_button_notices(&slide), [MAP_BUTTON_NEEDS_VALUE], "{attrs}");
+    }
+}
+
+#[test]
+fn a_valid_map_button_has_no_problem() {
+    for attrs in [
+        "do=\"highlight\" value=\"name=Gull Harbour\"",
+        "do=\"fly-to\" value=\"2\"",
+        "do=\"fly-to\" value=\"name = Gull Harbour\"",
+        "do=\"show\" value=\"harbours\"",
+        "do=\"hide\" value=\"harbours\"",
+        "do=\"Toggle\" value=\"harbours\"",
+    ] {
+        let slide = map_and_button(attrs);
+        assert!(map_button_notices(&slide).is_empty(), "{attrs}: {:?}", slide.notices);
+    }
+    let field = |field: &str, value: &str| (field.to_string(), value.to_string());
+    let (f, v) = field("name", "Gull Harbour");
+    assert_eq!(read_map_action("highlight", Some("name=Gull Harbour")), Ok(MapAction::Highlight { field: f.clone(), value: v.clone() }));
+    assert_eq!(read_map_action("fly-to", Some(" name = Gull Harbour ")), Ok(MapAction::FlyToFeatures { field: f, value: v }));
+    assert_eq!(read_map_action("fly-to", Some("2")), Ok(MapAction::FlyToView(2)));
+    assert_eq!(read_map_action("show", Some("harbours")), Ok(MapAction::Show("harbours".to_string())));
+    assert_eq!(read_map_action("hide", Some("harbours")), Ok(MapAction::Hide("harbours".to_string())));
+    assert_eq!(read_map_action("toggle", Some("harbours")), Ok(MapAction::Toggle("harbours".to_string())));
+    // A deck says the same of it as the slide does: the AI tool's check asks it.
+    let source = "# One\n\n<Map id=\"m\" src=\"assets/harbours.geojson\" x=\"0\" y=\"0\" w=\"960\" h=\"540\" />\n\n<Button label=\"Go\" on=\"m\" do=\"show\" value=\"roads\" x=\"1000\" y=\"600\" />\n";
+    let files = MapFiles([("assets/harbours.geojson".to_string(), HARBOURS.as_bytes().to_vec())].into_iter().collect());
+    let mut deck = Deck::open(Box::new(files), Fonts::bundled_only(), source.to_string());
+    let at = source.find("<Button").unwrap();
+    let range = at..at + source[at..].find("/>").unwrap() + 2;
+    assert_eq!(deck.button_problem(0, &range).as_deref(), Some(MAP_BUTTON_NO_LAYER));
+}

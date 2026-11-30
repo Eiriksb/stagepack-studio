@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use slides_engine::{
-    Feature, FontsSeed, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
+    Feature, FontsSeed, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
     layer_styles, map_bounds, picture_layer, read_map_data, to_bgra_frame,
 };
 use toolkit::Theme;
@@ -130,6 +130,56 @@ impl MapShowState {
             }
         }
     }
+
+    /// Does what a button's `action` asks of it, `map`, at `now`, both windows seeing the same; or
+    /// leaves it as it is and says why not.
+    /// - A highlight lights every feature whose field has the value, opens the first's panel, by
+    ///   it, and flies so they fit, unless they fit already.
+    /// - A flight to a view goes there; one to features fits them. Either closes the panel, as a
+    ///   click step does, and keeps the highlight.
+    /// - Showing, hiding or toggling acts on the layer as it's shown at the press. Hiding the layer
+    ///   whose panel is open closes it.
+    pub fn apply(&mut self, map: &LoadedMap, action: &MapAction, now: Instant) -> Result<(), &'static str> {
+        let (w, h) = box_size(&map.on);
+        match action {
+            MapAction::Highlight { field, value } => {
+                let matches = map.matching(field, value);
+                let first = *matches.first().ok_or(MAP_NOTHING_MATCHES)?;
+                let here = self.view_at(now);
+                if !map.projected.within(&matches, here, w, h)
+                    && let Some(fits) = map.projected.fitting(&matches, w, h, here.zoom)
+                {
+                    self.fly_to(fits, now, true);
+                }
+                let at = map.projected.anchor_in_box(first, self.view, w, h).unwrap_or((w / 2.0, h / 2.0));
+                let at = (at.0.clamp(0.0, w) as f32, at.1.clamp(0.0, h) as f32);
+                self.highlight = matches;
+                self.panel = Some((first, at));
+            }
+            MapAction::FlyToView(number) => {
+                let view = number.checked_sub(1).and_then(|at| map.on.views.get(at)).ok_or(MAP_BUTTON_NO_VIEW)?;
+                self.fly_to(*view, now, false);
+            }
+            MapAction::FlyToFeatures { field, value } => {
+                let matches = map.matching(field, value);
+                let fits = map.projected.fitting(&matches, w, h, self.view_at(now).zoom).ok_or(MAP_NOTHING_MATCHES)?;
+                self.fly_to(fits, now, false);
+            }
+            MapAction::Show(name) | MapAction::Hide(name) | MapAction::Toggle(name) => {
+                let layer = map.layer_named(name).filter(|layer| *layer < self.hidden.len()).ok_or(MAP_BUTTON_NO_LAYER)?;
+                let hidden = match action {
+                    MapAction::Show(_) => false,
+                    MapAction::Hide(_) => true,
+                    _ => !self.hidden[layer],
+                };
+                self.hidden[layer] = hidden;
+                if hidden && self.panel.is_some_and(|((open, _), _)| open == layer) {
+                    self.panel = None;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `view` with its middle at `world`, a place in world units at zoom 0.
@@ -186,6 +236,21 @@ impl LoadedMap {
     /// How many layers it has.
     pub fn layers(&self) -> usize {
         self.fields.len()
+    }
+
+    /// The place of the layer named `name` among its layers, the first of that name.
+    pub fn layer_named(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|(layer, _)| layer == name)
+    }
+
+    /// Every feature whose field `field` has the value `value`, as (layer, feature), in order.
+    pub fn matching(&self, field: &str, value: &str) -> Vec<(usize, usize)> {
+        let has = |feature: &Feature| feature.fields.iter().any(|(name, given)| &**name == field && given.trim() == value);
+        self.fields
+            .iter()
+            .enumerate()
+            .flat_map(|(layer, (_, features))| features.iter().enumerate().filter(move |(_, feature)| has(feature)).map(move |(at, _)| (layer, at)))
+            .collect()
     }
 
     /// Where `aim` has it seen from.

@@ -496,7 +496,7 @@ fn named_notices(layers: &[LayerSpec], steps: u32, notices: &mut Vec<Notice>) {
 
 /// What's wrong with what the button `on` names, among the slide's `layers`, on a slide of
 /// `steps` steps: an `id` more than one thing has, a live terminal its `in` doesn't name, a thing
-/// its `on` doesn't, or a step past the last. Why it does nothing at all is said apart.
+/// its `on` doesn't, what it asks of a map that the map can't do, or a step past the last. Why it does nothing at all is said apart.
 pub(crate) fn button_target_problem(on: &ButtonOn, layers: &[LayerSpec], steps: u32) -> Option<String> {
     let named = |id: &str| layers.iter().filter(|spec| spec.id.as_deref() == Some(id)).count();
     match on.action.as_ref().ok()? {
@@ -505,7 +505,11 @@ pub(crate) fn button_target_problem(on: &ButtonOn, layers: &[LayerSpec], steps: 
             let live = |spec: &LayerSpec| spec.id.as_deref() == Some(terminal.as_str()) && spec.terminal.as_ref().is_some_and(|on| on.run.is_some());
             (!layers.iter().any(live)).then(|| BUTTON_IN_NOTHING.to_string())
         }
-        ButtonAction::Do { target, .. } => {
+        ButtonAction::Do { action, target, value } => {
+            // A map checks what's asked of it, as the show reads it.
+            if let Some(map) = layers.iter().find(|spec| spec.id.as_deref() == Some(target.as_str())).and_then(|spec| spec.map.as_ref()) {
+                return crate::maps::map_button_problem(map, action, Some(value)).map(str::to_string);
+            }
             let interactive = |spec: &LayerSpec| spec.id.as_deref() == Some(target.as_str()) && spec.component.is_some();
             (!layers.iter().any(interactive)).then(|| BUTTON_ON_NOTHING.to_string())
         }

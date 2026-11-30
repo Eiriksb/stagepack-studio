@@ -920,6 +920,12 @@ impl SlideCanvas {
         self.maps.iter().find(|over| over.layer == layer)?.asked.as_ref().map(|asked| asked.view)
     }
 
+    /// Which layers the frame last asked for of the map at `layer` hides.
+    #[doc(hidden)]
+    pub fn map_hidden(&self, layer: usize) -> Option<Vec<bool>> {
+        self.maps.iter().find(|over| over.layer == layer)?.asked.as_ref().map(|asked| asked.hidden.clone())
+    }
+
     /// The live frame and the panel each map drawn here shows now, in the order they were started.
     #[doc(hidden)]
     pub fn map_pictures(&self) -> Vec<MapPictures> {

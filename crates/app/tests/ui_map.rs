@@ -617,3 +617,190 @@ fn a_map_with_enter_keeps_its_state_while_entering(cx: &mut TestAppContext) {
     }
     assert_eq!(show.counter(cx), "1 / 2");
 }
+
+// Buttons that act on the map.
+
+/// A FeatureCollection of squares, each with a name and a kind, at `(lon, lat)` with half a side
+/// of `half` degrees.
+fn kinds_of_squares(places: &[(&str, &str, f64, f64, f64)]) -> String {
+    let features: Vec<String> = places
+        .iter()
+        .map(|(name, kind, lon, lat, half)| {
+            let ring = [(lon - half, lat - half), (lon + half, lat - half), (lon + half, lat + half), (lon - half, lat + half), (lon - half, lat - half)];
+            let ring: Vec<String> = ring.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+            format!(r#"{{"type":"Feature","properties":{{"name":"{name}","kind":"{kind}"}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}"#, ring.join(","))
+        })
+        .collect();
+    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+}
+
+/// A talk whose first slide is the map, `id` m, with `attrs` as well, and a button for each of
+/// `buttons`, its attributes, down the slide's left; and whose second is plain.
+fn button_talk(attrs: &str, buttons: &[&str]) -> String {
+    let buttons: Vec<String> = buttons
+        .iter()
+        .enumerate()
+        .map(|(at, button)| format!("<Button label=\"B{at}\" on=\"m\" {button} x=\"20\" y=\"{}\" w=\"400\" h=\"100\" />", 40 + at * 120))
+        .collect();
+    format!(
+        "<Map id=\"m\" src=\"assets/places.geojson\" center=\"0 0\" zoom=\"3\" {attrs} x=\"{MAP_X}\" y=\"{MAP_Y}\" w=\"{MAP_W}\" h=\"{MAP_H}\" />\n\n{}\n\n---\n\n# Two\n",
+        buttons.join("\n\n")
+    )
+}
+
+/// A press on the button `at` of [`button_talk`]'s.
+fn press_button(show: &Rehearsal, cx: &mut TestAppContext, at: usize) {
+    click(show, cx, (220.0, 90.0 + at as f32 * 120.0));
+}
+
+/// Whether views `a` and `b` are the same, their longitudes either way round the world.
+fn same_place(a: MapView, b: MapView) -> bool {
+    let lon = (a.lon - b.lon + 540.0).rem_euclid(360.0) - 180.0;
+    near(a.lat, b.lat, 1e-6) && near(lon, 0.0, 1e-6) && near(a.zoom, b.zoom, 1e-6) && near(a.turn, b.turn, 1e-6)
+}
+
+#[gpui_kit::test]
+fn a_highlight_button_lights_every_match_and_opens_the_first_panel(cx: &mut TestAppContext) {
+    let data = kinds_of_squares(&[("Lantern Square", "square", 0.0, 0.0, 5.0), ("Mill Pond", "pond", -25.0, 10.0, 3.0), ("Far Quay", "square", 120.0, -30.0, 2.0)]);
+    let talk = button_talk("", &["do=\"highlight\" value=\"kind=pond\"", "do=\"highlight\" value=\"kind=square\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, data.as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    let (w, h) = (f64::from(MAP_W), f64::from(MAP_H));
+    // One that's in view already: it lights, its panel opens, and the map stays.
+    press_button(&show, cx, 0);
+    let lit = state(&show, &source, cx).unwrap();
+    assert_eq!(lit.highlight, vec![(0, 1)]);
+    assert_eq!(lit.panel.map(|(feature, _)| feature), Some((0, 1)));
+    assert!(lit.flight.is_none() && same_view(lit.view, START), "they fit already: {lit:?}");
+    assert_eq!(show.counter(cx), "1 / 2");
+    // Two, one out of view: both light, the first's panel opens, and the map flies to fit them.
+    press_button(&show, cx, 1);
+    let lit = state(&show, &source, cx).unwrap();
+    assert_eq!(lit.highlight, vec![(0, 0), (0, 2)]);
+    let (first, at) = lit.panel.expect("the first's panel is open");
+    assert_eq!(first, (0, 0));
+    let fits = MapView::fitting(slides_engine::Bounds { west: -5.0, south: -32.0, east: 122.0, north: 5.0 }, w, h);
+    let (_, to, _) = lit.flight.expect("it flies");
+    assert!(same_view(to, fits), "{to:?} fits {fits:?}");
+    let middle = to.to_box(slides_engine::to_world(slides_engine::LonLat { lon: 0.0, lat: 0.0 }), w, h);
+    assert!(near(f64::from(at.0), middle.0, 0.5) && near(f64::from(at.1), middle.1, 0.5), "by the feature where it flies to: {at:?} and {middle:?}");
+    // Its panel stays open through the flight, in both windows.
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    let (audience, presenter) = (show.canvas(cx), presenter_canvas(&show, cx));
+    let panels = until_in(cx, &show.windows(), 30, |cx| {
+        [&audience, &presenter].iter().all(|canvas| cx.read(|cx| canvas.read(cx).map_pictures()[0].1.is_some()))
+    });
+    assert!(panels, "the panel shows in both windows");
+    assert_eq!(state(&show, &source, cx).unwrap().panel.map(|(feature, _)| feature), Some((0, 0)));
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
+fn a_fly_to_button_flies_to_the_view(cx: &mut TestAppContext) {
+    let talk = button_talk(VIEWS, &["do=\"fly-to\" value=\"2\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
+    click(&show, cx, ON_THE_SQUARE);
+    assert!(state(&show, &source, cx).unwrap().panel.is_some());
+    press_button(&show, cx, 0);
+    let second = MapView { lat: -10.0, lon: -20.0, zoom: 5.0, turn: 30.0, tilt: 0.0 };
+    let flying = state(&show, &source, cx).unwrap();
+    let (from, to, _) = flying.flight.expect("it flies");
+    assert!(same_view(from, START) && same_view(to, second), "{from:?} to {to:?}");
+    assert!(flying.panel.is_none(), "its panel closes, as for a click step");
+    assert_eq!(flying.highlight, vec![(0, 0)], "its highlight stays");
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    let (audience, presenter) = (show.canvas(cx), presenter_canvas(&show, cx));
+    let there = until_in(cx, &show.windows(), 10, |cx| {
+        [&audience, &presenter].iter().all(|canvas| look(canvas, layer, cx).is_some_and(|look| same_view(look, second)))
+    });
+    assert!(there, "both windows fly there");
+    assert_eq!(show.counter(cx), "1 / 2", "the button is no step");
+}
+
+#[gpui_kit::test]
+fn fly_to_features_fits_them(cx: &mut TestAppContext) {
+    // Two capes either side of 180, and a square far from both.
+    let data = kinds_of_squares(&[("Lantern Square", "square", 0.0, 0.0, 5.0), ("East Cape", "cape", 178.0, 0.0, 1.0), ("West Cape", "cape", -178.0, 0.0, 1.0)]);
+    let talk = button_talk("", &["do=\"fly-to\" value=\"kind=cape\"", "do=\"fly-to\" value=\"name=Lantern Square\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, data.as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    let (w, h) = (f64::from(MAP_W), f64::from(MAP_H));
+    press_button(&show, cx, 0);
+    let flying = state(&show, &source, cx).unwrap();
+    let (_, to, _) = flying.flight.expect("it flies");
+    // Across 180 the narrow way: 177 to 183 degrees east, not most of the world.
+    let fits = MapView::fitting(slides_engine::Bounds { west: 177.0, south: -1.0, east: 183.0, north: 1.0 }, w, h);
+    assert!(same_place(to, fits), "{to:?} fits {fits:?}");
+    assert!((-180.0..=180.0).contains(&to.lon), "its longitude is kept within ±180: {to:?}");
+    assert!(flying.highlight.is_empty(), "flying to them lights nothing");
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    render(cx, show.audience);
+    press_button(&show, cx, 1);
+    let (_, to, _) = state(&show, &source, cx).unwrap().flight.expect("it flies");
+    let fits = MapView::fitting(slides_engine::Bounds { west: -5.0, south: -5.0, east: 5.0, north: 5.0 }, w, h);
+    assert!(same_view(to, fits), "{to:?} fits {fits:?}");
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
+fn toggle_hides_then_shows_a_layer_in_both_windows(cx: &mut TestAppContext) {
+    let talk = button_talk("", &["do=\"toggle\" value=\"places\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
+    let (audience, presenter) = (show.canvas(cx), presenter_canvas(&show, cx));
+    for hidden in [true, false, true] {
+        press_button(&show, cx, 0);
+        assert_eq!(state(&show, &source, cx).unwrap().hidden, vec![hidden]);
+        let both = until_in(cx, &show.windows(), 10, |cx| {
+            [&audience, &presenter].iter().all(|canvas| cx.read(|cx| canvas.read(cx).map_hidden(layer)) == Some(vec![hidden]))
+        });
+        assert!(both, "both windows draw it {}", if hidden { "hidden" } else { "shown" });
+    }
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
+fn a_value_that_matches_nothing_says_so_on_the_status_line(cx: &mut TestAppContext) {
+    assert_eq!(slides_engine::MAP_NOTHING_MATCHES, "Nothing on this map has that value.");
+    let talk = button_talk("", &["do=\"highlight\" value=\"name=Nowhere Bay\"", "do=\"fly-to\" value=\"kind=lake\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    click(&show, cx, ON_THE_SQUARE);
+    let before = state(&show, &source, cx).unwrap();
+    for at in 0..2 {
+        press_button(&show, cx, at);
+        assert_eq!(typing.status(cx).as_deref(), Some(slides_engine::MAP_NOTHING_MATCHES));
+        assert_eq!(state(&show, &source, cx).unwrap(), before, "the map is left as it was");
+    }
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
+fn hidden_layers_survive_a_click_step_but_not_leaving_the_slide(cx: &mut TestAppContext) {
+    let talk = button_talk(VIEWS, &["do=\"hide\" value=\"places\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    press_button(&show, cx, 0);
+    assert_eq!(state(&show, &source, cx).unwrap().hidden, vec![true]);
+    show.press(cx, "right");
+    let stepped = state(&show, &source, cx).unwrap();
+    assert!(stepped.flight.is_some(), "the step flies");
+    assert_eq!(stepped.hidden, vec![true], "it stays hidden through a click step");
+    for _ in 0..4 {
+        if show.counter(cx) != "2 / 2" {
+            show.press(cx, "right");
+        }
+    }
+    assert_eq!(show.counter(cx), "2 / 2");
+    assert!(state(&show, &source, cx).is_none());
+    show.press(cx, "left");
+    until_live(&show, &typing, cx, 30);
+    assert_eq!(state(&show, &source, cx).unwrap().hidden, vec![false], "leaving the slide shows it again");
+}

@@ -536,6 +536,15 @@ impl SlideEditor {
             Press::Do { target, .. } if document.update(cx, |document, _| document.id_named_twice(trying.slide, &target)) => {
                 cx.emit(EditorEvent::Said(slides_engine::duplicate_id_notice(&target).into()));
             }
+            // A map is acted on in the show only.
+            Press::Do { target, .. }
+                if document.update(cx, |document, _| {
+                    let moment = whole_moment(document, trying.slide, 0);
+                    document.maps_at(trying.slide, moment).iter().any(|map| map.id.as_deref() == Some(target.as_str()))
+                }) =>
+            {
+                cx.emit(EditorEvent::Said(RUNS_IN_SHOW.into()));
+            }
             Press::Do { name, target, value } => {
                 let things = self.tried_things(cx);
                 let component = things.into_iter().find(|thing| matches!(thing.kind, InteractiveKind::Component { .. }) && thing.id.as_deref() == Some(target.as_str()));

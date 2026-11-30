@@ -13,7 +13,7 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, P
 use zeno::{Command, Mask, Scratch, Vector};
 use toolkit::{Color, Theme};
 
-use super::{Feature, LonLat, MAP_WORLD, MapData, MapStyle, MapView, Shape, to_world, unwrap_ring};
+use super::{Bounds, Feature, LonLat, MAP_WORLD, MapData, MapStyle, MapView, Shape, from_world, to_world, unwrap_ring};
 use crate::builtins::mixed;
 use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text};
 
@@ -111,6 +111,64 @@ impl Projected {
     /// How many features each layer has.
     pub fn features(&self) -> Vec<usize> {
         self.layers.iter().map(Vec::len).collect()
+    }
+
+    /// The features `features`, as (layer, feature), that have a place, each moved by whole worlds
+    /// to lie by the first's: their world bounds, west, north, east, south.
+    fn bounds_of(&self, features: &[(usize, usize)]) -> Option<[f64; 4]> {
+        let placed = features.iter().filter_map(|&(layer, feature)| self.layers.get(layer)?.get(feature)).filter(|placed| placed.bounds[0].is_finite());
+        let mut near: Option<MapView> = None;
+        let mut union: Option<[f64; 4]> = None;
+        for placed in placed {
+            // Each is unwrapped beside the first, as a feature's parts are beside its first vertex.
+            let near = *near.get_or_insert_with(|| {
+                let place = from_world((placed.reference, MAP_WORLD / 2.0));
+                MapView { lat: 0.0, lon: place.lon, zoom: 0.0, turn: 0.0, tilt: 0.0 }
+            });
+            let shift = near.nearest_copy(placed.reference);
+            let [w, n, e, s] = placed.bounds;
+            let u = union.get_or_insert([w + shift, n, e + shift, s]);
+            *u = [u[0].min(w + shift), u[1].min(n), u[2].max(e + shift), u[3].max(s)];
+        }
+        union
+    }
+
+    /// The view, turned to north and flat, that fits all of `features`, as (layer, feature), in a
+    /// box `box_w` by `box_h`, as [`MapView::fitting`] fits data: those across ±180 the narrow way,
+    /// its longitude within ±180. Features at one place alone are seen from `zoom`. `None` if none
+    /// of them has a place.
+    pub fn fitting(&self, features: &[(usize, usize)], box_w: f64, box_h: f64, zoom: f64) -> Option<MapView> {
+        let [west, north, east, south] = self.bounds_of(features)?;
+        if east <= west && south <= north {
+            let place = from_world((west, north));
+            return Some(MapView { lat: place.lat, lon: place.lon, zoom, turn: 0.0, tilt: 0.0 }.cleaned());
+        }
+        let lon = |x: f64| x / MAP_WORLD * 360.0 - 180.0;
+        let lat = |y: f64| from_world((0.0, y)).lat;
+        // Moved a world east if it starts west of the world, so that only its east runs past 180.
+        let worlds = if lon(west) < -180.0 { 360.0 } else { 0.0 };
+        let bounds = Bounds { west: lon(west) + worlds, south: lat(south), east: lon(east) + worlds, north: lat(north) };
+        Some(MapView::fitting(bounds, box_w, box_h))
+    }
+
+    /// Whether all of `features`, as (layer, feature), lie within a box `box_w` by `box_h` seen
+    /// from `view`, each the copy of it nearest the view's middle.
+    pub fn within(&self, features: &[(usize, usize)], view: MapView, box_w: f64, box_h: f64) -> bool {
+        let inside = |(x, y): (f64, f64)| (-0.5..=box_w + 0.5).contains(&x) && (-0.5..=box_h + 0.5).contains(&y);
+        features.iter().filter_map(|&(layer, feature)| self.layers.get(layer)?.get(feature)).filter(|placed| placed.bounds[0].is_finite()).all(|placed| {
+            let shift = view.nearest_copy(placed.reference);
+            let [w, n, e, s] = placed.bounds;
+            [(w, n), (e, n), (e, s), (w, s)].into_iter().all(|(x, y)| inside(view.to_box((x + shift, y), box_w, box_h)))
+        })
+    }
+
+    /// Where the feature `(layer, feature)` is, in a box `box_w` by `box_h` seen from `view`: where
+    /// its label goes, or the middle of its bounds. `None` if it has no place.
+    pub fn anchor_in_box(&self, (layer, feature): (usize, usize), view: MapView, box_w: f64, box_h: f64) -> Option<(f64, f64)> {
+        let placed = self.layers.get(layer)?.get(feature).filter(|placed| placed.bounds[0].is_finite())?;
+        let [w, n, e, s] = placed.bounds;
+        let (x, y) = placed.label_at.unwrap_or(((w + e) / 2.0, (n + s) / 2.0));
+        Some(view.to_box((x + view.nearest_copy(placed.reference), y), box_w, box_h))
     }
 }
 

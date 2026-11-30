@@ -67,6 +67,86 @@ pub const MAP_TILT_LATER: &str = "Tilted maps come in a later version, so this m
 /// What a map with a background map says: it has a plain background for now.
 pub const MAP_BASEMAP_LATER: &str = "Background maps come in a later version, so this map shows a plain background.";
 
+/// What a button on a map says when it asks for something a map doesn't do.
+pub const MAP_BUTTON_NO_ACTION: &str = "A map can highlight, fly-to, show, hide or toggle, so this button does nothing.";
+/// What a button on a map says when its value names no layer the map has.
+pub const MAP_BUTTON_NO_LAYER: &str = "This map has no layer by that name, so this button does nothing.";
+/// What a button on a map says when its value names no view the map has.
+pub const MAP_BUTTON_NO_VIEW: &str = "This map has no view by that number, so this button does nothing.";
+/// What a button that highlights or flies to features says when its value isn't `field=value`.
+pub const MAP_BUTTON_NEEDS_VALUE: &str = "To highlight or fly to features, give the button a value like name=Harbour.";
+/// What the status line says in the show when a button's `field=value` matches nothing on its map.
+pub const MAP_NOTHING_MATCHES: &str = "Nothing on this map has that value.";
+
+/// What a button asks of a map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapAction {
+    /// Lights every feature whose `field` has `value`, opens the first's panel, and flies so they
+    /// fit unless they do already.
+    Highlight { field: String, value: String },
+    /// Flies to the map's view of this number, from 1.
+    FlyToView(usize),
+    /// Flies to fit every feature whose `field` has `value`.
+    FlyToFeatures { field: String, value: String },
+    /// Shows, hides, or shows if hidden and hides if shown, the layer of this name.
+    Show(String),
+    Hide(String),
+    Toggle(String),
+}
+
+/// `value` read as `<field>=<value>`, each trimmed, the field not empty.
+fn field_equals(value: &str) -> Option<(String, String)> {
+    let (field, value) = value.split_once('=')?;
+    let field = field.trim();
+    (!field.is_empty()).then(|| (field.to_string(), value.trim().to_string()))
+}
+
+/// What the button action `name`, with `value`, if it gives one, asks of a map; or the sentence
+/// saying why it asks nothing a map can do. The check on the slide and the press in the show both
+/// read it so. Whether the map has the layer or view it names is asked apart.
+pub fn read_map_action(name: &str, value: Option<&str>) -> Result<MapAction, &'static str> {
+    let value = value.map(str::trim).filter(|value| !value.is_empty());
+    let layer = || value.map(str::to_string).ok_or(MAP_BUTTON_NO_LAYER);
+    match name.trim().to_ascii_lowercase().as_str() {
+        "highlight" => {
+            let (field, value) = value.and_then(field_equals).ok_or(MAP_BUTTON_NEEDS_VALUE)?;
+            Ok(MapAction::Highlight { field, value })
+        }
+        "fly-to" => {
+            let value = value.ok_or(MAP_BUTTON_NEEDS_VALUE)?;
+            if let Some((field, value)) = field_equals(value) {
+                return Ok(MapAction::FlyToFeatures { field, value });
+            }
+            // A whole number is a view's, from 1; any other is no view's.
+            let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return match value.parse::<usize>() {
+                    Ok(number) if number >= 1 => Ok(MapAction::FlyToView(number)),
+                    _ => Err(MAP_BUTTON_NO_VIEW),
+                };
+            }
+            Err(MAP_BUTTON_NEEDS_VALUE)
+        }
+        "show" => layer().map(MapAction::Show),
+        "hide" => layer().map(MapAction::Hide),
+        "toggle" => layer().map(MapAction::Toggle),
+        _ => Err(MAP_BUTTON_NO_ACTION),
+    }
+}
+
+/// What's wrong with a button asking `name`, with `value`, of the map `on`: an action a map
+/// doesn't have, a layer or view it hasn't, or a value that isn't `field=value`.
+pub(crate) fn map_button_problem(on: &MapOn, name: &str, value: Option<&str>) -> Option<&'static str> {
+    match read_map_action(name, value) {
+        Err(why) => Some(why),
+        Ok(MapAction::FlyToView(number)) => (number > on.views.len()).then_some(MAP_BUTTON_NO_VIEW),
+        Ok(MapAction::Show(layer) | MapAction::Hide(layer) | MapAction::Toggle(layer)) => {
+            (!on.srcs.iter().take(MAP_MOST_FILES).any(|src| layer_name(src) == layer)).then_some(MAP_BUTTON_NO_LAYER)
+        }
+        Ok(MapAction::Highlight { .. } | MapAction::FlyToFeatures { .. }) => None,
+    }
+}
+
 /// How large a map is when its tag doesn't say: as large as a 3D model.
 pub(crate) const MAP_ROOM: (f32, f32) = crate::elements::MODEL_ROOM;
 

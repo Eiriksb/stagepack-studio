@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use slides_engine::{BUTTON_ON_NOTHING, ButtonLayer, Enter, LayerTiming, MapAim, MapLayerRef, MapOn, ModelLayer, Moment, Rect, TerminalLayer, Transition, VideoLayer, map_aim};
+use slides_engine::{BUTTON_ON_NOTHING, ButtonLayer, Enter, LayerTiming, MapAction, MapAim, MapLayerRef, MapOn, ModelLayer, Moment, Rect, TerminalLayer, Transition, VideoLayer, map_aim, read_map_action};
 use toolkit::{Event, PointerKind};
 
 use crate::document::{Document, LargeOpen};
@@ -813,6 +813,20 @@ impl Presentation {
         cx.emit(MapsChanged);
     }
 
+    /// Does what a button asks of the map at `source`, once, for both windows; or says why it
+    /// can't. A map not read yet does nothing.
+    fn act_on_map(&mut self, source: &Range<usize>, action: &MapAction, cx: &mut Context<Self>) -> Acted {
+        let now = cx.background_executor().now();
+        let Some((_, state, Some(read))) = self.map_here(source) else { return Acted::Done };
+        match state.apply(&read, action, now) {
+            Ok(()) => {
+                cx.emit(MapsChanged);
+                Acted::Done
+            }
+            Err(why) => Acted::Refused(why.to_string()),
+        }
+    }
+
     /// Whether the slide the show is on moves, and so needs drawing anew as time passes.
     fn slide_moves(&self, cx: &mut App) -> bool {
         let slide = self.session.place().slide;
@@ -894,6 +908,13 @@ pub(crate) fn act(show: &mut Presentation, button: &ButtonLayer, cx: &mut Contex
             let place = show.session.place();
             let moment = show.moment_at(place, show.time_at(cx.background_executor().now()));
             let things = interactive_things_at(&show.document, place, moment, cx);
+            // A map takes what its buttons ask of it once, for both windows.
+            if let Some(map) = things.iter().find(|thing| matches!(thing.kind, InteractiveKind::Map(_)) && thing.id.as_deref() == Some(target.as_str())) {
+                return match read_map_action(&name, Some(&value)) {
+                    Ok(action) => show.act_on_map(&map.source, &action, cx),
+                    Err(why) => Acted::Refused(why.to_string()),
+                };
+            }
             let component = things.into_iter().find(|thing| matches!(thing.kind, InteractiveKind::Component { .. }) && thing.id.as_deref() == Some(target.as_str()));
             match component {
                 Some(component) => {
