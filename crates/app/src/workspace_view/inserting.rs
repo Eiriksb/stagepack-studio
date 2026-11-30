@@ -193,6 +193,33 @@ impl WorkspaceView {
         .detach();
     }
 
+    /// Asks for maps' files in the system's dialog, and puts a map of each on the slide.
+    pub(super) fn ask_for_maps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        // The system's dialog can't be told which kinds to show: a file that isn't map data is
+        // said once it's chosen.
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Insert".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            match chosen.await {
+                Ok(Ok(Some(paths))) => {
+                    this.update(cx, |this, cx| this.chosen_maps(paths, cx)).ok();
+                }
+                Ok(Err(_)) => {
+                    this.update(cx, |this, cx| this.say(DIALOG_FAILED, cx)).ok();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
     /// Asks for terminal recordings in the system's dialog, and puts each on the slide.
     pub(super) fn ask_for_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {
@@ -263,6 +290,24 @@ impl WorkspaceView {
         }
     }
 
+    /// Puts a map of each of the GeoJSON, GPX and CSV files at `paths`, as the Map tool's dialog
+    /// gives them, the first [`MOST_DROPPED`] of them, on the slide, each once it's been read off
+    /// the window's thread and found to be map data, starting at the view that fits it. A file
+    /// that isn't map data is said, and left out.
+    pub fn chosen_maps(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let more = paths.len() > MOST_DROPPED;
+        for path in paths.into_iter().take(MOST_DROPPED) {
+            if is_map_file(&path) {
+                self.insert_map_file(path, cx);
+            } else {
+                self.say(NotAdded::NotMapData.to_string(), cx);
+            }
+        }
+        if more {
+            self.say_later(ONLY_THE_FIRST, cx);
+        }
+    }
+
     /// Puts the terminal recordings in the files at `paths`, as the Terminal recording tool's
     /// dialog gives them, the first [`MOST_DROPPED`] of them, on the slide, each once it's been
     /// read and found to play, off the window's thread. A file that isn't a recording, or can't
@@ -298,6 +343,8 @@ impl WorkspaceView {
                 self.insert_large_file(kind, path.clone(), cx);
             } else if is_kind(path, FileKind::Recording) {
                 self.insert_recording(path.clone(), cx);
+            } else if is_map_file(path) {
+                self.insert_map_file(path.clone(), cx);
             } else if let Some(why) = other_model_kind(path) {
                 self.say(why.to_string(), cx);
             } else {
@@ -457,6 +504,62 @@ impl WorkspaceView {
         // The edit's notice is what has the working copy keep the file added.
         self.edit(
             |document| match document.insert_terminal_on(slide, suggested, bytes, screen) {
+                Ok(()) => Ok(Vec::new()),
+                Err(InsertFailed::Edit(refused)) => Err(refused),
+                Err(InsertFailed::File(why)) => {
+                    not_added = Some(why);
+                    Ok(Vec::new())
+                }
+            },
+            cx,
+        );
+        if let Some(why) = not_added {
+            return self.say(why.to_string(), cx);
+        }
+        // Its Delete and its arrow keys are the slide's, as a picture's are once it's put on.
+        let (window, view) = (self.window_handle, cx.weak_entity());
+        cx.defer(move |cx| {
+            window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.keyboard_to_the_slide(window, cx)).ok()).ok();
+        });
+    }
+
+    /// Reads the map data in the file at `path`, from outside the talk, off the window's thread,
+    /// and then adds it to the talk and puts a map of it on the slide shown now, selected,
+    /// starting at the view that fits its data: that slide is shown again then, as any edit shows
+    /// its slide. One that can't be read as map data is said, and nothing is added; nor is it
+    /// into another talk shown in the window since, or a window closing.
+    fn insert_map_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let slide = document.read(cx).current();
+        let asked_of = document.entity_id();
+        let suggested = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let kind = if is_kind(&path, FileKind::Data) { FileKind::Data } else { FileKind::MapData };
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_spawn(async move { read_map_file(&path, kind) }).await;
+            this.update(cx, |this, cx| {
+                let same_talk = this.document.as_ref().is_some_and(|document| document.entity_id() == asked_of);
+                if !same_talk || this.is_closing_window() {
+                    return;
+                }
+                match read {
+                    Ok((bytes, view)) => this.put_map_on(slide, kind, &suggested, bytes, view, cx),
+                    Err(why) => this.say(why, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds `bytes`, map data of `kind`, to the talk as `suggested`, and puts a map of it on slide
+    /// `slide` starting at `view`, or says why it can't be.
+    fn put_map_on(&mut self, slide: usize, kind: FileKind, suggested: &str, bytes: Vec<u8>, view: Option<slides_engine::MapView>, cx: &mut Context<Self>) {
+        let mut not_added = None;
+        // The edit's notice is what has the working copy keep the file added.
+        self.edit(
+            |document| match document.insert_map_file_on(slide, kind, suggested, bytes, view) {
                 Ok(()) => Ok(Vec::new()),
                 Err(InsertFailed::Edit(refused)) => Err(refused),
                 Err(InsertFailed::File(why)) => {
@@ -774,6 +877,47 @@ impl WorkspaceView {
 fn is_kind(path: &Path, kind: FileKind) -> bool {
     let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase());
     extension.is_some_and(|extension| kind.extensions().contains(&extension.as_str()))
+}
+
+/// Whether the file at `path` is named as a map's data: GeoJSON, GPX or CSV.
+fn is_map_file(path: &Path) -> bool {
+    is_kind(path, FileKind::MapData) || is_kind(path, FileKind::Data)
+}
+
+/// The map data in the file at `path`, outside the talk, to be added as a file of `kind`, and the
+/// view that fits it in a new map, if it has anything to fit; or why it's refused: for a
+/// background task. It's read as a map reads it, within a map's limits: one that's too large says
+/// so, and one a map would leave out, or say anything of, isn't map data.
+fn read_map_file(path: &Path, kind: FileKind) -> Result<(Vec<u8>, Option<slides_engine::MapView>), String> {
+    let bytes = crate::added_files::read_outside_as(path, kind).map_err(|why| why.to_string())?;
+    let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let named = format!("assets/map.{extension}");
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let files = OneFile { path: &named, bytes: &bytes };
+        let data = slides_engine::read_map_data(&files, std::slice::from_ref(&named));
+        let (w, h) = crate::insert::MAP_SIZE;
+        data.notices.is_empty().then(|| slides_engine::map_bounds(&data).map(|bounds| slides_engine::MapView::fitting(bounds, f64::from(w), f64::from(h))))
+    }));
+    match read {
+        Ok(Some(view)) => Ok((bytes, view)),
+        _ => Err(NotAdded::NotMapData.to_string()),
+    }
+}
+
+/// One file of a talk, held in memory: what a map reads a file from outside the talk as.
+struct OneFile<'a> {
+    path: &'a str,
+    bytes: &'a [u8],
+}
+
+impl slides_engine::TalkFiles for OneFile<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        (path == self.path).then(|| self.bytes.to_vec())
+    }
+
+    fn len(&self, path: &str) -> Option<u64> {
+        (path == self.path).then_some(self.bytes.len() as u64)
+    }
 }
 
 /// Why the file at `path` can't be drawn, if it's named as a kind of 3D model this app doesn't

@@ -3,10 +3,15 @@
 use super::*;
 
 impl Inspector {
-    /// A 3D model's views, one a click in the show: how many there are, a button adding the view
-    /// it's shown from while it's turned, and one taking them away.
+    /// A 3D model's or a map's views, one a click in the show: how many there are, a button adding
+    /// the view it's shown from while it's turned or moved, and one taking them away.
     fn views_group(&self, views: ModelViews, cx: &mut Context<Self>) -> AnyElement {
-        let ModelViews { count, written, turned } = views;
+        let ModelViews { count, written, turned, map } = views;
+        let tooltip = if map {
+            "Move the map, then add the view it's shown from: each click in the show goes on to the next"
+        } else {
+            "Turn the model, then add the view it's shown from: each click in the show goes on to the next"
+        };
         let counted = SharedString::from(labels::views_counted(count));
         v_flex()
             .gap_1()
@@ -27,7 +32,7 @@ impl Inspector {
                         Button::new(INSPECTOR_ADD_VIEW_ID)
                             .small()
                             .label("Add this view")
-                            .tooltip("Turn the model, then add the view it's shown from: each click in the show goes on to the next")
+                            .tooltip(tooltip)
                             .disabled(!turned)
                             .on_click(cx.listener(|this, _, _, cx| this.add_view(cx))),
                     )

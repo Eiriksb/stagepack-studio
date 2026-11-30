@@ -411,6 +411,17 @@ impl Inspector {
             return ModelSaid::default();
         };
         let target = target.clone();
+        // A map's views are a model's: one a click, added while it's moved by hand.
+        if form.shape.tag.as_deref() == Some("Map") {
+            let moved = self
+                .workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).slide_editor().read(cx).map_moved())
+                .is_some_and(|moved| moved == target.source);
+            let written = self.talk_attr("views", cx);
+            let count = crate::document::map_views_of(written.as_deref());
+            return ModelSaid { views: Some(ModelViews { count, written: written.is_some(), turned: moved, map: true }), ..ModelSaid::default() };
+        }
         if form.shape.tag.as_deref() != Some("Model") {
             return ModelSaid::default();
         }
@@ -420,7 +431,7 @@ impl Inspector {
             .and_then(|workspace| workspace.read(cx).slide_editor().read(cx).model_turned())
             .is_some_and(|turned| turned == target.source);
         let written = self.talk_attr("views", cx);
-        let views = Some(ModelViews { count: views_of(written.as_deref()), written: written.is_some(), turned });
+        let views = Some(ModelViews { count: views_of(written.as_deref()), written: written.is_some(), turned, map: false });
         let src = self.talk_attr("src", cx).map(|src| src.trim().to_string()).filter(|src| !src.is_empty());
         let Some(src) = src else {
             return ModelSaid { facts: None, problem: Some(slides_engine::MODEL_NO_FILE.to_string()), views };
@@ -497,7 +508,8 @@ impl Inspector {
         (facts, problem)
     }
 
-    /// Adds the view the 3D model the form is for is shown from, while it's turned, to its views.
+    /// Adds the view the 3D model or map the form is for is shown from, while it's turned or moved,
+    /// to its views.
     fn add_view(&mut self, cx: &mut Context<Self>) {
         if let Some(workspace) = self.workspace.upgrade() {
             let editor = workspace.read(cx).slide_editor().clone();
@@ -544,12 +556,13 @@ struct ModelSaid {
     views: Option<ModelViews>,
 }
 
-/// How many views a 3D model has, whether it has any written, read or not, and whether it's
-/// being turned, so that the view it's shown from can be added.
+/// How many views a 3D model or a map has, whether it has any written, read or not, whether it's
+/// being turned or moved, so that the view it's shown from can be added, and whether it's a map.
 struct ModelViews {
     count: usize,
     written: bool,
     turned: bool,
+    map: bool,
 }
 
 /// How many views a model whose `views` is `written` flies through, as the engine reads them.

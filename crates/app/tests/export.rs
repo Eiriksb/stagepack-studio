@@ -593,3 +593,92 @@ fn exports_show_a_live_terminal_as_its_still() {
         assert!(!std::path::Path::new("ran").exists());
     }
 }
+
+// Maps, which PowerPoint and PDF get as the still of their starting view.
+
+/// A made-up square at 0, 0, as GeoJSON.
+const SQUARE: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Lantern Square"},"geometry":{"type":"Polygon","coordinates":[[[-5,-5],[5,-5],[5,5],[-5,5],[-5,-5]]]}}]}"#;
+
+/// A map of the square, starting at its middle, with a view a click goes on to.
+const ONE_MAP: &str = "<Map src=\"assets/places.geojson\" center=\"0 0\" zoom=\"3\" views=\"40 40 6\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n";
+
+/// A talk folder of `source`, holding the square as `assets/places.geojson`, and its export input.
+fn with_map(source: &str) -> (tempfile::TempDir, ExportInput) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("assets")).unwrap();
+    std::fs::write(folder.path().join("assets/places.geojson"), SQUARE).unwrap();
+    let input = ExportInput { source: source.to_string(), files: Arc::new(FolderFiles::new(folder.path().to_path_buf())), talk_fonts: Vec::new() };
+    (folder, input)
+}
+
+/// The still the first slide of `input`'s talk shows of its map, as the editor draws it.
+fn map_still(input: &ExportInput) -> Arc<slides_engine::Pixmap> {
+    let mut deck = slides_engine::Deck::open(Box::new(input.files.clone()), slides_engine::Fonts::bundled_only(), input.source.clone());
+    let spec = deck.specs(0).iter().find(|spec| spec.map.is_some()).expect("the map has a layer").clone();
+    spec.items
+        .iter()
+        .find_map(|item| match item {
+            slides_engine::DisplayItem::Picture { pixmap, .. } => Some(pixmap.clone()),
+            _ => None,
+        })
+        .expect("the map's still")
+}
+
+/// Whether two pictures' colours are the same, each channel within one.
+fn same_colours(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> bool {
+    let (a, b): (Vec<u8>, Vec<u8>) = (a.collect(), b.collect());
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1)
+}
+
+#[test]
+fn a_map_exports_as_its_starting_view() {
+    let source = format!("# Map\n\n{ONE_MAP}");
+    let (_folder, input) = with_map(&source);
+    let still = map_still(&input);
+    let (w, h) = (still.width(), still.height());
+    let rgb = || still.pixels().iter().flat_map(|pixel| {
+        let pixel = pixel.demultiply();
+        [pixel.red(), pixel.green(), pixel.blue()]
+    });
+    // The still is of the starting view: the square fills its middle, not the view a click goes to.
+    let middle = still.pixel(w / 2, h / 2).unwrap().demultiply();
+    let corner = still.pixel(2, 2).unwrap().demultiply();
+    assert_ne!((middle.red(), middle.green(), middle.blue()), (corner.red(), corner.green(), corner.blue()), "the square shows");
+
+    let (_dir, pdf) = target("talk.pdf");
+    run_export(input, ExportKind::Pdf, &pdf).unwrap();
+    let pdf = std::fs::read(&pdf).unwrap();
+    assert!(holds(&pdf, b"/Subtype/Image"), "the still is a picture");
+    let pictures: Vec<Vec<u8>> = pdf_streams(&pdf).into_iter().filter(|stream| stream.len() == (w * h * 3) as usize).collect();
+    assert_eq!(pictures.len(), 1, "the still's {w} by {h} pixels");
+    assert!(same_colours(pictures[0].iter().copied(), rgb()), "the PDF's picture is the slide's still");
+
+    let (_folder, input) = with_map(&source);
+    let (_dir, out) = target("talk.pptx");
+    run_export(input, ExportKind::PowerPoint, &out).unwrap();
+    let pictures = pptx_pictures(&out);
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0].dimensions(), (w, h));
+    let pptx_rgb = pictures[0].pixels().flat_map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]);
+    assert!(same_colours(pptx_rgb, rgb()), "PowerPoint's picture is the slide's still");
+}
+
+#[test]
+fn the_export_message_counts_maps_as_pictures() {
+    let other = ONE_MAP.replace("x=\"100\" y=\"100\"", "x=\"900\" y=\"600\"");
+    let three = format!("# Map\n\n{ONE_MAP}{other}\n---\n\n# Again\n\n{ONE_MAP}");
+    for kind in [ExportKind::PowerPoint, ExportKind::Pdf] {
+        let said = |source: &str| {
+            let (_folder, input) = with_map(source);
+            let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+            run_export(input, kind, &out).unwrap()
+        };
+        let counted = |notices: &[String]| notices.iter().filter(|notice| notice.contains("exported as")).cloned().collect::<Vec<String>>();
+        let notices = said(&three);
+        assert_eq!(counted(&notices), ["3 maps were exported as pictures."], "{kind:?}: {notices:?}");
+        let notices = said(&format!("# Map\n\n{ONE_MAP}"));
+        assert_eq!(counted(&notices), ["1 map was exported as a picture."], "{kind:?}: {notices:?}");
+        let notices = said(TALK);
+        assert!(counted(&notices).is_empty(), "{kind:?}: {notices:?}");
+    }
+}

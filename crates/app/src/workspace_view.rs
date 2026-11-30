@@ -33,7 +33,7 @@ use crate::document::{Document, EditRefused, OpenProblem, Reload, SLIDES_FILE, T
 use crate::export::{self, ExportKind, stagepack_executable};
 use crate::icon_picker::{self, IconPicked, IconPicker};
 use crate::palette::InsertComponent;
-use crate::insert_tools::{InsertButton, InsertModel, InsertPicture, InsertShape, InsertTerminal, InsertTextBox, InsertVideo};
+use crate::insert_tools::{InsertButton, InsertMap, InsertModel, InsertPicture, InsertShape, InsertTerminal, InsertTextBox, InsertVideo};
 use crate::layout_picker::SetLayout;
 use crate::inspector::{self, Inspector};
 use crate::markdown_panel::MarkdownPanel;
@@ -1461,6 +1461,7 @@ impl WorkspaceView {
             editor.stop_video(cx);
             editor.stop_recording(cx);
             editor.stop_turning(cx);
+            editor.stop_moving(cx);
             editor.stop_trying(cx);
         });
         // A fresh container for the show, started now so the first command doesn't wait.
@@ -2302,6 +2303,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &InsertPicture, window, cx| this.ask_for_pictures(window, cx)))
             .on_action(cx.listener(|this, _: &InsertVideo, window, cx| this.ask_for_videos(window, cx)))
             .on_action(cx.listener(|this, _: &InsertModel, window, cx| this.ask_for_models(window, cx)))
+            .on_action(cx.listener(|this, _: &InsertMap, window, cx| this.ask_for_maps(window, cx)))
             .on_action(cx.listener(|this, _: &InsertTerminal, window, cx| this.ask_for_recordings(window, cx)))
             .on_action(cx.listener(|this, action: &InsertShape, window, cx| {
                 this.insert_shape(action.kind, cx);

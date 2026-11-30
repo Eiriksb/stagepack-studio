@@ -38,6 +38,7 @@ use crate::workspace_view::{
 mod arranging;
 mod ime;
 mod keys;
+mod mapping;
 mod marks;
 mod mouse;
 mod render;
@@ -118,6 +119,15 @@ pub const MODEL_TURN_ID: &str = "model-turn";
 /// that goes back to its still.
 pub const MODEL_SET_VIEW_ID: &str = "model-set-view";
 pub const MODEL_DONE_ID: &str = "model-done";
+
+/// The button in the middle of a map selected that has it drawn live, to be panned and zoomed by
+/// hand as in the show.
+pub const MAP_MOVE_ID: &str = "map-move";
+/// While a map is moved: the buttons that write the view shown as its starting view, that add it
+/// to its views, and that go back to its still.
+pub const MAP_SET_VIEW_ID: &str = "map-set-view";
+pub const MAP_ADD_VIEW_ID: &str = "map-add-view";
+pub const MAP_DONE_ID: &str = "map-done";
 
 /// The button under a button or an interactive component selected that has it work by hand, as
 /// in the show, and the one that stops that while it does.
@@ -259,6 +269,14 @@ pub struct SlideEditor {
     tried: Components,
     /// What a press while trying began on, by where its tag is written, until it's let go of.
     try_press: Option<Range<usize>>,
+    /// The map selected that's being moved by hand, while it is.
+    moving: Option<mapping::MovingMap>,
+    /// A press on the map being moved, while it's held.
+    map_pan: Option<mapping::MapPan>,
+    /// What's wrong with the map selected, by where its tag is written and the talk's text then,
+    /// once that's been found off the window's thread; and which is being found.
+    map_said: Option<(mapping::MapSaidKey, Option<String>)>,
+    map_said_asked: Option<mapping::MapSaidKey>,
 
     /// Where the caret and any composition were last drawn, so that the system's input method
     /// is told when they move, and only then.
@@ -322,6 +340,7 @@ impl SlideEditor {
                     this.stop_video(cx);
                     this.stop_recording(cx);
                     this.stop_turning(cx);
+                    this.stop_moving(cx);
                     this.stop_trying(cx);
                 }
             }),
@@ -408,6 +427,10 @@ impl SlideEditor {
             trying: None,
             tried: Components::default(),
             try_press: None,
+            moving: None,
+            map_pan: None,
+            map_said: None,
+            map_said_asked: None,
             ime_place: None,
             _subscriptions: subscriptions,
         }

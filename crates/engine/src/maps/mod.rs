@@ -18,6 +18,31 @@ pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;
 pub use view::{MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_WORLD, MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon};
 
+/// What's needed to find what a map can't show, found without reading its files: its map, what
+/// its tag says, and the talk's theme. [`MapProblemAsked::find`] reads its files, so it's for a
+/// thread that can wait for them.
+#[derive(Clone, Debug)]
+pub struct MapProblemAsked {
+    pub on: MapOn,
+    said: Vec<String>,
+    theme: toolkit::Theme,
+}
+
+impl MapProblemAsked {
+    pub(crate) fn new(on: MapOn, said: Vec<String>, theme: toolkit::Theme) -> MapProblemAsked {
+        MapProblemAsked { on, said, theme }
+    }
+
+    /// The first plain sentence saying what the map can't show, if there's one: that it has no
+    /// data, then what reading its files from `files` said, in order, then which style files
+    /// can't be read, then what its tag gives that it can't read or show.
+    pub fn find(self, files: &dyn crate::TalkFiles) -> Option<String> {
+        let read = read_map_data(files, &self.on.srcs);
+        let (_, styles) = layer_styles(&self.on, &read, files, &self.theme);
+        read.notices.into_iter().chain(styles).chain(self.said).next()
+    }
+}
+
 /// What a map says when its `src` names no file.
 pub const MAP_NO_DATA: &str = "This map has no data. Give it a file with src.";
 /// What a map says when its files hold more than [`MAP_MOST_VERTICES`] points.

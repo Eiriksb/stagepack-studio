@@ -63,6 +63,12 @@ impl SlideEditor {
             self.focus_handle.focus(window, cx);
             return;
         }
+        // On a map being moved, a press is the map's, and moves nothing.
+        if self.press_moving(event.position, cx) {
+            cx.stop_propagation();
+            self.focus_handle.focus(window, cx);
+            return;
+        }
         // On a thing being tried, a press is that thing's, and selects nothing.
         if self.press_trying(event.position, cx) {
             cx.stop_propagation();
@@ -324,7 +330,7 @@ impl SlideEditor {
             return;
         }
         self.dragging = false;
-        if self.release_turning(cx) {
+        if self.release_turning(cx) || self.release_moving() {
             return;
         }
         if self.release_trying(event.position, cx) {
@@ -402,7 +408,7 @@ impl SlideEditor {
     }
 
     pub(super) fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag_turning(event, cx) {
+        if self.drag_turning(event, cx) || self.drag_moving(event, cx) {
             return;
         }
         if self.move_trying(event.position, cx) {

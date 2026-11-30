@@ -19,6 +19,8 @@ pub const TEXT_BOX_SIZE: (f32, f32) = (640.0, 200.0);
 pub const VIDEO_ROOM: (f32, f32) = (960.0, 540.0);
 /// The size of a new 3D model, which has no shape of its own on the slide.
 pub const MODEL_SIZE: (f32, f32) = (960.0, 540.0);
+/// The size of a new map, as large as a 3D model.
+pub const MAP_SIZE: (f32, f32) = (960.0, 540.0);
 /// How thick a new line or arrow is drawn.
 const LINE_WIDTH: &str = "6";
 
@@ -31,6 +33,7 @@ pub const INSERT_TABLE: &str = "Insert table";
 pub const INSERT_COMPONENT: &str = "Insert component";
 pub const INSERT_VIDEO: &str = "Insert video";
 pub const INSERT_MODEL: &str = "Insert 3D model";
+pub const INSERT_MAP: &str = "Insert map";
 pub const INSERT_TERMINAL: &str = "Insert terminal recording";
 pub const INSERT_BUTTON: &str = "Insert button";
 
@@ -81,6 +84,16 @@ pub fn written_view(view: slides_model::View) -> slides_model::View {
     // A distance rounded to nothing would be no view.
     let distance = Some(rounded(view.distance, near)).filter(|d| *d > 0.0).unwrap_or(view.distance);
     slides_model::View { yaw: rounded(view.yaw, 3), pitch: rounded(view.pitch, 3), distance, target: view.target.map(|v| rounded(v, near)) }
+}
+
+/// `view` as a map's view is written, so that a person can read it: its latitude and longitude to
+/// five decimals, about a metre, its zoom to two, and its turn and tilt to one.
+pub fn written_map_view(view: slides_engine::MapView) -> slides_engine::MapView {
+    let view = view.cleaned();
+    // Written as decimals and read back, each prints as it was written; adding nothing makes a
+    // minus nothing plain nothing.
+    let rounded = |v: f64, places: usize| format!("{v:.places$}").parse::<f64>().ok().filter(|r| r.is_finite()).unwrap_or(v) + 0.0;
+    slides_engine::MapView { lat: rounded(view.lat, 5), lon: rounded(view.lon, 5), zoom: rounded(view.zoom, 2), turn: rounded(view.turn, 1), tilt: rounded(view.tilt, 1) }
 }
 
 /// The top-left corner, in slide units, of a new thing of `size`: centred on the slide, moved

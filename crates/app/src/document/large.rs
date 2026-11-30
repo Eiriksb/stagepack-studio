@@ -883,6 +883,29 @@ impl Document {
         guarded(|| self.deck.maps_at(index, moment)).unwrap_or_default()
     }
 
+    /// The maps placed on the current slide, among the layers [`Self::editor_layers`] gives.
+    pub fn maps_here(&mut self) -> Vec<slides_engine::MapLayerRef> {
+        let current = self.current();
+        guarded(|| self.deck.maps(current)).unwrap_or_default()
+    }
+
+    /// The one thing selected on the slide shown, if it's a map placed on it.
+    pub fn selected_map(&mut self) -> Option<slides_engine::MapLayerRef> {
+        let selected = self.selected()?.clone();
+        if selected.slide != self.current() || self.selection().is_none_or(|selection| selection.things.len() != 1) {
+            return None;
+        }
+        self.maps_here().into_iter().find(|map| map.source.as_ref() == Some(&selected.source))
+    }
+
+    /// What finding what the map selected can't show needs, found without reading its files: for
+    /// a thread that can wait for them, with [`Self::files_for_export`].
+    pub fn selected_map_asked(&mut self) -> Option<slides_engine::MapProblemAsked> {
+        let source = self.selected_map()?.source?;
+        let current = self.current();
+        guarded(|| self.deck.map_problem_asked(current, &source)).ok().flatten()
+    }
+
     /// The one thing selected on the slide shown, if it's a 3D model placed on it.
     pub fn selected_model(&mut self) -> Option<ModelLayer> {
         let selected = self.selected()?.clone();
@@ -1032,6 +1055,46 @@ impl Document {
             .unwrap_or_default();
         let (views, _) = slides_engine::read_model_views(Some(&written));
         if views.len() >= slides_engine::MOST_MODEL_VIEWS {
+            return Err(EditRefused::TooManyViews);
+        }
+        let kept = written.trim_end();
+        let added = match kept.chars().last() {
+            None => view.to_string(),
+            Some(';' | ',') => format!("{kept} {view}"),
+            Some(_) => format!("{kept}; {view}"),
+        };
+        self.set_attr_of(&thing, "views", Some(&added))
+    }
+
+    /// Writes `view` as the starting view of the map at `source` on the current slide, as one
+    /// step: its `center`, `zoom` and `turn`, with as few figures as [`insert::written_map_view`]
+    /// leaves. A `tilt` written is kept as it is; one not written is written only if the view
+    /// has one.
+    pub fn set_map_view(&mut self, source: std::ops::Range<usize>, view: slides_engine::MapView) -> Result<Vec<usize>, EditRefused> {
+        let thing = crate::selection::Selected { slide: self.current(), source };
+        let view = crate::insert::written_map_view(view);
+        let has_tilt = slides_format::find_tag(self.talk(), thing.slide, &thing.source).ok_or(EditRefused::CouldNotBeMade)?.attr("tilt").is_some();
+        let (center, zoom, turn, tilt) = (format!("{} {}", view.lat, view.lon), view.zoom.to_string(), view.turn.to_string(), view.tilt.to_string());
+        let mut values = vec![("center", Some(center.as_str())), ("zoom", Some(zoom.as_str())), ("turn", Some(turn.as_str()))];
+        if !has_tilt && view.tilt != 0.0 {
+            values.push(("tilt", Some(tilt.as_str())));
+        }
+        self.set_attrs_of(&thing, &values)
+    }
+
+    /// Adds `view` to the views of the map at `source` on the current slide, after those it has,
+    /// as one step: only its `views` changes, what's written there staying as it was, with `; `
+    /// and the view after it, as [`insert::written_map_view`] writes it. One with as many as a
+    /// map can have takes no more.
+    pub fn add_map_view(&mut self, source: std::ops::Range<usize>, view: slides_engine::MapView) -> Result<Vec<usize>, EditRefused> {
+        let thing = crate::selection::Selected { slide: self.current(), source };
+        let view = crate::insert::written_map_view(view);
+        let written = slides_format::find_tag(self.talk(), thing.slide, &thing.source)
+            .ok_or(EditRefused::CouldNotBeMade)?
+            .attr("views")
+            .map(str::to_string)
+            .unwrap_or_default();
+        if map_views_of(Some(&written)) >= slides_engine::MAP_MOST_VIEWS {
             return Err(EditRefused::TooManyViews);
         }
         let kept = written.trim_end();
@@ -1355,4 +1418,17 @@ impl Document {
     pub(crate) fn holds_large(&self) -> bool {
         added_files::large_folders().into_iter().any(|folder| self.own_files.names_in(folder).iter().any(|path| is_large_kind(path)))
     }
+}
+
+/// How many views a map whose `views` is `written` flies through, as the engine reads them: those
+/// it can read, at most [`slides_engine::MAP_MOST_VIEWS`].
+pub fn map_views_of(written: Option<&str>) -> usize {
+    written
+        .unwrap_or_default()
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|view| !view.is_empty())
+        .filter(|view| view.parse::<slides_engine::MapView>().is_ok())
+        .take(slides_engine::MAP_MOST_VIEWS)
+        .count()
 }

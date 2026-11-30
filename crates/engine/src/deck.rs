@@ -844,15 +844,28 @@ impl Deck {
     /// files said, in order, then which style files can't be read, then what its tag gives that it
     /// can't read or show. Its files are read for it, so it's for a thread that can wait for them.
     pub fn map_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
+        let asked = self.map_problem_asked(index, source)?;
+        asked.find(&*self.files)
+    }
+
+    /// What [`Self::map_problem`] needs of the map at `source` on slide `index`, found without
+    /// reading its files, for a thread that can wait for them: if it's a map placed on the slide.
+    pub fn map_problem_asked(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<crate::MapProblemAsked> {
         if index >= self.slides.len() {
             return None;
         }
         let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.map.clone()?;
         let tag = placed_tag(&self.talk.slides[index], source)?;
         let (_, said) = crate::maps::read_map_tag(tag, on.rect, on.rotate);
-        let read = crate::read_map_data(&*self.files, &on.srcs);
-        let (_, styles) = crate::layer_styles(&on, &read, &*self.files, &crate::talk_theme(&self.talk));
-        read.notices.into_iter().chain(styles).chain(said).next()
+        Some(crate::MapProblemAsked::new(on, said, crate::talk_theme(&self.talk)))
+    }
+
+    /// The maps placed on slide `index`, among its layers as the editor has them.
+    pub fn maps(&mut self, index: usize) -> Vec<MapLayerRef> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        maps_of(self.specs(index))
     }
 
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be

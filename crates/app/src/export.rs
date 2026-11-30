@@ -95,6 +95,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let every: Vec<usize> = (0..deck.slide_count()).collect();
             notices.extend(videos_as_pictures(videos_on(&mut deck, &every)));
             notices.extend(models_as_pictures(models_on(&mut deck, &every)));
+            notices.extend(maps_as_pictures(maps_on(&mut deck, &every)));
             let (recordings, live) = terminals_on(&mut deck, &every);
             notices.extend(terminals_as_screens(recordings));
             notices.extend(live_terminals_as_stills(live));
@@ -105,6 +106,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let shown = deck.shown_slides().to_vec();
             let videos = videos_on(&mut deck, &shown);
             let models = models_on(&mut deck, &shown);
+            let maps = maps_on(&mut deck, &shown);
             let (terminals, live) = terminals_on(&mut deck, &shown);
             let mut notices: Vec<String> = shown
                 .into_iter()
@@ -116,6 +118,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
                 .collect();
             notices.extend(videos_as_pictures(videos));
             notices.extend(models_as_pictures(models));
+            notices.extend(maps_as_pictures(maps));
             notices.extend(terminals_as_screens(terminals));
             notices.extend(live_terminals_as_stills(live));
             Ok((bytes, notices))
@@ -177,6 +180,24 @@ fn models_as_pictures(models: usize) -> Option<String> {
         0 => None,
         1 => Some("1 model was exported as a picture.".to_string()),
         models => Some(format!("{models} models were exported as pictures.")),
+    }
+}
+
+/// How many maps placed on slides `slides` of `deck`'s talk were drawn as a picture: the still of
+/// their starting view, the view before any click. One whose files can't be read is drawn as its
+/// ground, and says why in its own notice, but is a picture all the same. Asked once the slides are
+/// laid out.
+fn maps_on(deck: &mut Deck, slides: &[usize]) -> usize {
+    slides.iter().map(|&index| deck.maps(index).into_iter().filter(|map| map.source.is_some()).count()).sum()
+}
+
+/// What an export says of the `maps` it holds, which PowerPoint and PDF get as their stills:
+/// nothing, if there are none.
+fn maps_as_pictures(maps: usize) -> Option<String> {
+    match maps {
+        0 => None,
+        1 => Some("1 map was exported as a picture.".to_string()),
+        maps => Some(format!("{maps} maps were exported as pictures.")),
     }
 }
 

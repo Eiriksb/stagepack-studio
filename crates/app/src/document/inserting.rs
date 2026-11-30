@@ -238,6 +238,30 @@ impl Document {
         self.insert_sized_on(slide, INSERT_MODEL, "Model", (&[("src", &name)], &after), insert::MODEL_SIZE, None)
     }
 
+    /// Puts a map of the files `srcs`, the talk's, on slide `slide` as [`Self::insert_sized`]
+    /// does, as one step named "Insert map": [`insert::MAP_SIZE`] big, starting at `view`, the
+    /// view that fits its data, written after its place as its `center` and `zoom`, if there's
+    /// one. It's written with no background map and nothing about going online: those come later.
+    /// A slide that's gone since it was asked for is the one shown.
+    pub fn insert_map_on(&mut self, slide: usize, srcs: &[String], view: Option<slides_engine::MapView>) -> Result<Vec<usize>, EditRefused> {
+        let slide = if slide < self.talk().slides.len() { slide } else { self.current };
+        let src = srcs.join("; ");
+        let view = view.map(insert::written_map_view);
+        let written = view.map(|view| (format!("{} {}", view.lat, view.lon), view.zoom.to_string()));
+        let after: Vec<(&str, &str)> = written.iter().flat_map(|(center, zoom)| [("center", center.as_str()), ("zoom", zoom.as_str())]).collect();
+        self.insert_sized_on(slide, INSERT_MAP, "Map", (&[("src", &src)], &after), insert::MAP_SIZE, None)
+    }
+
+    /// Adds `bytes`, map data of `kind`, to the talk as a file named as like `suggested` as is
+    /// safe, and puts a map of it on slide `slide` as [`Self::insert_map_on`] does, starting at
+    /// `view`. The same data the talk has already is that file. That it reads as map data is for
+    /// the caller to have found, off the window's thread.
+    pub fn insert_map_file_on(&mut self, slide: usize, kind: FileKind, suggested: &str, bytes: Vec<u8>, view: Option<slides_engine::MapView>) -> Result<(), InsertFailed> {
+        let path = self.add_file(kind, suggested, bytes).map_err(InsertFailed::File)?;
+        self.insert_map_on(slide, &[path], view).map_err(InsertFailed::Edit)?;
+        Ok(())
+    }
+
     /// Adds `bytes`, a terminal recording whose screen is `screen`, its columns and rows, to the
     /// talk as a file named as like `suggested` as is safe, and puts it on the current slide as
     /// [`Self::insert_sized`] does, as one step named "Insert terminal recording": its screen at

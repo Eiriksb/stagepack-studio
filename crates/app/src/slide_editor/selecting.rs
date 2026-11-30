@@ -26,6 +26,7 @@ impl SlideEditor {
         let document = self.document.clone()?;
         let said = selection::said_of_selection(document.read(cx).talk(), &selection)?;
         let problem = document.update(cx, |document, _| document.selected_video_said().or_else(|| document.selected_model_said()));
+        let problem = problem.or_else(|| self.map_said_known(&selection, cx));
         Some(match problem {
             Some(problem) => format!("{said}. {problem}").into(),
             None => said.into(),
@@ -48,6 +49,7 @@ impl SlideEditor {
         }
         self.stop_video(cx);
         self.stop_turning(cx);
+        self.stop_moving(cx);
         let Some(source) = video.source.clone() else { return };
         let opened = document.read(cx).open_large(&video.on.src);
         let Some(opened) = opened else {
@@ -94,6 +96,7 @@ impl SlideEditor {
         self.stop_recording(cx);
         self.stop_video(cx);
         self.stop_turning(cx);
+        self.stop_moving(cx);
         let Some(source) = terminal.source.clone() else { return };
         let Some(open) = document.read(cx).open_large(&terminal.on.src) else { return };
         let (slide, talk, fonts) = document.update(cx, |document, _| (document.current(), talk_hash(document.source()), document.fonts_seed()));
@@ -149,6 +152,7 @@ impl SlideEditor {
             return;
         }
         self.stop_video(cx);
+        self.stop_moving(cx);
         let Some(source) = model.source.clone() else { return };
         if let Some(said) = document.update(cx, |document, _| document.selected_model_said()) {
             cx.emit(EditorEvent::Said(said.into()));
@@ -200,6 +204,9 @@ impl SlideEditor {
     /// step: one more click in the show. It goes on being turned. One with as many views as it
     /// can have says so.
     pub fn add_view(&mut self, cx: &mut Context<Self>) {
+        if self.moving.is_some() {
+            return self.add_map_view(cx);
+        }
         self.write_turned(|document, source, view| document.add_model_view(source, view), cx);
     }
 
@@ -361,6 +368,7 @@ impl SlideEditor {
         self.stop_video(cx);
         self.stop_recording(cx);
         self.stop_turning(cx);
+        self.stop_moving(cx);
         let (slide, talk) = {
             let document = document.read(cx);
             (document.current(), talk_hash(document.source()))
@@ -579,6 +587,7 @@ impl SlideEditor {
     pub(super) fn keep_playing_only_what_holds(&mut self, cx: &mut Context<Self>) {
         self.keep_trying_only_what_holds(cx);
         self.keep_turning_only_what_holds(cx);
+        self.keep_moving_only_what_holds(cx);
         self.keep_replaying_only_what_holds(cx);
         let (Some(playing), Some(document)) = (self.playing.clone(), self.document.clone()) else {
             return;
@@ -604,6 +613,7 @@ impl SlideEditor {
 
     /// Tells the status line what's selected, once that's changed, or that it's let go of.
     pub(super) fn tell_selection(&mut self, cx: &mut Context<Self>) {
+        self.ask_map_said(cx);
         let said = self.said_of_selection(cx);
         if said == self.told {
             return;
@@ -660,6 +670,7 @@ impl SlideEditor {
             self.focus_handle.focus(window, cx);
         }
         // Said even if it's said already, as the status line may say something else by now.
+        self.ask_map_said(cx);
         let said = self.said_of_selection(cx);
         match (&said, self.told.take()) {
             (Some(said), _) => cx.emit(EditorEvent::Said(said.clone())),
@@ -809,9 +820,9 @@ impl SlideEditor {
 /// text then, by its hash.
 #[derive(Clone)]
 pub(super) struct PlayingHere {
-    slide: usize,
-    source: Range<usize>,
-    talk: u64,
+    pub(super) slide: usize,
+    pub(super) source: Range<usize>,
+    pub(super) talk: u64,
 }
 
 impl HoldsComponents for SlideEditor {
@@ -836,7 +847,7 @@ fn whole_moment(document: &mut Document, slide: usize, state: u64) -> Moment {
     Moment { state, ..Moment::at(document.timeline_of(slide).steps, 0.0) }
 }
 
-fn talk_hash(text: &str) -> u64 {
+pub(super) fn talk_hash(text: &str) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);

@@ -64,6 +64,14 @@ impl Render for SlideEditor {
             _ => (None, false),
         };
         let model_turning = model.is_some() && self.model_turning();
+        // A map selected: a button in its middle that has it moved by hand, and while it is,
+        // buttons that write the view shown into the talk, add it to its views, and go back to
+        // its still.
+        let map = match (selecting, self.document.clone()) {
+            (true, Some(document)) => document.update(cx, |document, _| document.selected_map()),
+            _ => None,
+        };
+        let map_moving = map.is_some() && self.map_moving();
         // A terminal recording selected that can be played: a button in its middle that plays it,
         // or stops it while it plays.
         let (terminal, terminal_selected) = match (selecting, self.document.clone()) {
@@ -211,6 +219,12 @@ impl Render for SlideEditor {
         let model_button = model.as_ref().zip(placed).map(|(model, (slide, area))| {
             let unit = f32::from(slide.size.width) / SLIDE_WIDTH;
             let rect = model.on.rect;
+            let middle = slide.origin + point(px((rect.x + rect.w / 2.) * unit), px((rect.y + rect.h / 2.) * unit));
+            in_editor(Bounds { origin: middle, size: size(px(0.), px(0.)) }, area).origin
+        });
+        let map_button = map.as_ref().zip(placed).map(|(map, (slide, area))| {
+            let unit = f32::from(slide.size.width) / SLIDE_WIDTH;
+            let rect = map.on.rect;
             let middle = slide.origin + point(px((rect.x + rect.w / 2.) * unit), px((rect.y + rect.h / 2.) * unit));
             in_editor(Bounds { origin: middle, size: size(px(0.), px(0.)) }, area).origin
         });
@@ -362,6 +376,13 @@ impl Render for SlideEditor {
             } else {
                 vec![(MODEL_TURN_ID, "Turn", 0.)]
             };
+        // The buttons on a map: Move, or Set view, Add this view and Done while it's moved, each
+        // with where its middle is from the map's.
+        let map_buttons: Vec<(&'static str, &'static str, f32)> = if map_moving {
+            vec![(MAP_SET_VIEW_ID, "Set view", -116.), (MAP_ADD_VIEW_ID, "Add this view", 0.), (MAP_DONE_ID, "Done", 116.)]
+        } else {
+            vec![(MAP_MOVE_ID, "Move", 0.)]
+        };
         let (button_color, button_text) = (cx.theme().primary, cx.theme().primary_foreground);
         div()
             .id(SLIDE_EDITOR_ID)
@@ -474,7 +495,7 @@ impl Render for SlideEditor {
             // a component tried, it's the component's.
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let steps = f32::from(event.delta.pixel_delta(window.line_height()).y) / f32::from(window.line_height());
-                if steps != 0.0 && (this.wheel_trying(event.position, steps, cx) || this.wheel_turning(event.position, steps, cx)) {
+                if steps != 0.0 && (this.wheel_trying(event.position, steps, cx) || this.wheel_turning(event.position, steps, cx) || this.wheel_moving(event.position, steps, cx)) {
                     cx.stop_propagation();
                 }
             }))
@@ -681,6 +702,40 @@ impl Render for SlideEditor {
                                     this.set_view(cx);
                                 } else {
                                     this.turn_or_stop(cx);
+                                }
+                            }))
+                            .child(label),
+                    )
+                }))
+            })
+            .when_some(map_button, |this, middle| {
+                this.children(map_buttons.into_iter().map(|(id, label, across)| {
+                    div().absolute().left(middle.x).top(middle.y).child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .aria_label(label)
+                            .absolute()
+                            // Its middle `across` from the map's.
+                            .left(px(across - 52.))
+                            .top(px(-16.))
+                            .w(px(104.))
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(button_color)
+                            .text_color(button_text)
+                            .text_sm()
+                            .cursor_pointer()
+                            // The press is the button's, not the slide's beneath it.
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                match id {
+                                    MAP_SET_VIEW_ID => this.set_map_view(cx),
+                                    MAP_ADD_VIEW_ID => this.add_map_view(cx),
+                                    _ => this.move_or_done(cx),
                                 }
                             }))
                             .child(label),
