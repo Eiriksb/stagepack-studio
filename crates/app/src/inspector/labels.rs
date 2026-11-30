@@ -8,7 +8,7 @@ type Setting = (&'static str, &'static str, &'static str);
 
 /// A built-in component's settings, by argument, in the order they're shown, with their labels
 /// and what each means: `(argument, label, meaning)`.
-const BUILT_INS: [(&str, &[Setting]); 9] = [
+const BUILT_INS: [(&str, &[Setting]); 10] = [
     (
         "Shape",
         &[
@@ -45,6 +45,20 @@ const BUILT_INS: [(&str, &[Setting]); 9] = [
         ],
     ),
     ("Model", &[("turn", "Turns on its own", "`auto` turns the model slowly on its own while the slide shows.")]),
+    (
+        "Map",
+        &[
+            ("src", "Data files", "The data the map shows, 1 to 16 files in the talk's `assets` folder set apart by semicolons: `.geojson`, `.gpx`, or `.csv` with `lat` and `lon` columns. Each file is a layer, named after the file."),
+            ("basemap", "Background map", "The background map: `streets`, `light`, `dark` or `none`. Background maps come in a later version, so for now every map has a plain background."),
+            ("online", "Load online", "Lets the map load its background map from the internet. It does nothing yet."),
+            ("fill", "Fill", "The colour inside every layer's shapes, as `#rrggbb`. A layer's `.style.json` can give its own."),
+            ("line", "Line", "The colour of every layer's lines and outlines, as `#rrggbb`."),
+            ("width", "Line width", "How thick lines are, in slide units, from 0.5 to 24. It is 3 if left out."),
+            ("point-size", "Point size", "How wide each point is, in slide units, from 2 to 64. It is 10 if left out."),
+            ("label", "Label field", "The field whose value is written by each feature. There are no labels if left out."),
+            ("height", "Height field", "The field that will give each feature its height when maps can be tilted. It is kept for then."),
+        ],
+    ),
     // Its place alone: its recording is named above, and put on the slide from the Insert tab; its
     // command and screen are left to be written, as a model's views are.
     ("Terminal", &[]),
@@ -76,12 +90,18 @@ const BUILT_INS: [(&str, &[Setting]); 9] = [
 
 /// The built-ins' arguments the form leaves out: `(tag, argument, meaning)`. A video's, a model's
 /// or a terminal recording's file is named above its fields, and a new one is put on the slide
-/// from the Insert tab; a model's views are set by turning it, and counted under its fields.
-const LEFT_OUT: [(&str, &str, &str); 8] = [
+/// from the Insert tab; a model's views are set by turning it, and counted under its fields, and
+/// a map's view and views by moving it.
+const LEFT_OUT: [(&str, &str, &str); 13] = [
     ("Video", "src", "The video to play, an MP4 file in the talk, such as `assets/demo.mp4`."),
     ("Model", "src", "The 3D model to show, a `.glb` or `.ply` file in the talk."),
     ("Model", "view", "The view to start from, six numbers set apart by spaces: yaw and pitch in degrees, the distance, then the x, y and z of the point looked at."),
     ("Model", "views", "Views to move through, one for each click, each written as `view` is, with a semicolon between views."),
+    ("Map", "center", "The place in the middle of the map, latitude then longitude in degrees, such as `59.91 10.75`. Without it and `zoom`, the map shows all its data."),
+    ("Map", "zoom", "How near the map is, from 0, the whole world, to 20."),
+    ("Map", "turn", "Which way is up, in degrees clockwise from north, from -180 to 180."),
+    ("Map", "tilt", "How far the map leans back, from 0 to 60 degrees. Tilted maps come in a later version, so for now it is drawn flat."),
+    ("Map", "views", "Views to fly to, one for each click, each `latitude longitude zoom`, then a turn and a tilt if wanted, with a semicolon between views. At most 256."),
     ("Terminal", "src", "The terminal recording to play, an asciinema `.cast` file in the talk. It is what shows when the terminal doesn't run, so give one alongside `run`."),
     ("Terminal", "run", "A command to run live in this terminal while presenting, such as `bash`: spaces set its words apart, double quotes group them, and no shell is added. The AI tool never runs it, and the owner of the talk is asked first, each time it's a new command, before anything runs. A terminal needs a `run` or a `src`."),
     ("Terminal", "cols", "How many columns wide the live screen is, 1 to 500. It is 100 if left out."),
@@ -93,7 +113,7 @@ const LEFT_OUT: [(&str, &str, &str); 8] = [
 /// only when it has no `data`, which their meanings say.
 /// A terminal needs a `src` or a `run`, either one, so neither is listed, and a button one of its
 /// actions, which their meanings say.
-const NEEDED: [(&str, &str); 4] = [("Picture", "src"), ("Video", "src"), ("Model", "src"), ("Button", "label")];
+const NEEDED: [(&str, &str); 5] = [("Picture", "src"), ("Video", "src"), ("Model", "src"), ("Map", "src"), ("Button", "label")];
 
 /// Whether the built-in `tag`'s setting `argument` must be written.
 pub fn needed(tag: &str, argument: &str) -> bool {
@@ -117,7 +137,7 @@ const FLAGS: [(&str, &str); 1] = [("Model", "turn")];
 
 /// The built-ins' arguments that are colours, though they take them as text, so that one the
 /// toolkit can't read is no colour rather than black: `(tag, argument)`.
-const COLOURS: [(&str, &str); 5] = [("Shape", "fill"), ("Shape", "outline"), ("Box", "fill"), ("Box", "outline"), ("Icon", "color")];
+const COLOURS: [(&str, &str); 7] = [("Shape", "fill"), ("Shape", "outline"), ("Box", "fill"), ("Box", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line")];
 
 /// What a choice of a built-in is called where its own name won't do: `(tag, argument, value,
 /// label)`.
@@ -289,7 +309,7 @@ mod tests {
     #[test]
     fn every_built_in_setting_has_a_meaning() {
         let registry = slides_engine::builtin_registry();
-        assert_eq!(registry.names().len(), 9);
+        assert_eq!(registry.names().len(), 10);
         for tag in registry.names() {
             let schema = (registry.get(tag).expect("a built-in").schema)();
             for prop in &schema.props {

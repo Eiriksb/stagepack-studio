@@ -230,6 +230,8 @@ Look here.
 <Model src="assets/box.glb" turn="auto" x="460" y="300" w="1000" h="560" />
 ```
 
+`<Map>` shows the talk's own map data: `src` names `.geojson`, `.gpx` or `.csv` files in `assets/`, set apart by semicolons, a layer each. It must be placed on the slide. `describe` lists its settings.
+
 `<Terminal>` plays an asciinema `.cast` recording. Give it a `src`, or a `run` (below), or both:
 
 ```markdown

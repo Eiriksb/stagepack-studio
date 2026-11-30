@@ -477,6 +477,7 @@ mod tests {
             terminal: None,
             button: None,
             component: None,
+            map: None,
             id: None,
         };
         let pkg: SharedPackage = Rc::new(RefCell::new(Package::default()));

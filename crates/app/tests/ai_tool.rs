@@ -790,3 +790,48 @@ fn check_reports_what_a_button_names_that_isnt_there() {
         }])
     );
 }
+
+#[test]
+fn check_lists_a_map_whose_file_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("mapped");
+    std::fs::create_dir_all(talk.join("assets")).unwrap();
+    let places = r#"{"type":"Feature","properties":{"name":"Hilltop"},"geometry":{"type":"Point","coordinates":[10.0,59.0]}}"#;
+    std::fs::write(talk.join("assets/places.geojson"), places).unwrap();
+    let slide = "# A map\n\n<Map src=\"assets/places.geojson; assets/routes.gpx\" x=\"0\" y=\"200\" w=\"960\" h=\"540\" />\n";
+    std::fs::write(talk.join("slides.md"), slide).unwrap();
+    let output = run(&["check", talk.to_str().unwrap(), "--json"], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        json["slides"],
+        serde_json::json!([{
+            "slide": 1,
+            "hidden": false,
+            "problems": ["assets/routes.gpx is outside the talk, so this map can't show it."],
+        }])
+    );
+}
+
+#[test]
+fn describe_lists_map_among_the_built_ins() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(&["describe", "--json"], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tags = json["tags"].as_array().unwrap();
+    let order: Vec<&str> = tags.iter().filter(|entry| entry["built_in"] == true).map(|entry| entry["tag"].as_str().unwrap()).collect();
+    assert_eq!(order, ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Map", "Terminal", "Chart", "Button"]);
+    let map = tags.iter().find(|entry| entry["tag"] == "Map").expect("Map is listed");
+    assert_eq!(map["takes_content"], false);
+    let settings = map["settings"].as_array().unwrap();
+    let setting = |name: &str| settings.iter().find(|item| item["name"] == name).unwrap_or_else(|| panic!("no {name}")).clone();
+    assert_eq!(setting("src")["needed"], true);
+    assert_eq!(setting("basemap")["choices"], serde_json::json!(["streets", "light", "dark", "none"]));
+    assert_eq!(setting("fill")["kind"], "colour");
+    assert_eq!(setting("line")["kind"], "colour");
+    for name in ["center", "zoom", "tilt", "turn", "views", "basemap", "online", "fill", "line", "width", "point-size", "label", "height"] {
+        assert_eq!(setting(name)["needed"], false, "{name}");
+        assert!(setting(name)["meaning"].as_str().is_some_and(|said| said.len() > 10), "{name}");
+    }
+}

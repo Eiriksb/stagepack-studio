@@ -15,7 +15,8 @@ use crate::{
     Align, ComponentAsks, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
     Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text,
 };
-use crate::builtins::{BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
+use crate::maps::read_map_tag;
+use crate::builtins::{MAP_TAG, BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
 use crate::terminal_screen::{LaidTerminal, TERMINAL_TAG, lay_out_terminal, read_terminal};
 
 /// How wide and high a slide is, in slide units.
@@ -245,6 +246,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                             terminal: None,
                             button: None,
                             component: None,
+                            map: None,
                             id: None,
                         });
                         texts.push(LayerText { region: Some((region.name, rect)), ..piece.text });
@@ -256,7 +258,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
         }
         let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices));
         let (items, native) = (drawing.items, drawing.native);
-        layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, id: None });
+        layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
     }
     for block in &slide.blocks {
@@ -400,6 +402,13 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
             rotate,
         }
     });
+    let map = (tag.name == MAP_TAG).then(|| {
+        let (on, said) = read_map_tag(tag, rect, rotate);
+        for text in said {
+            add_notice(notices, text);
+        }
+        on
+    });
     let component = drawing.interactive.map(|state| ComponentOn { hits: drawing.hits, rect, rotate, state });
     let layer = LayerSpec {
         source: Some(tag.range.clone()),
@@ -416,6 +425,7 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
         terminal: None,
         button,
         component,
+        map,
         id: place.id.clone(),
     };
     (layer, drawing.text)
@@ -447,17 +457,19 @@ fn terminal_layer(tag: &Tag, place: &TagPlace, placing: bool, theme: &Theme, env
         terminal: Some(TerminalOn { src: written.src, run: written.run, cols: written.cols, rows: written.rows, rect, rotate, stops, pending }),
         button: None,
         component: None,
+        map: None,
         id: place.id.clone(),
     }
 }
 
-/// The steps a slide of `layers` takes: as far as any of them appears, a model's views and a
+/// The steps a slide of `layers` takes: as far as any of them appears, a model's or a map's views and a
 /// terminal recording's stops go on from where it appears, and `stepped` are those its components
 /// step through.
 pub(crate) fn steps_of(layers: &[LayerSpec], stepped: u32) -> u32 {
     let views = layers.iter().filter_map(|spec| Some(spec.click.unwrap_or(0) + spec.model.as_ref()?.views.len() as u32));
+    let flights = layers.iter().filter_map(|spec| Some(spec.click.unwrap_or(0) + spec.map.as_ref()?.views.len() as u32));
     let stops = layers.iter().filter_map(|spec| Some(spec.click.unwrap_or(0).saturating_add(spec.terminal.as_ref()?.stops.min(MAX_CLICK as usize) as u32)));
-    let clicks = layers.iter().filter_map(|spec| spec.click).chain(views).chain(stops).max().unwrap_or(0);
+    let clicks = layers.iter().filter_map(|spec| spec.click).chain(views).chain(flights).chain(stops).max().unwrap_or(0);
     clicks.max(stepped).min(MAX_CLICK)
 }
 
@@ -706,6 +718,7 @@ pub(crate) fn empty_region_layer(region: &EmptyRegion, theme: &Theme, fonts: &mu
         terminal: None,
         button: None,
         component: None,
+        map: None,
         id: None,
     }
 }
@@ -728,6 +741,7 @@ fn error_layer(slide: &Slide, message: &str, theme: &Theme, fonts: &mut Fonts) -
         terminal: None,
         button: None,
         component: None,
+        map: None,
         id: None,
     }
 }
@@ -825,6 +839,7 @@ fn background(theme: &Theme) -> LayerSpec {
         terminal: None,
         button: None,
         component: None,
+        map: None,
         id: None,
     }
 }

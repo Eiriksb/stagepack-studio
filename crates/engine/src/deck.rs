@@ -19,7 +19,7 @@ use crate::timeline::MAX_CLICK;
 use crate::render::device_offset;
 use crate::{
     ComponentAsks, ComponentInfo, DisplayItem, Fonts, Layer, LayerSpec, LayerTiming, LayoutEnv, Moment, MadeStill, PictureCache, Placing,
-    SlideTimeline, SchemaLoad, ButtonLayer, ComponentAnswer, ComponentFeed, ComponentLayer, MeasureVideo, StillJob, StillWanted, TalkComponents, TalkFiles, TerminalLayer, Transition, VideoLayer, DrawModel, ModelLayer, builtin_registry, compose, render_layer, talk_theme,
+    SlideTimeline, SchemaLoad, ButtonLayer, ComponentAnswer, ComponentFeed, ComponentLayer, MeasureVideo, StillJob, StillWanted, TalkComponents, TalkFiles, TerminalLayer, Transition, VideoLayer, DrawModel, ModelLayer, MapLayerRef, builtin_registry, compose, render_layer, talk_theme,
 };
 
 /// How many scales of one slide are kept drawn. A zoom or a resize asks for many in a row.
@@ -839,6 +839,21 @@ impl Deck {
         self.pictures.model_problem(&on.src, on.view, size).map(|why| why.to_string())
     }
 
+    /// The first plain sentence saying what the map at `source` on slide `index` can't show, if
+    /// it's a map placed on the slide and there's one: that it has no data, then what reading its
+    /// files said, in order, then what its tag gives that it can't read or show. Its files are
+    /// read for it, so it's for a thread that can wait for them.
+    pub fn map_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
+        if index >= self.slides.len() {
+            return None;
+        }
+        let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.map.clone()?;
+        let tag = placed_tag(&self.talk.slides[index], source)?;
+        let (_, said) = crate::maps::read_map_tag(tag, on.rect, on.rotate);
+        let read = crate::read_map_data(&*self.files, &on.srcs);
+        read.notices.into_iter().chain(said).next()
+    }
+
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be
     /// played, if it's a recording and it's been read and can't be, or it has no file. It's among
     /// the slide's notices too.
@@ -912,6 +927,15 @@ impl Deck {
         }
         let moment = self.ensure_laid_at(index, moment);
         models_of(&self.slides[index].laid_at(moment).specs)
+    }
+
+    /// The maps on slide `index` at `moment`, among its layers as `layers_at` gives them then.
+    pub fn maps_at(&mut self, index: usize, moment: Moment) -> Vec<MapLayerRef> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        let moment = self.ensure_laid_at(index, moment);
+        maps_of(&self.slides[index].laid_at(moment).specs)
     }
 
     /// The buttons on slide `index` at `moment`, among its layers as `layers_at` gives them then.
@@ -1871,6 +1895,15 @@ fn models_of(specs: &[LayerSpec]) -> Vec<ModelLayer> {
         .collect()
 }
 
+/// The maps among `specs`.
+fn maps_of(specs: &[LayerSpec]) -> Vec<MapLayerRef> {
+    specs
+        .iter()
+        .enumerate()
+        .filter_map(|(layer, spec)| Some(MapLayerRef { layer, source: spec.source.clone(), click: spec.click, id: spec.id.clone(), on: spec.map.clone()? }))
+        .collect()
+}
+
 /// The buttons among `specs`.
 fn buttons_of(specs: &[LayerSpec]) -> Vec<ButtonLayer> {
     specs
@@ -1971,6 +2004,7 @@ mod tests {
             terminal: Some(terminal),
             button: None,
             component: None,
+            map: None,
             id: None,
         };
         let (one, two) = (FileVersion::Hash(1), FileVersion::Hash(2));

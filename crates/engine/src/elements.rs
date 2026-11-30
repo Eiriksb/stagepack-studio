@@ -17,7 +17,8 @@ use crate::pictures::{ModelStill, Still, icon_pixmap, model_still_size};
 use crate::slide::{ALIGN_UNPLACED, MAX_SIZE, SLIDE_HEIGHT, SLIDE_WIDTH, is_positioned, placeholder_color};
 use crate::native::Semantic;
 use crate::talk_components::{ComponentAnswer, Rendered, read_asset};
-use crate::builtins::{BUTTON_IN_TEXT, BUTTON_TAG, button_colours, read_button_look};
+use crate::maps::{MAP_IN_TEXT, MAP_NO_DATA, MAP_ROOM, map_srcs};
+use crate::builtins::{MAP_TAG, BUTTON_IN_TEXT, BUTTON_TAG, button_colours, read_button_look};
 use crate::{Align, DisplayItem, LayoutEnv, NativeContent, Notice, PLACEMENT_ATTRS, PathStep, RegionDef, layout_by_name};
 
 /// How far a button's label is kept from its edge, across and down, in slide units.
@@ -180,6 +181,8 @@ pub(crate) fn lay_out_positioned_tag(
     } else if tag.name == MODEL_TAG {
         let (w, h) = box_size(wanted, Some(MODEL_ROOM));
         (Some(MODEL_ROOM), Some(flow.model(tag, Some((w, h)))))
+    } else if tag.name == MAP_TAG {
+        (Some(MAP_ROOM), Some(flow.map(tag, true)))
     } else if tag.name == BUTTON_TAG {
         let (node, natural) = flow.placed_button(tag, wanted);
         (Some(natural), Some(node))
@@ -304,6 +307,10 @@ impl Flow<'_, '_> {
         if tag.name == MODEL_TAG {
             self.notice(MODEL_IN_TEXT.to_string());
             return Some(self.model(tag, None));
+        }
+        if tag.name == MAP_TAG {
+            self.notice(MAP_IN_TEXT.to_string());
+            return Some(self.map(tag, false));
         }
         if tag.name == BUTTON_TAG {
             self.notice(BUTTON_IN_TEXT.to_string());
@@ -566,6 +573,21 @@ impl Flow<'_, '_> {
             _ => MODEL_COMING.to_string(),
         };
         self.placeholder(label, node_size)
+    }
+
+    /// A map's placeholder, labelled with the files it shows, or saying it has none: `boxed` if
+    /// it's placed, and as large as its box, or else as large as a map is unless it says. Its
+    /// files aren't read here, which may be the window's thread.
+    fn map(&mut self, tag: &Tag, boxed: bool) -> NodeId {
+        let srcs = map_srcs(tag.attr("src"));
+        let label = if srcs.is_empty() {
+            self.notice(MAP_NO_DATA.to_string());
+            MAP_NO_DATA.to_string()
+        } else {
+            srcs.join(", ")
+        };
+        let size = if boxed { size_of(0.0, 0.0, true) } else { size_of(MAP_ROOM.0, MAP_ROOM.1, false) };
+        self.placeholder(label, size)
     }
 
     /// A plain panel in the theme's colours, with a play mark in the middle.

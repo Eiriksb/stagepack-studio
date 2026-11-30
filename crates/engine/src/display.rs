@@ -53,6 +53,8 @@ pub struct LayerSpec {
     pub button: Option<ButtonOn>,
     /// The interactive component this layer draws, which presses and actions in the show go to.
     pub component: Option<ComponentOn>,
+    /// The map this layer is the still of, which is shown live over it in the show.
+    pub map: Option<MapOn>,
     /// The `id` its tag gives, by which a button names it: none for a region, or a tag that gives none.
     pub id: Option<String>,
 }
@@ -139,6 +141,58 @@ pub struct ModelOn {
     pub views: Vec<slides_model::View>,
     pub rect: Rect,
     pub rotate: f32,
+}
+
+/// A map among a slide's layers: the place of its layer among them, where its tag is written,
+/// the click it appears on, the `id` its tag gives, by which a button names it, and what it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapLayerRef {
+    pub layer: usize,
+    pub source: Option<Range<usize>>,
+    pub click: Option<u32>,
+    pub id: Option<String>,
+    pub on: MapOn,
+}
+
+/// A map on a slide: the files it shows, a layer each, as its tag writes them, the view it
+/// starts at, or `None` to fit its data, the views each click goes on to, its background map
+/// and whether it may load one, the style its tag gives every layer, and where it's drawn, as
+/// its layer is placed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapOn {
+    pub srcs: Vec<String>,
+    pub start: Option<crate::MapView>,
+    pub views: Vec<crate::MapView>,
+    pub basemap: Basemap,
+    pub online: bool,
+    pub style: StyleAttrs,
+    pub rect: Rect,
+    pub rotate: f32,
+}
+
+/// The background map a map asks for. Only `None` is drawn so far: the others are a plain
+/// background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Basemap {
+    Streets,
+    Light,
+    Dark,
+    #[default]
+    None,
+}
+
+/// The style a map's tag gives each of its layers, where it gives one: a fill and a line colour,
+/// a line width and a point size in slide units, held to 0.5 to 24 and 2 to 64, the field
+/// labels are taken from, and the field heights will be. A colour that can't be read counts as
+/// none.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct StyleAttrs {
+    pub fill: Option<Color>,
+    pub line: Option<Color>,
+    pub width: Option<f32>,
+    pub point_size: Option<f32>,
+    pub label: Option<String>,
+    pub height: Option<String>,
 }
 
 /// A terminal recording among a slide's layers: the place of its layer among them, where its tag

@@ -123,6 +123,40 @@ fn model_component() -> NativeComponent {
     NativeComponent { name: crate::elements::MODEL_TAG, schema, render }
 }
 
+/// The tag of a map on a slide.
+pub const MAP_TAG: &str = "Map";
+
+/// A map of the talk's own data on a slide, laid out by the engine itself as its still, as a
+/// model is. Its `src` names several files, so it's text the engine sets apart.
+fn map_component() -> NativeComponent {
+    fn schema() -> ComponentSchema {
+        let text = |name: &str| PropField::new(name, PropKind::Text, true);
+        let number = |name: &str| PropField::new(name, PropKind::Number, true);
+        let basemaps = ["streets", "light", "dark", "none"].map(String::from).to_vec();
+        let fields = vec![
+            PropField::new("src", PropKind::Text, false),
+            text("center"),
+            number("zoom"),
+            number("tilt"),
+            number("turn"),
+            text("views"),
+            PropField::new("basemap", PropKind::Choice(basemaps), true),
+            PropField::new("online", PropKind::Flag, true),
+            text("fill"),
+            text("line"),
+            number("width"),
+            number("point-size"),
+            text("label"),
+            text("height"),
+        ];
+        ComponentSchema::new(MAP_TAG, fields, false)
+    }
+    fn render(_: &Props, _: &Ctx) -> Element {
+        Element::Empty
+    }
+    NativeComponent { name: MAP_TAG, schema, render }
+}
+
 /// A terminal on a slide, laid out by the engine itself as its recording's last screen or a panel
 /// naming its command.
 fn terminal_component() -> NativeComponent {
@@ -247,7 +281,7 @@ pub(crate) fn button_colours(look: ButtonLook, theme: &Theme) -> (Color, Color) 
 
 pub fn builtin_registry() -> Registry {
     let mut registry = Registry::default();
-    let components = [boxed::Box_component(), Shape_component(), Icon_component(), Picture_component(), crate::chart::Chart_component(), video_component(), model_component(), terminal_component(), button_component()];
+    let components = [boxed::Box_component(), Shape_component(), Icon_component(), Picture_component(), crate::chart::Chart_component(), video_component(), model_component(), map_component(), terminal_component(), button_component()];
     for component in components {
         registry.add(component);
     }
