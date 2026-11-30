@@ -737,3 +737,37 @@ fn a_very_long_label_is_cut_and_bounded() {
     let pixmap = draw_map(&projected, &styles, &large, &theme, &mut fonts, 1920, 1080);
     assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
 }
+
+#[test]
+fn many_view_covering_polygons_stay_within_the_mask_budget() {
+    let theme = Theme::default();
+    // 200 squares, each larger than the view, on top of each other.
+    let shapes: Vec<Vec<(f64, f64)>> = (0..200).map(|at| square(0.0, 0.0, 40.0 + at as f64 * 0.1)).collect();
+    let rings: Vec<[&[(f64, f64)]; 1]> = shapes.iter().map(|ring| [ring.as_slice()]).collect();
+    let rings: Vec<&[&[(f64, f64)]]> = rings.iter().map(|ring| ring.as_slice()).collect();
+    let files = held(&[("assets/cover.geojson", &polygons(&rings))]);
+    let on = map_on(&["assets/cover.geojson"], StyleAttrs::default());
+    let data = read_map_data(&files, &on.srcs);
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let view = MapView { lat: 0.0, lon: 0.0, zoom: 3.0, turn: 0.0, tilt: 0.0 };
+    let mut fonts = Fonts::bundled_only();
+
+    // At 1080p each polygon's fill and outline would be a mask as large as the frame.
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0 };
+    let (_, peak) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (1920, 1080), MAP_MASK_BUDGET);
+    assert!(peak > 0, "masks were made");
+    assert!(peak <= MAP_MASK_BUDGET, "{peak} bytes of masks held at once");
+
+    // What's laid past the budget looks as the masks would, within the goldens' sub-pixel
+    // difference: drawn small, with no budget and with one.
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5 };
+    let (unbounded, _) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (480, 270), usize::MAX);
+    let (bounded, peak) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (480, 270), 4 << 20);
+    assert!(peak <= 4 << 20, "{peak}");
+    let differences: Vec<u8> = unbounded.data().iter().zip(bounded.data()).map(|(a, b)| a.abs_diff(*b)).collect();
+    let most = *differences.iter().max().unwrap();
+    let off = differences.iter().filter(|d| **d > 4).count();
+    assert!(most <= 40, "at most {most} apart");
+    assert!(off * 100 <= differences.len(), "{off} of {} channels more than 4 apart", differences.len());
+}

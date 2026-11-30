@@ -6,6 +6,7 @@
 //! as a whole, and maps it into the box: see the antimeridian contract in `view.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut, Shader, Stroke, Transform};
@@ -490,8 +491,20 @@ fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Option<((f64, f
 /// among the threads of the pool; then the frame is filled in bands of its rows, again shared out,
 /// each band drawing what reaches into it.
 pub fn draw_map(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, w: u32, h: u32) -> Pixmap {
+    draw_map_within(projected, styles, look, theme, fonts, (w, h), MAP_MASK_BUDGET).0
+}
+
+/// The most bytes of polygon masks a frame holds at once, whatever its polygons: past it, a
+/// polygon is laid by tiny-skia in each band it reaches, which holds only its path.
+pub const MAP_MASK_BUDGET: usize = 32 << 20;
+
+/// [`draw_map`], holding at most `budget` bytes of masks at once, and the most it held: for the
+/// tests of that budget.
+#[doc(hidden)]
+pub fn draw_map_within(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, (w, h): (u32, u32), budget: usize) -> (Pixmap, usize) {
+    let masks = MaskBudget { most: budget, held: AtomicUsize::new(0), peak: AtomicUsize::new(0) };
     let Some(mut pixmap) = Pixmap::new(w.max(1), h.max(1)) else {
-        return Pixmap::new(1, 1).expect("a pixel");
+        return (Pixmap::new(1, 1).expect("a pixel"), 0);
     };
     let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let frame = Frame::new(look.view, scale, pixmap.width(), pixmap.height());
@@ -499,7 +512,7 @@ pub fn draw_map(projected: &Projected, styles: &[MapStyle], look: &MapLook, them
     // threads make the shapes' marks.
     let mut labels = Vec::new();
     let size = (pixmap.width(), pixmap.height());
-    let marks = shape_marks(projected, styles, look, theme, &frame, scale, || {
+    let marks = shape_marks(projected, styles, look, theme, &frame, scale, &masks, || {
         labels = placed_labels(projected, styles, look, theme, fonts, &frame, size)
             .into_iter()
             .filter_map(|(shaped, (x, y, _, _), key)| label_picture(projected, &shaped, key, theme, fonts, scale, (x, y)))
@@ -507,7 +520,27 @@ pub fn draw_map(projected: &Projected, styles: &[MapStyle], look: &MapLook, them
             .collect();
     });
     fill_bands(&mut pixmap, map_ground(theme), &marks, &labels);
-    pixmap
+    (pixmap, masks.peak.load(Ordering::SeqCst))
+}
+
+/// The bytes of masks a frame may hold, holds, and has held at most.
+struct MaskBudget {
+    most: usize,
+    held: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl MaskBudget {
+    /// Takes `bytes` of it, if there's room.
+    fn take(&self, bytes: usize) -> bool {
+        let held = self.held.fetch_add(bytes, Ordering::SeqCst) + bytes;
+        if held > self.most {
+            self.held.fetch_sub(bytes, Ordering::SeqCst);
+            return false;
+        }
+        self.peak.fetch_max(held, Ordering::SeqCst);
+        true
+    }
 }
 
 /// A picture to lay over a frame, and where its corner goes, in whole pixels.
@@ -613,9 +646,27 @@ impl Mark {
     /// `path` rasterised once, here, as `style` says, filled with `colour` at `opacity`: a
     /// polygon's fill or outline, which is quicker so than laid by tiny-skia. `None` where it
     /// covers nothing.
-    fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch) -> Option<Mark> {
+    /// Past `budget`, it's kept as its path, which tiny-skia lays in each band it reaches.
+    fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch, budget: &MaskBudget) -> Option<Mark> {
         if path.is_empty() {
             return None;
+        }
+        // As large as the mask can be, its row spans and all: its path's bounds, and as far as a
+        // stroke reaches past them.
+        let reach = match &style {
+            zeno::Style::Stroke(stroke) => stroke.width / 2.0 + 2.0,
+            zeno::Style::Fill(_) => 2.0,
+        };
+        let points = path.iter().filter_map(|command| match *command {
+            Command::MoveTo(at) | Command::LineTo(at) => Some(at),
+            Command::QuadTo(_, at) | Command::CurveTo(_, _, at) => Some(at),
+            Command::Close => None,
+        });
+        let (left, top, right, bottom) = points.fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), at| (l.min(at.x), t.min(at.y), r.max(at.x), b.max(at.y)));
+        let (w, h) = (((right - left) + 2.0 * reach).max(1.0) as usize, ((bottom - top) + 2.0 * reach).max(1.0) as usize);
+        let bytes = w * h + h * std::mem::size_of::<(u32, u32)>();
+        if !budget.take(bytes) {
+            return Mark::laid(path, style, colour, opacity);
         }
         let (coverage, placed) = Mask::with_scratch(path, scratch).style(style).render();
         if placed.width == 0 || placed.height == 0 {
@@ -634,6 +685,31 @@ impl Mark {
             .collect();
         let (x, y) = (i64::from(placed.left), i64::from(placed.top));
         Some(Mark { top: y as f32, bottom: (y + i64::from(placed.height)) as f32, what: Marked::Mask { coverage, width: placed.width, spans, colour, x, y } })
+    }
+}
+
+impl Mark {
+    /// `path` kept to be laid by tiny-skia in each band, as `style` says: stroked into its
+    /// outline here, once.
+    fn laid(path: &[Command], style: zeno::Style, colour: Color, opacity: f32) -> Option<Mark> {
+        let mut builder = PathBuilder::new();
+        for command in path {
+            match *command {
+                Command::MoveTo(at) => builder.move_to(at.x, at.y),
+                Command::LineTo(at) => builder.line_to(at.x, at.y),
+                Command::QuadTo(a, b) => builder.quad_to(a.x, a.y, b.x, b.y),
+                Command::CurveTo(a, b, c) => builder.cubic_to(a.x, a.y, b.x, b.y, c.x, c.y),
+                Command::Close => builder.close(),
+            }
+        }
+        let path = builder.finish()?;
+        match style {
+            zeno::Style::Fill(fill) => {
+                let rule = if fill == zeno::Fill::EvenOdd { FillRule::EvenOdd } else { FillRule::Winding };
+                Some(Mark::fill(path, paint(colour, opacity), rule))
+            }
+            zeno::Style::Stroke(stroke) => Mark::stroke(&path, paint(colour, opacity), round_stroke(stroke.width)),
+        }
     }
 }
 
@@ -705,7 +781,8 @@ const FEATURES_A_TASK: usize = 64;
 /// highlighted features. Each feature is mapped, thinned, clipped and rasterised or stroked once,
 /// the features shared out among the threads of the pool.
 /// `meanwhile` is done on this thread, before it joins in.
-fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, frame: &Frame, scale: f32, meanwhile: impl FnOnce()) -> Vec<Mark> {
+#[allow(clippy::too_many_arguments)]
+fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, frame: &Frame, scale: f32, budget: &MaskBudget, meanwhile: impl FnOnce()) -> Vec<Mark> {
     // As far as anything drawn reaches past its shape's edge, and two pixels more: what's clipped
     // away beyond it can't show.
     let reach = styles.iter().map(|style| (style.width / 2.0).max(style.point_size / 2.0 + POINT_RING) + HIGHLIGHT_WIDER).fold(0.0_f32, f32::max);
@@ -749,8 +826,8 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
                         for part in rings {
                             paths.ring(&mut ring, part, shift);
                         }
-                        marks.extend(Mark::shape(&ring, even_odd(), style.fill, FILL_OPACITY, &mut scratch));
-                        marks.extend(Mark::shape(&ring, round_outline(outline.width), style.line, 1.0, &mut scratch));
+                        marks.extend(Mark::shape(&ring, even_odd(), style.fill, FILL_OPACITY, &mut scratch, budget));
+                        marks.extend(Mark::shape(&ring, round_outline(outline.width), style.line, 1.0, &mut scratch, budget));
                     }
                 }
                 Parts::Lines(parts) => parts.iter().for_each(|part| paths.line(&mut lines, part, shift)),
@@ -792,8 +869,8 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
                     for part in rings {
                         paths.ring(&mut ring, part, shift);
                     }
-                    marks.extend(Mark::shape(&ring, even_odd(), accent, HIGHLIGHT_FILL_OPACITY, &mut scratch));
-                    marks.extend(Mark::shape(&ring, round_outline(outline.width), accent, 1.0, &mut scratch));
+                    marks.extend(Mark::shape(&ring, even_odd(), accent, HIGHLIGHT_FILL_OPACITY, &mut scratch, budget));
+                    marks.extend(Mark::shape(&ring, round_outline(outline.width), accent, 1.0, &mut scratch, budget));
                 }
             }
             Parts::Lines(parts) => {
