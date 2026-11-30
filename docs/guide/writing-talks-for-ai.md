@@ -230,7 +230,7 @@ Look here.
 <Model src="assets/box.glb" turn="auto" x="460" y="300" w="1000" h="560" />
 ```
 
-`<Map>` shows the talk's own map data: `src` names `.geojson`, `.gpx` or `.csv` files in `assets/`, set apart by semicolons, a layer each. It must be placed on the slide. `describe` lists its settings.
+`<Map>` shows a map drawn from the talk's own data, described in [Maps](#maps) below. It must be placed on the slide. `describe` lists its settings.
 
 `<Terminal>` plays an asciinema `.cast` recording. Give it a `src`, or a `run` (below), or both:
 
@@ -291,6 +291,28 @@ A talk can run its live terminals and its buttons' typed text in a container of 
 - **What runs where.** With a recipe, every live terminal, and the text a button types into one, runs inside the container, with the talk's folder as `/talk` (a folder talk's own folder, read-write; a packed talk's is a scratch copy removed with the container). The terminal's `run` words are looked up inside the container, not on the owner's computer, so write a program the image has, such as `run="sh"`. The container has the engine's default network and no other mounts, ports or privileges. Starting the show starts a fresh container, and ending the show removes it; the editor keeps one while the talk is open. Without a recipe, live terminals run on the owner's computer after the owner's yes to the exact command, as described above.
 - **When it can't run.** With no Docker or Podman (*This demo needs Docker or Podman.*), a stopped engine, a demo that isn't prepared (*This talk's demo isn't prepared yet. Choose File → Prepare demo.*) or a refusal, a terminal with a `src` recording plays it, so always give one, and a terminal without one shows a plain panel with the sentence. The image must keep `cat` running: base it on an image that has a shell and `cat`, not on `scratch`.
 - **The limits.** `demo/` is at most 256 MB and 1,000 files, not counting the packed image, and holds no links of any kind (copy the file in instead). A packed image is at most 4 GB. A packed image made from an older recipe is never loaded, and `check` says *The packed demo image was made from an older recipe. Prepare demo and Pack for travel again.* Don't write `demo/image.tar.zst` or `demo/image.json` yourself: the owner's *Pack for travel* makes them.
+
+### Maps
+
+`<Map>` draws the talk's own map data, flat and from above, with no background map. It must be placed on the slide (`x y w h`; a map in the text flow shows *A map works only when it's placed on the slide. Drag it out of the text to place it.*). Its default size is 960×540.
+
+```markdown
+# The farm
+
+<Map id="farm" src="assets/fields.geojson;assets/walk.gpx;assets/stops.csv" views="59.9205 10.75 13.2; 59.93 10.74 14.5" x="260" y="200" w="1400" h="700" />
+
+<Button label="Show North field" do="highlight" on="farm" value="name=North field" x="260" y="920" w="320" h="96" />
+
+<Button label="Walk on or off" do="toggle" on="farm" value="walk" look="secondary" x="620" y="920" w="320" h="96" />
+```
+
+- **The data.** `src` names 1 to 16 files under `assets/`, set apart by `;` or `,`. Each is a layer, named after its file stem (`assets/walk.gpx` is the layer `walk`; two files with one stem make the layers hard to tell apart, and `check` says so). A `.geojson` file (not `.json`) holds points, lines and polygons, and a feature's properties are its fields, kept as text. A `.gpx` file gives a line for each track and route, and a point for each waypoint, with `name`, `desc` and `type` as fields. A `.csv` file gives a point for each row and needs `lat` and `lon` columns (`latitude`, `longitude` and `lng` are read too); every other column is a field. A file outside the talk, a link, one that isn't the kind its name says, or one over a limit is left out, with a sentence from `check`, and the files before it still show. The limits: 64 MB a file, 16 files, 1,000,000 points in all a map's shapes, a 32 MB budget of fields for a map and 64 fields on a feature. A long field value is cut at 80 characters on a panel. A CSV added through the app's own dialogs is held to 32 MB: for a larger one, put the file into the talk's folder yourself. Use made-up names in examples; never a real organisation's or client's data.
+- **The view.** `center="<lat> <lon>"` is latitude then longitude in degrees, `zoom` is 0 to 20 (at zoom *z* the world is 512 times 2 to the power *z* slide units wide), and `turn` is a heading in degrees clockwise from north, -180 to 180. Without `center` and `zoom` the map starts by fitting all its data, with a 5 % margin, turned to north. `views` are further views, set apart by semicolons, at most 256, each `<lat> <lon> <zoom> [<turn> [<tilt>]]`. Clicking to step `click + n` flies to view *n* in one second; going back before the first view flies to the starting view.
+- **Styles.** A layer's look comes from `<stem>.style.json` beside its file, then from the tag, then from the theme. The keys are `fill` and `line` (colours), `width` (0.5 to 24, default 3), `point-size` (2 to 64, default 10), `label` (a field name, none by default) and `height` (a field name, kept for later). A style file is a JSON object such as `{"label": "name"}`; an unknown key makes it unreadable and the layer falls back to the theme.
+- **In the show.** Dragging pans, the wheel zooms about the pointer, and a click on a shape highlights it and opens a panel of its fields. A press on a map never advances the show, and the keys and a clicker still do. A pan or zoom stays until the next click step or a button that flies the map; leaving the slide puts everything back.
+- **Buttons.** `do` with `on="<map id>"` takes `highlight` with `value="<field>=<value>"` (highlights every matching feature, opens the panel of the first and flies so they fit), `fly-to` with `value="<n>"` (view *n*, from 1) or `value="<field>=<value>"`, and `show`, `hide` and `toggle` with `value="<layer>"`. A `field=value` matches only the layers that are shown, exactly, case counting, after trimming. A pan closes the panel but keeps the highlight. Hidden layers survive a click step but not leaving the slide. `check` reports a button that names no layer, no view, or a value it can't read.
+- **Not yet.** A `tilt` above 0 is drawn flat, with a notice. A `basemap` of `streets`, `light` or `dark` draws a plain background, with a notice; the default is `none`. `online` does nothing yet. Plan H4 adds the background map, and H5 adds 3D tilt and heights. Until then, a map opens no connection of any kind.
+- **Exports.** PDF and PowerPoint get a still of the starting view, and say how many maps became pictures. A frame holds at most 32 MB of polygon masks; past that, polygons are drawn a slower way.
 
 ### Charts
 

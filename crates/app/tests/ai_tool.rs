@@ -604,6 +604,9 @@ fn every_example_in_the_guide_checks_clean() {
         std::fs::write(talk.join("assets/photo.png"), flat_png([200, 120, 40])).unwrap();
         std::fs::write(talk.join("assets/run.cast"), slides_terminal::make_demo_cast()).unwrap();
         std::fs::write(talk.join("assets/sales.csv"), "Quarter,Sales\nQ1,120\nQ2,180\nQ3,150\nQ4,240\n").unwrap();
+        for name in ["fields.geojson", "walk.gpx", "stops.csv", "stops.style.json"] {
+            std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map/assets").join(name), talk.join("assets").join(name)).unwrap();
+        }
         std::fs::write(talk.join("assets/box.glb"), slides_model::make_test_glb(slides_model::MadeGlb::Boxes)).unwrap();
         std::fs::write(talk.join("assets/clip.mp4"), slides_video::make_test_video(64, 36, 3, 10, |_| [255, 0, 0, 255].repeat(64 * 36))).unwrap();
         let output = run(&["check", talk.to_str().unwrap()], dir.path());

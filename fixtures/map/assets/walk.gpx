@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="made up" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Mill path</name>
+    <desc>The walk from the lake to the hill, past the old mill.</desc>
+    <type>Walk</type>
+    <trkseg>
+      <trkpt lat="59.9105" lon="10.7135"/>
+      <trkpt lat="59.9140" lon="10.7200"/>
+      <trkpt lat="59.9170" lon="10.7260"/>
+      <trkpt lat="59.9200" lon="10.7350"/>
+      <trkpt lat="59.9225" lon="10.7420"/>
+      <trkpt lat="59.9235" lon="10.7500"/>
+      <trkpt lat="59.9270" lon="10.7560"/>
+      <trkpt lat="59.9280" lon="10.7580"/>
+      <trkpt lat="59.9300" lon="10.7680"/>
+      <trkpt lat="59.9340" lon="10.7760"/>
+      <trkpt lat="59.9370" lon="10.7830"/>
+    </trkseg>
+  </trk>
+</gpx>
