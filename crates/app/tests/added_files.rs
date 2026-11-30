@@ -704,3 +704,38 @@ fn a_map_file_over_64_mb_is_not_added() {
     assert!(doc.added_files().is_empty());
     assert_eq!(names_under(&folder), ["slides.md"]);
 }
+
+#[test]
+fn a_40_mb_geojson_is_added_by_insert_and_by_paste() {
+    use stagepack_studio::clipboard::{self, AppData, read_app_data};
+    let (dir, _folder, mut doc) = talk();
+    let mut big = HUTS.to_vec();
+    big.resize(40 * 1024 * 1024, b' ');
+    let outside = dir.path().join("Big Huts.geojson");
+    std::fs::write(&outside, &big).unwrap();
+
+    // Insert: read from outside the talk as a file of its kind, as a field that takes map data does.
+    let bytes = Document::read_outside_file_as(&outside, FileKind::MapData).unwrap();
+    assert_eq!(bytes.len(), big.len());
+    let path = doc.add_file(FileKind::MapData, "Big Huts.geojson", bytes).unwrap();
+    assert_eq!(path, "assets/big-huts.geojson");
+    // Over 64 MB is still refused, and other kinds still stop at 32 MB.
+    let huge = dir.path().join("huge.geojson");
+    std::fs::File::create(&huge).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert_eq!(Document::read_outside_file_as(&huge, FileKind::MapData), Err(NotAdded::MapDataTooLarge));
+    let picture = dir.path().join("huge.png");
+    std::fs::File::create(&picture).unwrap().set_len(33 * 1024 * 1024).unwrap();
+    assert_eq!(Document::read_outside_file_as(&picture, FileKind::Picture), Err(NotAdded::TooLarge));
+
+    // Paste: a slide that uses it carries it to another talk.
+    let slide = format!("# Map\n\n![]({path})\n");
+    let copied = doc.files_for_copy(&slide);
+    assert_eq!(copied.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), [path.as_str()]);
+    let entry = clipboard::slide_entry_with(&slide, &copied).unwrap();
+    let AppData::Slide(carried) = read_app_data(entry.metadata.as_deref()) else { panic!("slide data") };
+    assert_eq!(carried.files.files.len(), 1, "the map file is carried");
+    let (_other_dir, _other_folder, mut other) = talk();
+    other.paste_slide_with_files(&carried.markdown, carried.files).unwrap();
+    assert!(other.has_file(&path));
+    assert_eq!(files_of(&other).len(&path), Some(big.len() as u64));
+}

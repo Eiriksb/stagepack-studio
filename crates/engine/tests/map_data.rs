@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use slides_engine::*;
@@ -35,7 +36,12 @@ fn at(lon: f64, lat: f64) -> LonLat {
 }
 
 fn field<'a>(feature: &'a Feature, name: &str) -> Option<&'a str> {
-    feature.fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    feature.fields.iter().find(|(key, _)| &**key == name).map(|(_, value)| value.as_str())
+}
+
+/// Fields as a feature holds them.
+fn fields(pairs: &[(&str, &str)]) -> Vec<(Arc<str>, String)> {
+    pairs.iter().map(|(key, value)| (Arc::from(*key), value.to_string())).collect()
 }
 
 const COLLECTION: &str = r#"{
@@ -128,7 +134,7 @@ fn gpx_tracks_routes_and_waypoints_become_features() {
 
     let spring = &layer.features[0];
     assert_eq!(spring.shape, Shape::Points(vec![at(10.25, 59.5)]));
-    assert_eq!(spring.fields, vec![("name".into(), "Rowan Spring".into()), ("desc".into(), "Water & shade".into()), ("type".into(), "spring".into())]);
+    assert_eq!(spring.fields, fields(&[("name", "Rowan Spring"), ("desc", "Water & shade"), ("type", "spring")]));
 
     let track = &layer.features[1];
     assert_eq!(field(track, "name"), Some("Bramble Loop"));
@@ -156,10 +162,10 @@ fn csv_points_come_from_lat_and_lon_columns_in_any_case() {
     assert_eq!(camps.name, "camps");
     assert_eq!(camps.features.len(), 2);
     assert_eq!(camps.features[0].shape, Shape::Points(vec![at(10.2, 59.1)]));
-    assert_eq!(camps.features[0].fields, vec![("name".into(), "Oak Hollow".into()), ("kind".into(), "camp".into())]);
+    assert_eq!(camps.features[0].fields, fields(&[("name", "Oak Hollow"), ("kind", "camp")]));
     assert_eq!(field(&camps.features[1], "name"), Some("Birch, East"));
     assert_eq!(data.layers[1].features[0].shape, Shape::Points(vec![at(10.0, 60.0)]));
-    assert_eq!(data.layers[1].features[0].fields, vec![("note".into(), "a".into())]);
+    assert_eq!(data.layers[1].features[0].fields, fields(&[("note", "a")]));
     assert_eq!(data.layers[2].features[0].shape, Shape::Points(vec![at(2.0, 1.0)]));
     assert_eq!(data.vertices, 4);
 }
@@ -379,7 +385,9 @@ fn a_ring_of_one_point_and_a_null_geometry_are_skipped() {
     assert_eq!(field(&features[0], "name"), Some("Holed"));
     let Shape::Polygons(polygons) = &features[0].shape else { panic!("a polygon") };
     assert_eq!(polygons[0].len(), 1, "the ring of one point is left out");
-    assert_eq!(data.vertices, 4);
+    // Every position read is counted, kept or not: the holed polygon's 4 and 1, the dot's 1 and
+    // the stub's 1.
+    assert_eq!(data.vertices, 7);
 
     let none = Held::with(&[("assets/none.geojson", br#"{"type": "Feature", "geometry": null, "properties": {}}"#)]);
     let data = read_map_data(&none, &srcs(&["assets/none.geojson"]));
@@ -398,6 +406,81 @@ fn nan_and_huge_numbers_in_csv_are_skipped_rows() {
     assert_eq!(features.len(), 1);
     assert_eq!(field(&features[0], "name"), Some("f"));
     assert_eq!(features[0].shape, Shape::Points(vec![at(3.0, 2.0)]));
+}
+
+#[test]
+fn fields_keep_file_order() {
+    let text = br#"{"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 1]},
+        "properties": {"zebra": "z", "apple": "a", "mango": null, "kiwi": 3, "banana": {"b": 1, "a": [2, 1]}}}"#;
+    let gpx = br#"<gpx><wpt lat="1" lon="1"><type>t</type><name>n</name><desc>d</desc></wpt></gpx>"#;
+    let csv = b"zone,lon,beta,lat,alpha
+z,1,b,2,a
+";
+    let files = Held::with(&[("assets/f.geojson", text), ("assets/w.gpx", gpx), ("assets/c.csv", csv)]);
+    let data = read_map_data(&files, &srcs(&["assets/f.geojson", "assets/w.gpx", "assets/c.csv"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    assert_eq!(data.layers[0].features[0].fields, fields(&[("zebra", "z"), ("apple", "a"), ("kiwi", "3"), ("banana", r#"{"b":1,"a":[2,1]}"#)]));
+    assert_eq!(data.layers[1].features[0].fields, fields(&[("type", "t"), ("name", "n"), ("desc", "d")]));
+    assert_eq!(data.layers[2].features[0].fields, fields(&[("zone", "z"), ("beta", "b"), ("alpha", "a")]));
+}
+
+#[test]
+fn numbers_keep_their_written_text() {
+    let text = br#"{"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 1]},
+        "properties": {"price": 1.50, "big": 1e3, "neg": -0.0, "long": 12345678901234567890123, "nested": {"x": 2.50, "s": "a b"}, "word": "say \"hi\"\n"}}"#;
+    let files = Held::with(&[("assets/n.geojson", text)]);
+    let data = read_map_data(&files, &srcs(&["assets/n.geojson"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    let feature = &data.layers[0].features[0];
+    assert_eq!(field(feature, "price"), Some("1.50"));
+    assert_eq!(field(feature, "big"), Some("1e3"));
+    assert_eq!(field(feature, "neg"), Some("-0.0"));
+    assert_eq!(field(feature, "long"), Some("12345678901234567890123"));
+    assert_eq!(field(feature, "nested"), Some(r#"{"x":2.50,"s":"a b"}"#), "compact, with its strings as they are");
+    assert_eq!(field(feature, "word"), Some("say \"hi\"\n"), "a string's escapes are read");
+}
+
+#[test]
+fn long_csv_titles_are_shared_not_copied_per_row() {
+    let title = "t".repeat(10_000);
+    let text = format!("lat,lon,{title}\n1,1,a\n2,2,b\n");
+    let files = Held::with(&[("assets/long.csv", text.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/long.csv"]));
+    let features = &data.layers[0].features;
+    assert_eq!(features.len(), 2);
+    assert_eq!(&*features[0].fields[0].0, title);
+    assert!(Arc::ptr_eq(&features[0].fields[0].0, &features[1].fields[0].0), "one title, shared by both rows");
+
+    let gpx = br#"<gpx><wpt lat="1" lon="1"><name>a</name></wpt><wpt lat="2" lon="2"><name>b</name></wpt></gpx>"#;
+    let files = Held::with(&[("assets/w.gpx", gpx)]);
+    let data = read_map_data(&files, &srcs(&["assets/w.gpx"]));
+    let features = &data.layers[0].features;
+    assert!(Arc::ptr_eq(&features[0].fields[0].0, &features[1].fields[0].0));
+}
+
+/// A GeoJSON multipoint of `points` positions, followed by `tail`.
+fn multipoint(points: usize, tail: &str) -> Vec<u8> {
+    let mut text = String::from(r#"{"type": "MultiPoint", "coordinates": ["#);
+    text.push_str(&"[1,1],".repeat(points));
+    text.push_str("[1,1]");
+    text.push_str(tail);
+    text.into_bytes()
+}
+
+#[test]
+fn a_geojson_over_the_vertex_budget_stops_while_reading() {
+    // What follows the positions isn't JSON: a reader that went on to the end would find that,
+    // and say the file isn't GeoJSON.
+    let broken_end = "]} and then this is not JSON at all";
+    let within = multipoint(MAP_MOST_VERTICES - 1, broken_end);
+    let over = multipoint(MAP_MOST_VERTICES, broken_end);
+    let files = Held::with(&[("assets/within.geojson", &within), ("assets/over.geojson", &over)]);
+    let data = read_map_data(&files, &srcs(&["assets/within.geojson"]));
+    assert_eq!(data.notices, [map_not_that_kind("assets/within.geojson")], "read to its end, which is broken");
+    let data = read_map_data(&files, &srcs(&["assets/over.geojson"]));
+    assert_eq!(data.notices, [MAP_TOO_MANY_VERTICES], "stopped at the budget, before the broken end");
+    assert!(data.layers.is_empty());
+    assert_eq!(data.vertices, 0);
 }
 
 proptest! {

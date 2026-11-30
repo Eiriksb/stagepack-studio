@@ -62,6 +62,13 @@ impl Document {
         added_files::read_outside(path)
     }
 
+    /// The bytes of the file at `path`, outside the talk, to add to it as a file of `kind` with
+    /// [`Self::add_file`]: as [`Self::read_outside_file`] reads them, up to the most a file of that
+    /// kind may hold.
+    pub fn read_outside_file_as(path: &Path, kind: FileKind) -> Result<Vec<u8>, NotAdded> {
+        added_files::read_outside_as(path, kind)
+    }
+
     /// The files added to the talk that its text uses and no save has written yet, held in
     /// memory: those but the large files, which lie on disk.
     pub fn added_files(&self) -> Vec<(String, Arc<[u8]>)> {

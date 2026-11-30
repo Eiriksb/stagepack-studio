@@ -7309,6 +7309,7 @@ dependencies = [
  "proptest",
  "quick-xml 0.41.0",
  "resvg 0.46.0",
+ "serde",
  "serde_json",
  "slides-components",
  "slides-format",

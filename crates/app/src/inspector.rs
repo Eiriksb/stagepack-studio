@@ -338,7 +338,7 @@ impl Inspector {
         let added = file_kind(path, &extensions)
             .ok_or(NotAdded::NotThatKind)
             .and_then(|kind| {
-                let bytes = Document::read_outside_file(path)?;
+                let bytes = Document::read_outside_file_as(path, kind)?;
                 let suggested = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 document.update(cx, |document, cx| {
                     let added = document.add_file(kind, &suggested, bytes);

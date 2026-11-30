@@ -1,10 +1,14 @@
 //! Reading a map's data: the GeoJSON, GPX and CSV files its `src` names, held to its limits.
 
+use std::cell::Cell;
+use std::fmt;
 use std::io::Read as _;
+use std::sync::Arc;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use serde_json::Value;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 use slides_components::MAX_ASSET_PATH_BYTES;
 use toolkit::asset_path_allowed;
 
@@ -31,7 +35,8 @@ const MOST_COLUMNS: usize = 1024;
 pub struct MapData {
     /// A layer for each file read, in `src` order.
     pub layers: Vec<MapLayer>,
-    /// The points in all the layers' shapes.
+    /// The points read from all the layers' files, counted as they're read, whether or not the
+    /// shape each belongs to was kept: what [`MAP_MOST_VERTICES`] holds the map to.
     pub vertices: usize,
     /// A sentence for each file left out, and for each limit reached.
     pub notices: Vec<String>,
@@ -49,11 +54,13 @@ pub struct MapLayer {
     pub bounds: Option<Bounds>,
 }
 
-/// A shape, and the fields it came with, as text.
+/// A shape, and the fields it came with, as text, in the file's order. A field's name is
+/// shared by every feature in the file that has it, so that a file of many rows doesn't hold
+/// its column titles over and over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feature {
     pub shape: Shape,
-    pub fields: Vec<(String, String)>,
+    pub fields: Vec<(Arc<str>, String)>,
 }
 
 /// What a feature looks like.
@@ -94,17 +101,22 @@ enum LeftOut {
     OverBudget,
 }
 
-/// The points a file has taken, and how many it may.
+/// The points a file has read, every one counted whether or not its shape is kept, and how
+/// many it may.
 struct Count {
-    taken: usize,
+    taken: Cell<usize>,
     most: usize,
 }
 
 impl Count {
     /// Takes `n` more points, unless that goes over the most, when reading stops.
-    fn take(&mut self, n: usize) -> Result<(), LeftOut> {
-        self.taken = self.taken.saturating_add(n);
-        if self.taken > self.most { Err(LeftOut::OverBudget) } else { Ok(()) }
+    fn take(&self, n: usize) -> Result<(), LeftOut> {
+        self.taken.set(self.taken.get().saturating_add(n));
+        if self.over() { Err(LeftOut::OverBudget) } else { Ok(()) }
+    }
+
+    fn over(&self) -> bool {
+        self.taken.get() > self.most
     }
 }
 
@@ -169,14 +181,14 @@ fn read_layer(files: &dyn TalkFiles, src: &str, left: usize) -> Result<(MapLayer
     if bytes.len() as u64 > MAP_MOST_BYTES {
         return Err(LeftOut::TooLarge);
     }
-    let mut count = Count { taken: 0, most: left };
+    let count = Count { taken: Cell::new(0), most: left };
     let features = match kind {
-        Kind::GeoJson => read_geojson(&bytes, &mut count)?,
-        Kind::Gpx => read_gpx(&bytes, &mut count)?,
-        Kind::Csv => read_csv(&bytes, &mut count)?,
+        Kind::GeoJson => read_geojson(&bytes, &count)?,
+        Kind::Gpx => read_gpx(&bytes, &count)?,
+        Kind::Csv => read_csv(&bytes, &count)?,
     };
     let bounds = bounds_of(&features);
-    Ok((MapLayer { name: stem.to_string(), src: src.to_string(), features, bounds }, count.taken))
+    Ok((MapLayer { name: stem.to_string(), src: src.to_string(), features, bounds }, count.taken.get()))
 }
 
 /// `lon` and `lat` as a place, if they're numbers on the globe: anything else makes the file not
@@ -237,35 +249,308 @@ fn shallow(bytes: &[u8]) -> bool {
     true
 }
 
-fn type_of(value: &Value) -> Result<&str, LeftOut> {
-    value.get("type").and_then(Value::as_str).ok_or(LeftOut::NotThatKind)
-}
-
-/// The features of a GeoJSON file: a feature collection, one feature, or a bare geometry.
-fn read_geojson(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
+/// The features of a GeoJSON file: a feature collection, one feature, or a bare geometry. It's
+/// read as it goes, never whole into memory first: each position is counted as it's read, and
+/// reading stops the moment there are more than the file may have.
+fn read_geojson(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
     if !shallow(bytes) {
         return Err(LeftOut::NotThatKind);
     }
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| LeftOut::NotThatKind)?;
+    let mut json = serde_json::Deserializer::from_slice(bytes);
+    let why = |_| if count.over() { LeftOut::OverBudget } else { LeftOut::NotThatKind };
+    let node = NodeSeed(count).deserialize(&mut json).map_err(why)?;
+    json.end().map_err(why)?;
     let mut features = Vec::new();
-    match type_of(&value)? {
-        "FeatureCollection" => {
-            let list = value.get("features").and_then(Value::as_array).ok_or(LeftOut::NotThatKind)?;
-            for feature in list {
-                if type_of(feature)? != "Feature" {
+    match node.kind.as_deref() {
+        Some("FeatureCollection") => {
+            for feature in node.features.ok_or(LeftOut::NotThatKind)? {
+                if feature.kind.as_deref() != Some("Feature") {
                     return Err(LeftOut::NotThatKind);
                 }
-                read_feature(feature, count, &mut features)?;
+                feature_of(feature, &mut features)?;
             }
         }
-        "Feature" => read_feature(&value, count, &mut features)?,
-        _ => {
+        Some("Feature") => feature_of(node, &mut features)?,
+        Some(_) => {
             let mut parts = Parts::default();
-            read_geometry(&value, count, &mut parts)?;
+            geometry_of(node, &mut parts)?;
             parts.into_features(&[], &mut features);
         }
+        None => return Err(LeftOut::NotThatKind),
     }
     Ok(features)
+}
+
+/// A GeoJSON object as it was read: only the members a map uses. Any other is passed over
+/// without being kept.
+#[derive(Default)]
+struct Node {
+    kind: Option<String>,
+    features: Option<Vec<Node>>,
+    /// `Some(None)` for a `null` geometry.
+    geometry: Option<Option<Box<Node>>>,
+    properties: Fields,
+    coordinates: Option<Coords>,
+    geometries: Option<Vec<Node>>,
+}
+
+type Fields = Vec<(Arc<str>, String)>;
+
+/// A geometry's coordinates as they nest, each position checked and counted as it's read.
+enum Coords {
+    Position(LonLat),
+    List(Vec<Coords>),
+}
+
+/// Reading a [`Node`], counting its positions in the count.
+struct NodeSeed<'c>(&'c Count);
+
+impl<'de> DeserializeSeed<'de> for NodeSeed<'_> {
+    type Value = Node;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for NodeSeed<'_> {
+    type Value = Node;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a GeoJSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
+        let mut node = Node::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "type" => node.kind = Some(map.next_value()?),
+                "features" => node.features = Some(map.next_value_seed(NodesSeed(self.0))?),
+                "geometries" => node.geometries = Some(map.next_value_seed(NodesSeed(self.0))?),
+                "geometry" => node.geometry = Some(map.next_value_seed(GeometrySeed(self.0))?),
+                "coordinates" => node.coordinates = Some(map.next_value_seed(CoordsSeed(self.0))?),
+                "properties" => node.properties = map.next_value_seed(FieldsSeed)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(node)
+    }
+}
+
+/// Reading a list of [`Node`]s.
+struct NodesSeed<'c>(&'c Count);
+
+impl<'de> DeserializeSeed<'de> for NodesSeed<'_> {
+    type Value = Vec<Node>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<Node>, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for NodesSeed<'_> {
+    type Value = Vec<Node>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a list of GeoJSON objects")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Node>, A::Error> {
+        let mut nodes = Vec::new();
+        while let Some(node) = seq.next_element_seed(NodeSeed(self.0))? {
+            nodes.push(node);
+        }
+        Ok(nodes)
+    }
+}
+
+/// Reading a feature's geometry, which may be `null`.
+struct GeometrySeed<'c>(&'c Count);
+
+impl<'de> DeserializeSeed<'de> for GeometrySeed<'_> {
+    type Value = Option<Box<Node>>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_option(self)
+    }
+}
+
+impl<'de> Visitor<'de> for GeometrySeed<'_> {
+    type Value = Option<Box<Node>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a geometry or null")
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        NodeSeed(self.0).deserialize(deserializer).map(|node| Some(Box::new(node)))
+    }
+}
+
+/// Reading coordinates, at any depth.
+struct CoordsSeed<'c>(&'c Count);
+
+impl<'de> DeserializeSeed<'de> for CoordsSeed<'_> {
+    type Value = Coords;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Coords, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+/// One thing in a list of coordinates: a number of a position, or a list further in.
+enum Element {
+    Number(f64),
+    Nested(Coords),
+}
+
+struct ElementSeed<'c>(&'c Count);
+
+impl<'de> DeserializeSeed<'de> for ElementSeed<'_> {
+    type Value = Element;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Element, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ElementSeed<'_> {
+    type Value = Element;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a number or a list of coordinates")
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Element, E> {
+        Ok(Element::Number(value))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Element, E> {
+        Ok(Element::Number(value as f64))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Element, E> {
+        Ok(Element::Number(value as f64))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Element, A::Error> {
+        CoordsSeed(self.0).visit_seq(seq).map(Element::Nested)
+    }
+}
+
+impl<'de> Visitor<'de> for CoordsSeed<'_> {
+    type Value = Coords;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("coordinates")
+    }
+
+    /// A list of numbers is a position: longitude, latitude, and any height, which is left out.
+    /// A list of lists is a list. Nothing else is coordinates.
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Coords, A::Error> {
+        let (mut numbers, mut first) = (0usize, [0.0; 2]);
+        let mut nested = Vec::new();
+        while let Some(element) = seq.next_element_seed(ElementSeed(self.0))? {
+            match element {
+                Element::Number(number) if nested.is_empty() => {
+                    if let Some(slot) = first.get_mut(numbers) {
+                        *slot = number;
+                    }
+                    numbers += 1;
+                }
+                Element::Nested(coords) if numbers == 0 => nested.push(coords),
+                _ => return Err(de::Error::custom("numbers and lists mixed")),
+            }
+        }
+        if numbers == 0 {
+            return Ok(Coords::List(nested));
+        }
+        if numbers < 2 {
+            return Err(de::Error::custom("a position of one number"));
+        }
+        let point = place(first[0], first[1]).map_err(|_| de::Error::custom("off the globe"))?;
+        self.0.take(1).map_err(|_| de::Error::custom("over the budget"))?;
+        Ok(Coords::Position(point))
+    }
+}
+
+/// Reading a feature's properties, in the order the file gives them.
+struct FieldsSeed;
+
+impl<'de> DeserializeSeed<'de> for FieldsSeed {
+    type Value = Fields;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Fields, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for FieldsSeed {
+    type Value = Fields;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("properties or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Fields, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+        let mut fields = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let raw: Box<RawValue> = map.next_value()?;
+            if let Some(text) = field_text(raw.get()) {
+                fields.push((Arc::from(key), text));
+            }
+        }
+        Ok(fields)
+    }
+}
+
+/// A property's value as text: a string as it says, a number as written, `true` or `false`, and
+/// an object or array as compact JSON, as written. `null` is no value.
+fn field_text(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    match raw.as_bytes().first() {
+        Some(b'"') => serde_json::from_str(raw).ok(),
+        _ if raw == "null" => None,
+        Some(b'{' | b'[') => Some(compact(raw)),
+        _ => Some(raw.to_string()),
+    }
+}
+
+/// JSON text without the blank space between its parts: strings are left as they are.
+fn compact(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in raw.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c.is_ascii_whitespace() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A feature's shapes, sorted by kind.
@@ -278,7 +563,7 @@ struct Parts {
 
 impl Parts {
     /// A feature for each kind of shape there is, each with `fields`.
-    fn into_features(self, fields: &[(String, String)], out: &mut Vec<Feature>) {
+    fn into_features(self, fields: &[(Arc<str>, String)], out: &mut Vec<Feature>) {
         let shapes = [
             (!self.points.is_empty()).then_some(Shape::Points(self.points)),
             (!self.lines.is_empty()).then_some(Shape::Lines(self.lines)),
@@ -288,68 +573,44 @@ impl Parts {
     }
 }
 
-fn read_feature(value: &Value, count: &mut Count, out: &mut Vec<Feature>) -> Result<(), LeftOut> {
-    let fields: Vec<(String, String)> = match value.get("properties") {
-        Some(Value::Object(properties)) => {
-            properties.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), as_text(value))).collect()
-        }
-        _ => Vec::new(),
-    };
-    match value.get("geometry") {
-        None | Some(Value::Null) => Ok(()),
-        Some(geometry) => {
-            let mut parts = Parts::default();
-            read_geometry(geometry, count, &mut parts)?;
-            parts.into_features(&fields, out);
-            Ok(())
-        }
+/// The features of the GeoJSON feature `node`: none if its geometry is `null`.
+fn feature_of(node: Node, out: &mut Vec<Feature>) -> Result<(), LeftOut> {
+    if let Some(Some(geometry)) = node.geometry {
+        let mut parts = Parts::default();
+        geometry_of(*geometry, &mut parts)?;
+        parts.into_features(&node.properties, out);
+    }
+    Ok(())
+}
+
+fn list(coords: Coords) -> Result<Vec<Coords>, LeftOut> {
+    match coords {
+        Coords::List(list) => Ok(list),
+        Coords::Position(_) => Err(LeftOut::NotThatKind),
     }
 }
 
-/// A property as text: a number as written, `true` or `false`, and an object or array as compact
-/// JSON.
-fn as_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn coordinates(value: &Value) -> Result<&Vec<Value>, LeftOut> {
-    value.get("coordinates").and_then(Value::as_array).ok_or(LeftOut::NotThatKind)
-}
-
-fn list(value: &Value) -> Result<&Vec<Value>, LeftOut> {
-    value.as_array().ok_or(LeftOut::NotThatKind)
-}
-
-/// A GeoJSON position: longitude, latitude, and any height, which is left out.
-fn position(value: &Value) -> Result<LonLat, LeftOut> {
-    match list(value)?.as_slice() {
-        [lon, lat, ..] => place(lon.as_f64().ok_or(LeftOut::NotThatKind)?, lat.as_f64().ok_or(LeftOut::NotThatKind)?),
-        _ => Err(LeftOut::NotThatKind),
-    }
-}
-
-fn positions(value: &Value) -> Result<Vec<LonLat>, LeftOut> {
-    list(value)?.iter().map(position).collect()
+fn positions(coords: Coords) -> Result<Vec<LonLat>, LeftOut> {
+    list(coords)?
+        .into_iter()
+        .map(|coords| match coords {
+            Coords::Position(point) => Ok(point),
+            Coords::List(_) => Err(LeftOut::NotThatKind),
+        })
+        .collect()
 }
 
 /// A line, if it has at least two points: one of fewer is skipped.
-fn line(value: &Value, count: &mut Count) -> Result<Option<Vec<LonLat>>, LeftOut> {
-    let points = positions(value)?;
-    if points.len() < 2 {
-        return Ok(None);
-    }
-    count.take(points.len())?;
-    Ok(Some(points))
+fn line(coords: Coords) -> Result<Option<Vec<LonLat>>, LeftOut> {
+    let points = positions(coords)?;
+    Ok((points.len() >= 2).then_some(points))
 }
 
 /// A polygon's rings, leaving out any of fewer than three points; and if that's its outer ring,
 /// the whole polygon.
-fn polygon(value: &Value, count: &mut Count) -> Result<Option<Vec<Vec<LonLat>>>, LeftOut> {
+fn polygon(coords: Coords) -> Result<Option<Vec<Vec<LonLat>>>, LeftOut> {
     let mut rings = Vec::new();
-    for (index, ring) in list(value)?.iter().enumerate() {
+    for (index, ring) in list(coords)?.into_iter().enumerate() {
         let points = positions(ring)?;
         if points.len() >= 3 {
             rings.push(points);
@@ -357,49 +618,36 @@ fn polygon(value: &Value, count: &mut Count) -> Result<Option<Vec<Vec<LonLat>>>,
             return Ok(None);
         }
     }
-    if rings.is_empty() {
-        return Ok(None);
-    }
-    count.take(rings.iter().map(Vec::len).sum())?;
-    Ok(Some(rings))
+    Ok((!rings.is_empty()).then_some(rings))
 }
 
-fn read_geometry(value: &Value, count: &mut Count, parts: &mut Parts) -> Result<(), LeftOut> {
-    match type_of(value)? {
-        "Point" => {
+fn geometry_of(node: Node, parts: &mut Parts) -> Result<(), LeftOut> {
+    let kind = node.kind.ok_or(LeftOut::NotThatKind)?;
+    if kind == "GeometryCollection" {
+        for geometry in node.geometries.ok_or(LeftOut::NotThatKind)? {
+            geometry_of(geometry, parts)?;
+        }
+        return Ok(());
+    }
+    let coords = node.coordinates.ok_or(LeftOut::NotThatKind)?;
+    match kind.as_str() {
+        "Point" => match coords {
+            Coords::Position(point) => parts.points.push(point),
             // An empty point is no point.
-            if !coordinates(value)?.is_empty() {
-                let point = position(value.get("coordinates").ok_or(LeftOut::NotThatKind)?)?;
-                count.take(1)?;
-                parts.points.push(point);
-            }
-        }
-        "MultiPoint" => {
-            let points = positions(value.get("coordinates").ok_or(LeftOut::NotThatKind)?)?;
-            count.take(points.len())?;
-            parts.points.extend(points);
-        }
-        "LineString" => {
-            coordinates(value)?;
-            parts.lines.extend(line(&value["coordinates"], count)?);
-        }
+            Coords::List(list) if list.is_empty() => {}
+            Coords::List(_) => return Err(LeftOut::NotThatKind),
+        },
+        "MultiPoint" => parts.points.extend(positions(coords)?),
+        "LineString" => parts.lines.extend(line(coords)?),
         "MultiLineString" => {
-            for each in coordinates(value)? {
-                parts.lines.extend(line(each, count)?);
+            for each in list(coords)? {
+                parts.lines.extend(line(each)?);
             }
         }
-        "Polygon" => {
-            coordinates(value)?;
-            parts.polygons.extend(polygon(&value["coordinates"], count)?);
-        }
+        "Polygon" => parts.polygons.extend(polygon(coords)?),
         "MultiPolygon" => {
-            for each in coordinates(value)? {
-                parts.polygons.extend(polygon(each, count)?);
-            }
-        }
-        "GeometryCollection" => {
-            for geometry in value.get("geometries").and_then(Value::as_array).ok_or(LeftOut::NotThatKind)? {
-                read_geometry(geometry, count, parts)?;
+            for each in list(coords)? {
+                parts.polygons.extend(polygon(each)?);
             }
         }
         _ => return Err(LeftOut::NotThatKind),
@@ -421,7 +669,7 @@ enum Item {
 struct Open {
     item: Item,
     depth: usize,
-    fields: Vec<(String, String)>,
+    fields: Fields,
 }
 
 /// The point a GPX element's `lat` and `lon` give: one without them isn't GPX.
@@ -438,15 +686,17 @@ fn gpx_point(element: &BytesStart) -> Result<LonLat, LeftOut> {
 /// point for each waypoint, each with its `name`, `desc` and `type`. A document type, which could
 /// bring in other files or define entities, makes it not GPX; and only XML's own entities are
 /// read.
-fn read_gpx(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
+fn read_gpx(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
     let text = std::str::from_utf8(bytes).map_err(|_| LeftOut::NotThatKind)?;
     let mut reader = Reader::from_str(text);
     let mut features = Vec::new();
     let mut depth = 0usize;
     let mut has_root = false;
     let mut open: Option<Open> = None;
+    // The names of the fields, made once for the whole file.
+    let names: [Arc<str>; 3] = ["name", "desc", "type"].map(Arc::from);
     // A field being read: its name, how deep it is, and its text so far.
-    let mut field: Option<(String, usize, String)> = None;
+    let mut field: Option<(Arc<str>, usize, String)> = None;
     loop {
         let event = reader.read_event().map_err(|_| LeftOut::NotThatKind)?;
         let (element, ends) = match event {
@@ -513,7 +763,8 @@ fn read_gpx(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
                 let child = depth == *at + 1;
                 match (item, name) {
                     (_, b"name" | b"desc" | b"type") if child && field.is_none() => {
-                        field = Some((String::from_utf8_lossy(name).into_owned(), depth, String::new()));
+                        let key = names.iter().find(|key| key.as_bytes() == name).expect("one of the three");
+                        field = Some((key.clone(), depth, String::new()));
                     }
                     (Item::Track(_, segment @ None), b"trkseg") if child => *segment = Some(Vec::new()),
                     (Item::Track(_, Some(segment)), b"trkpt") if depth == *at + 2 => {
@@ -539,7 +790,7 @@ fn read_gpx(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
 
 /// What ends with the element `name` at `depth`: a field, a track's segment, or an item, which
 /// becomes a feature if it has a shape.
-fn ended(name: &[u8], depth: usize, open: &mut Option<Open>, field: &mut Option<(String, usize, String)>, features: &mut Vec<Feature>) {
+fn ended(name: &[u8], depth: usize, open: &mut Option<Open>, field: &mut Option<(Arc<str>, usize, String)>, features: &mut Vec<Feature>) {
     if field.as_ref().is_some_and(|(_, at, _)| *at == depth) {
         let (key, _, text) = field.take().expect("asked above");
         if let Some(open) = open {
@@ -580,13 +831,15 @@ fn number(cell: &str) -> Option<f64> {
 /// The features of a CSV file: a point for each row, from its `lat` and `lon` columns, whatever
 /// their case, or `latitude` and `longitude`, or `lng`. Every other column is a field. A row whose
 /// latitude or longitude isn't a number is skipped.
-fn read_csv(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
+fn read_csv(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
     let text = std::str::from_utf8(bytes).map_err(|_| LeftOut::NotThatKind)?;
     let mut records = CsvRecords::new(text, MOST_COLUMNS);
     let header = match records.next() {
         None => return Err(LeftOut::NoLatLon),
         Some(record) => record.map_err(|_| LeftOut::NotThatKind)?,
     };
+    // Each title made once, and shared by every row's fields.
+    let titles: Vec<Arc<str>> = header.iter().map(|title| Arc::from(title.as_str())).collect();
     let column = |names: &[&str]| header.iter().position(|title| names.iter().any(|name| title.eq_ignore_ascii_case(name)));
     let (Some(lat), Some(lon)) = (column(&["lat", "latitude"]), column(&["lon", "lng", "longitude"])) else {
         return Err(LeftOut::NoLatLon);
@@ -599,12 +852,12 @@ fn read_csv(bytes: &[u8], count: &mut Count) -> Result<Vec<Feature>, LeftOut> {
         };
         let point = place(x, y)?;
         count.take(1)?;
-        let fields = header
+        let fields = titles
             .iter()
-            .zip(&row)
+            .zip(row)
             .enumerate()
             .filter(|(index, _)| *index != lat && *index != lon)
-            .map(|(_, (title, cell))| (title.clone(), cell.clone()))
+            .map(|(_, (title, cell))| (title.clone(), cell))
             .collect();
         features.push(Feature { shape: Shape::Points(vec![point]), fields });
     }

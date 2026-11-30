@@ -22,7 +22,7 @@ use slides_format::{
 };
 use toolkit::{ComponentSchema, Theme};
 
-use crate::added_files::{self, FileKind, MAX_ADDED_BYTES, NotAdded, Placed, talk_uses};
+use crate::added_files::{self, FileKind, NotAdded, Placed, talk_uses};
 use crate::clipboard::{CopiedFile, MAX_CLIPBOARD_FILES, MAX_CLIPBOARD_FILES_BYTES, PastedFile, PastedFiles};
 use crate::export::ExportInput;
 use crate::history::{History, RunId, one_edit};

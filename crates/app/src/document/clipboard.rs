@@ -329,8 +329,8 @@ impl Document {
                     return copied;
                 }
                 // A large file is carried by where it lies: see `Document::large_for_copy`.
-                let copyable = crate::clipboard::pasted_kind(&path).is_some_and(|kind| !kind.is_large())
-                    && files.len(&path).is_some_and(|len| len <= MAX_ADDED_BYTES as u64)
+                let copyable = crate::clipboard::pasted_kind(&path)
+                    .is_some_and(|kind| !kind.is_large() && files.len(&path).is_some_and(|len| len <= kind.max_bytes()))
                     && guarded(|| talk_uses(&talk, files, &path)).unwrap_or(false);
                 let Some(bytes) = copyable.then(|| files.read(&path)).flatten() else {
                     continue;

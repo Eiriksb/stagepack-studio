@@ -21,7 +21,9 @@ syntect = { version = "5", default-features = false, features = ["default-fancy"
 taffy = "=0.15.0"
 resvg = "=0.46.0"
 svgtypes = "=0.16.2"
-serde_json = { workspace = true }
+serde = { workspace = true }
+# `raw_value` keeps a map's GeoJSON properties as written: their order and their numbers.
+serde_json = { workspace = true, features = ["raw_value"] }
 zip = { version = "=9.5.0", default-features = false, features = ["deflate"] }
 unicode-segmentation = "=1.13.3"
 # The script type of cosmic-text's fallback lists, at the version it uses.

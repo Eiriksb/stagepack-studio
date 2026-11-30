@@ -470,16 +470,17 @@ fn pasted_large(file: JsonFile) -> Option<PastedLarge> {
 }
 
 /// `file` as a paste takes it, if its path is one [`pasted_kind`] gives a kind and its bytes are
-/// base64 of no more than [`MAX_ADDED_BYTES`] that hold that kind of file: a picture the engine
-/// reads, UTF-8 data, a terminal recording, a component's source the check lets be built, or a
-/// WebAssembly module.
+/// base64 of no more than [`MAX_ADDED_BYTES`], or for map data the most it may hold, that hold
+/// that kind of file: a picture the engine reads, UTF-8 data or map data, a terminal recording, a
+/// component's source the check lets be built, or a WebAssembly module.
 fn pasted_file(file: JsonFile) -> Option<PastedFile> {
     let kind = pasted_kind(&file.path)?;
-    if stated_len(&file.bytes) > MAX_ADDED_BYTES.saturating_add(3) {
+    let most = if kind == FileKind::MapData { kind.max_bytes() as usize } else { MAX_ADDED_BYTES };
+    if stated_len(&file.bytes) > most.saturating_add(3) {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(file.bytes.as_bytes()).ok()?;
-    if bytes.len() > MAX_ADDED_BYTES {
+    if bytes.len() > most {
         return None;
     }
     let fits = match kind {

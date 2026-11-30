@@ -580,6 +580,21 @@ pub fn talk_uses(talk: &Talk, files: &dyn TalkFiles, path: &str) -> bool {
 /// anything but a file, can't be read; nor can a file that holds more than
 /// [`MAX_ADDED_BYTES`], which is looked at before it's read and again as it is.
 pub(crate) fn read_outside(path: &Path) -> Result<Vec<u8>, NotAdded> {
+    read_outside_up_to(path, MAX_ADDED_BYTES as u64, NotAdded::TooLarge)
+}
+
+/// The bytes of the file at `path`, outside any talk, to add to it as a file of `kind`: as
+/// [`read_outside`] reads them, but up to the most that kind may hold, which for map data is more.
+pub(crate) fn read_outside_as(path: &Path, kind: FileKind) -> Result<Vec<u8>, NotAdded> {
+    match kind {
+        FileKind::MapData => read_outside_up_to(path, kind.max_bytes(), NotAdded::MapDataTooLarge),
+        _ => read_outside(path),
+    }
+}
+
+/// The bytes of the file at `path`, outside any talk, if it holds no more than `most`: one that
+/// holds more is `too_large`.
+fn read_outside_up_to(path: &Path, most: u64, too_large: NotAdded) -> Result<Vec<u8>, NotAdded> {
     // Asked first, as opening a named pipe waits until something writes to it.
     let metadata = std::fs::metadata(path).map_err(|_| NotAdded::Unreadable)?;
     if !metadata.is_file() {
@@ -598,14 +613,14 @@ pub(crate) fn read_outside(path: &Path) -> Result<Vec<u8>, NotAdded> {
     if !opened.is_file() {
         return Err(NotAdded::Unreadable);
     }
-    if opened.len() > MAX_ADDED_BYTES as u64 {
-        return Err(NotAdded::TooLarge);
+    if opened.len() > most {
+        return Err(too_large);
     }
     let mut bytes = Vec::new();
     // Bounded, in case the file grows while it is read.
-    file.take(MAX_ADDED_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| NotAdded::Unreadable)?;
-    if bytes.len() > MAX_ADDED_BYTES {
-        return Err(NotAdded::TooLarge);
+    file.take(most + 1).read_to_end(&mut bytes).map_err(|_| NotAdded::Unreadable)?;
+    if bytes.len() as u64 > most {
+        return Err(too_large);
     }
     Ok(bytes)
 }
