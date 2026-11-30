@@ -63,3 +63,21 @@ These are the runs after the final review's fixes (commit c1ba626), on 2026-11-3
 
 ## The final review
 
+
+The final review of the whole branch found two Important problems and ten smaller ones. All were fixed in one wave (commits c1ba626 and b1b5869), and a scoped re-review found all twelve addressed and nothing new above a minor:
+
+- **A panel could grow without bound.** Its title was the label field's whole value, and field names were not cut. One click on a feature with a huge field could ask for gigabytes. Now the title is one line cut to 80 characters, field names are cut to 40, and a panel is at most 1024 units tall × scale. A last `…` line stands for the lines it drops.
+- **Points had no per-frame bound.** A million points held about 232 MB of marks in each frame of each window. Now a point's place is 8 bytes, held within `MAP_POINT_BUDGET` (32 MB). Past it, each band works the places out again. A million points peak at 8 MB.
+- **Smaller fixes:**
+  - The drop sentence names map files.
+  - The guide, `features.md` and this record now match the code on fields past 64, unreadable style files, *Set view*, and what `check` says.
+  - The example's field is `area`.
+  - An export no longer counts a map with no `src` as a picture.
+  - The draw pool counts only the threads that started.
+
+Left as they are, and recorded:
+
+- Polygon and line marks are about 232 bytes each. They are bounded only by the 1M-vertex cap, so about 116 MB in a frame for a map of 250,000 tiny polygons. This is real, but nothing in H3 builds on it. Making the marks smaller is a follow-up.
+- A value that is mostly newlines can fill a panel by itself, leaving only the title and `…`. The panel stays bounded.
+- Some test-only engine functions are public: `draw_map_within`, `draw_map_holding`, `set_map_draw_threads`, `unwrapped_lon` and `label_boxes`.
+- About fifty other minors from the tasks' reviews. The final review judged that they can wait.
