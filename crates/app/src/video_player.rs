@@ -131,6 +131,9 @@ pub(crate) enum Placed {
     /// device pixels of that scale, as a layer is, for the layer placed at `for_rect`: one moved
     /// since is shown moved as far.
     Drawn { x: i32, y: i32, width: u32, height: u32, scale: f32, for_rect: Rect },
+    /// Stretched to the rectangle given with it, as for `Rect`, but showing only within `clip`, in
+    /// slide units: a map's last frame moved as the map has since, inside its box.
+    Clipped { clip: Rect },
 }
 
 /// The picture of a video shown, in the window's image type.

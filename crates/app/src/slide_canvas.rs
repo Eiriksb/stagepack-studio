@@ -86,6 +86,10 @@ struct MapOver {
     /// The panel wanted, and the panel shown with where it is on the slide.
     panel_wanted: Option<(PanelAsk, (f32, f32))>,
     shown: Option<Shown>,
+    /// The view the frame shown is of, and where it shows now: moved, as the map has moved
+    /// since, while a newer frame is to come.
+    shown_view: Option<MapView>,
+    frame_at: Option<(Rect, bool)>,
     panel: Option<(Shown, Rect)>,
 }
 
@@ -190,6 +194,8 @@ pub struct SlideCanvas {
     /// How many frames and panels of maps have been made to show, and released, in all.
     maps_made: usize,
     maps_released: Rc<Cell<usize>>,
+    /// Whether the maps last asked the window for another frame.
+    maps_wanted: bool,
     /// The terminal recordings playing over their layers.
     replays: Vec<Replay>,
     /// Pictures of recordings no longer shown, which the next paint releases.
@@ -868,6 +874,8 @@ impl SlideCanvas {
                         asked: None,
                         panel_wanted: None,
                         shown: None,
+                        shown_view: None,
+                        frame_at: None,
                         panel: None,
                     });
                     changed = true;
@@ -889,6 +897,22 @@ impl SlideCanvas {
             self.retired_maps.extend(over.panel.take().map(|(shown, _)| shown.image));
         }
         cx.notify();
+    }
+
+    /// Where the frame the map of layer `layer` shows is laid on the slide now, if it's drawn live
+    /// and has one: over its box, or moved as the map has since, while a newer is to come.
+    #[doc(hidden)]
+    pub fn map_frame_rect(&self, layer: usize) -> Option<Rect> {
+        let over = self.maps.iter().find(|over| over.layer == layer)?;
+        over.shown.as_ref()?;
+        Some(over.frame_at.map_or(over.map.on.rect, |(at, _)| at))
+    }
+
+    /// Whether any map drawn here wants the window to draw again soon: flying, or waiting for a
+    /// frame or a panel.
+    #[doc(hidden)]
+    pub fn maps_want_frames(&self) -> bool {
+        self.maps_wanted
     }
 
     /// Where the map of layer `layer` was seen from as the window last drew it, if it's drawn live.
@@ -913,13 +937,25 @@ impl SlideCanvas {
     /// Takes in the frames and panels of maps that have come, asks for the next of each whose look
     /// has changed, and asks the window for another frame while any flies or waits for a frame.
     fn advance_maps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scale) = self.scale.filter(|_| !self.maps.is_empty()) else { return };
+        let Some(scale) = self.scale.filter(|_| !self.maps.is_empty()) else {
+            self.maps_wanted = false;
+            return;
+        };
         let now = cx.background_executor().now();
         let mut wanted = false;
         for over in &mut self.maps {
-            if let Some(shown) = over.runner.newest() {
+            if let Some((shown, view)) = over.runner.newest() {
                 self.maps_made += 1;
                 self.retired_maps.extend(over.shown.replace(shown).map(|had| had.image));
+                over.shown_view = Some(view);
+            }
+            // One whose drawing has ended shows its still again, and asks for nothing more.
+            if over.runner.is_dead() {
+                self.retired_maps.extend(over.shown.take().map(|shown| shown.image));
+                self.retired_maps.extend(over.panel.take().map(|(shown, _)| shown.image));
+                over.shown_view = None;
+                over.frame_at = None;
+                continue;
             }
             let on = &over.map.on;
             let (w, h, frame_scale) = frame_size(on.rect, scale);
@@ -945,6 +981,14 @@ impl SlideCanvas {
                 }
             }
             let view = over.state.view_at(now);
+            // The frame shown, moved and scaled to where the map is now, until the next comes.
+            over.frame_at = over.shown_view.and_then(|drawn| {
+                if on.rotate != 0.0 {
+                    return Some((on.rect, false));
+                }
+                let moved = crate::map_view::moved_frame(on.rect, drawn, view)?;
+                Some((moved, moved != on.rect))
+            });
             let look = MapLook { view, hidden: &over.state.hidden, highlight: &over.state.highlight, scale: frame_scale };
             let same = over.asked.as_ref().is_some_and(|asked| {
                 asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
@@ -956,6 +1000,7 @@ impl SlideCanvas {
             let panel_coming = over.panel_wanted.is_some() && over.panel.is_none();
             wanted |= over.state.is_moving(now) || over.runner.waiting() || panel_coming;
         }
+        self.maps_wanted = wanted;
         if wanted {
             window.request_animation_frame();
         }
@@ -1300,7 +1345,10 @@ impl SlideCanvas {
                 .iter()
                 .filter(|over| over.layer == index)
                 .flat_map(|over| {
-                    let frame = over.shown.clone().map(|shown| (shown, over.map.on.rect));
+                    let frame = over.shown.clone().map(|shown| match over.frame_at {
+                        Some((at, true)) => (Shown { placed: Placed::Clipped { clip: over.map.on.rect }, ..shown }, at),
+                        _ => (shown, over.map.on.rect),
+                    });
                     // The panel over the map, a picture of its own, once the map's frame shows.
                     let panel = over.shown.as_ref().and(over.panel.clone());
                     frame.into_iter().chain(panel)
@@ -1416,7 +1464,19 @@ fn paint_sprites(
         }
         // A video playing over the layer, where the layer is and moving as it does.
         for (shown, rect) in over {
+            let mut clip_to = slide;
             let place = match shown.placed {
+                Placed::Clipped { clip } => {
+                    let clip = Bounds {
+                        origin: slide.origin + point(px(clip.x * unit + offset_x * width), px((clip.y + offset_y) * unit)),
+                        size: size(px(clip.w * unit), px(clip.h * unit)),
+                    };
+                    clip_to = slide.intersect(&clip);
+                    Bounds {
+                        origin: slide.origin + point(px(rect.x * unit + offset_x * width), px((rect.y + offset_y) * unit)),
+                        size: size(px(rect.w * unit), px(rect.h * unit)),
+                    }
+                }
                 Placed::Rect => Bounds {
                     origin: slide.origin
                         + point(
@@ -1440,7 +1500,7 @@ fn paint_sprites(
                 }
             };
             window
-                .paint_image(slide, place, Corners::default(), shown.image, 0, false)
+                .paint_image(clip_to, place, Corners::default(), shown.image, 0, false)
                 .ok();
         }
         // The frame of the terminal that has the keys, 3 pixels wide, turned with its box.

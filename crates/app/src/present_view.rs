@@ -706,7 +706,7 @@ impl Presentation {
                     if here.aim != aim {
                         here.aim = aim;
                         if let (Some(state), Some(read)) = (&mut here.state, &read) {
-                            state.fly_to(read.aimed(aim), now);
+                            state.fly_to(read.aimed(aim), now, false);
                         }
                     }
                     if here.state.is_none()

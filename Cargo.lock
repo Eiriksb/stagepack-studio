@@ -7325,6 +7325,7 @@ dependencies = [
  "unicode-script",
  "unicode-segmentation",
  "wat",
+ "zeno",
  "zip",
 ]
 

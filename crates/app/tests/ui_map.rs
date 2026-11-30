@@ -10,18 +10,18 @@ mod typing;
 mod show;
 
 use std::ops::Range;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollDelta, ScrollEvent, TestAppContext, point, px,
 };
 use gpui_kit::test::TestWindowExt as _;
-use slides_engine::{FolderFiles, MapView, Moment};
+use slides_engine::{FolderFiles, MapView, Moment, Rect};
 use stagepack_studio::addons::fetch::requests_for_test;
 use stagepack_studio::export::{ExportInput, ExportKind, run_export};
-use stagepack_studio::map_view::MapShowState;
+use stagepack_studio::map_view::{self, MapShowState};
 use stagepack_studio::slide_canvas::SlideCanvas;
 
 use show::{Rehearsal, rehearse, render, until_in};
@@ -70,15 +70,21 @@ fn map_talk(attrs: &str) -> String {
     )
 }
 
-/// The talk `source`, with `data` as `assets/places.geojson`, opened in a window and rehearsed.
-fn rehearse_map(cx: &mut TestAppContext, source: &str, data: &[u8]) -> (Typing, Rehearsal) {
+/// Taken by each test, one at a time: some hold back or fail every runner's frames.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The talk `source`, with `data` as `assets/places.geojson`, opened in a window and rehearsed,
+/// this test alone among this file's while it's held.
+fn rehearse_map(cx: &mut TestAppContext, source: &str, data: &[u8]) -> (Typing, Rehearsal, MutexGuard<'static, ()>) {
+    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    map_view::hold_frames_for_tests(false);
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("slides.md"), source).unwrap();
     std::fs::create_dir_all(folder.path().join("assets")).unwrap();
     std::fs::write(folder.path().join("assets/places.geojson"), data).unwrap();
     let typing = open_folder(cx, folder, None);
     let show = rehearse(&typing, cx);
-    (typing, show)
+    (typing, show, alone)
 }
 
 /// Where the map's tag is written in the talk.
@@ -197,7 +203,7 @@ fn same_view(a: MapView, b: MapView) -> bool {
 
 #[gpui_kit::test]
 fn a_click_on_the_map_does_not_advance_and_just_outside_does(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     click(&show, cx, ON_NOTHING);
     assert_eq!(show.counter(cx), "1 / 2", "a click on the map is the map's");
@@ -207,7 +213,7 @@ fn a_click_on_the_map_does_not_advance_and_just_outside_does(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_drag_pans_and_its_release_neither_advances_nor_opens_the_panel(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     let canvas = show.canvas(cx);
@@ -226,7 +232,7 @@ fn a_drag_pans_and_its_release_neither_advances_nor_opens_the_panel(cx: &mut Tes
 
 #[gpui_kit::test]
 fn a_small_move_is_no_drag_and_the_release_opens_the_panel(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     let canvas = show.canvas(cx);
@@ -241,7 +247,7 @@ fn a_small_move_is_no_drag_and_the_release_opens_the_panel(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn a_drag_that_ends_outside_the_map_does_not_advance(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     let canvas = show.canvas(cx);
@@ -252,7 +258,7 @@ fn a_drag_that_ends_outside_the_map_does_not_advance(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_wheel_zooms_about_the_pointer_within_0_and_20(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     let canvas = show.canvas(cx);
@@ -278,7 +284,7 @@ fn the_wheel_zooms_about_the_pointer_within_0_and_20(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_click_on_a_feature_highlights_it_and_opens_its_panel(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     click(&show, cx, ON_THE_SQUARE);
@@ -298,7 +304,7 @@ fn a_click_on_a_feature_highlights_it_and_opens_its_panel(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn a_click_on_empty_map_closes_the_panel(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     click(&show, cx, ON_THE_SQUARE);
@@ -314,7 +320,7 @@ fn a_click_on_empty_map_closes_the_panel(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_pan_closes_the_panel_but_keeps_the_highlight(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     click(&show, cx, ON_THE_SQUARE);
@@ -330,7 +336,7 @@ const VIEWS: &str = "views=\"10 20 4; -10 -20 5 30\"";
 
 #[gpui_kit::test]
 fn a_click_step_flies_to_the_next_view_in_one_second(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(VIEWS), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(VIEWS), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
     let canvas = show.canvas(cx);
@@ -351,7 +357,7 @@ fn a_click_step_flies_to_the_next_view_in_one_second(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn going_back_before_the_first_view_flies_to_the_start(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(VIEWS), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(VIEWS), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
     let canvas = show.canvas(cx);
@@ -368,7 +374,7 @@ fn going_back_before_the_first_view_flies_to_the_start(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn a_pan_in_the_presenter_window_shows_in_the_audience_window(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
     let presenter = presenter_canvas(&show, cx);
@@ -383,7 +389,7 @@ fn a_pan_in_the_presenter_window_shows_in_the_audience_window(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn leaving_the_slide_and_coming_back_starts_the_map_afresh(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let source = map_source(&typing, cx);
     let canvas = show.canvas(cx);
@@ -402,7 +408,7 @@ fn leaving_the_slide_and_coming_back_starts_the_map_afresh(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn images_held_stay_flat_after_600_pan_frames(cx: &mut TestAppContext) {
-    let (typing, show) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let canvas = show.canvas(cx);
     let drawn_before = cx.read(|cx| show.show.read(cx).map_frames_drawn_for_tests());
@@ -472,17 +478,17 @@ fn a_million_vertex_map_keeps_the_window_answering(cx: &mut TestAppContext) {
     let source = format!(
         "<Map src=\"assets/places.geojson\" center=\"0 0\" zoom=\"1\" x=\"{MAP_X}\" y=\"{MAP_Y}\" w=\"{MAP_W}\" h=\"{MAP_H}\" />\n\n---\n\n# Two\n"
     );
-    let (typing, show) = rehearse_map(cx, &source, &many_lines(1000, 1000));
+    let (typing, show, _alone) = rehearse_map(cx, &source, &many_lines(1000, 1000));
     until_live(&show, &typing, cx, 600);
     let canvas = show.canvas(cx);
     let drawn_before = cx.read(|cx| show.show.read(cx).map_frames_drawn_for_tests());
     let start = at(&canvas, ON_NOTHING, cx);
     down(cx, show.audience, start);
     // Each drag dispatched and its frame drawn without waiting for the map's thread.
-    let mut times = Vec::new();
+    let (mut times, mut walls) = (Vec::new(), Vec::new());
     for frame in 1..=60 {
         let to = start + point(px(-(frame as f32) * 3.0), px(0.0));
-        let began = thread_time();
+        let (began, began_wall) = (thread_time(), Instant::now());
         cx.update_window(show.audience, |_, window, cx| {
             let event = MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() };
             window.dispatch_event(event.to_platform_input(), cx);
@@ -490,11 +496,16 @@ fn a_million_vertex_map_keeps_the_window_answering(cx: &mut TestAppContext) {
         })
         .unwrap();
         times.push(thread_time() - began);
+        walls.push(began_wall.elapsed());
     }
     up(cx, show.audience, start);
     let most = *times.iter().max().unwrap();
     eprintln!("the window's thread for a drag on a million-vertex map: most {most:?}, times {times:?}");
     assert!(most < Duration::from_millis(8), "{most:?}");
+    // And on the clock on the wall, so that a window that waited for the map's thread would show.
+    let most_wall = *walls.iter().max().unwrap();
+    eprintln!("on the wall: most {most_wall:?}");
+    assert!(most_wall <= Duration::from_millis(50), "{most_wall:?}");
     // And the map's thread drew it meanwhile, or does soon.
     let drew = until_in(cx, &show.windows(), 120, |cx| cx.read(|cx| show.show.read(cx).map_frames_drawn_for_tests()) > drawn_before);
     assert!(drew, "the map's frames are drawn on its own thread");
@@ -504,7 +515,7 @@ fn a_million_vertex_map_keeps_the_window_answering(cx: &mut TestAppContext) {
 fn opening_presenting_panning_and_exporting_go_online_for_nothing(cx: &mut TestAppContext) {
     let before = requests_for_test();
     let source = map_talk("basemap=\"streets\" online=\"true\"");
-    let (typing, show) = rehearse_map(cx, &source, places().as_bytes());
+    let (typing, show, _alone) = rehearse_map(cx, &source, places().as_bytes());
     until_live(&show, &typing, cx, 30);
     let canvas = show.canvas(cx);
     drag(cx, show.audience, &canvas, ON_NOTHING, (ON_NOTHING.0 - 100.0, ON_NOTHING.1), 5);
@@ -518,4 +529,91 @@ fn opening_presenting_panning_and_exporting_go_online_for_nothing(cx: &mut TestA
     }
     assert_eq!(requests_for_test(), before, "nothing went online");
     assert_eq!(requests_for_test(), 0);
+}
+
+fn frame_rect(canvas: &Entity<SlideCanvas>, layer: usize, cx: &TestAppContext) -> Option<Rect> {
+    cx.read(|cx| canvas.read(cx).map_frame_rect(layer))
+}
+
+#[gpui_kit::test]
+fn a_pan_moves_the_last_frame_before_the_new_one_arrives(cx: &mut TestAppContext) {
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let layer = map_layer(&typing, cx);
+    let canvas = show.canvas(cx);
+    let map = Rect { x: MAP_X, y: MAP_Y, w: MAP_W, h: MAP_H };
+    assert_eq!(frame_rect(&canvas, layer, cx), Some(map));
+    let before = cx.read(|cx| canvas.read(cx).map_pictures()[0].0.clone()).unwrap();
+    // The map's thread draws, but its frames are held back.
+    map_view::hold_frames_for_tests(true);
+    let (from, to) = (ON_NOTHING, (ON_NOTHING.0 - 120.0, ON_NOTHING.1 + 40.0));
+    drag(cx, show.audience, &canvas, from, to, 6);
+    render(cx, show.audience);
+    let moved = frame_rect(&canvas, layer, cx).unwrap();
+    let still = cx.read(|cx| canvas.read(cx).map_pictures()[0].0.clone()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &still), "no newer frame has come");
+    let slack = 1.5 / unit(&canvas, cx);
+    assert!((moved.x - (MAP_X - 120.0)).abs() <= slack && (moved.y - (MAP_Y + 40.0)).abs() <= slack, "the last frame moves with the map: {moved:?}");
+    assert_eq!((moved.w, moved.h), (MAP_W, MAP_H));
+    // The wheel scales it about the pointer.
+    wheel(cx, show.audience, at(&canvas, ON_THE_SQUARE, cx), 4.0);
+    render(cx, show.audience);
+    let zoomed = frame_rect(&canvas, layer, cx).unwrap();
+    assert!((zoomed.w - 2.0 * MAP_W).abs() < 0.01 && (zoomed.h - 2.0 * MAP_H).abs() < 0.01, "{zoomed:?}");
+    // Once the new frame comes, it shows over the box again.
+    map_view::hold_frames_for_tests(false);
+    let back = until_in(cx, &show.windows(), 30, |cx| frame_rect(&canvas, layer, cx) == Some(map));
+    assert!(back, "the new frame shows in place");
+}
+
+#[gpui_kit::test]
+fn a_runner_that_dies_stops_asking_for_frames(cx: &mut TestAppContext) {
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk(""), places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let canvas = show.canvas(cx);
+    map_view::fail_next_frame_for_tests();
+    drag(cx, show.audience, &canvas, ON_NOTHING, (ON_NOTHING.0 - 60.0, ON_NOTHING.1), 3);
+    let settled = until_in(cx, &[show.audience], 30, |cx| {
+        cx.read(|cx| {
+            let canvas = canvas.read(cx);
+            canvas.map_pictures()[0].0.is_none() && !canvas.maps_want_frames()
+        })
+    });
+    assert!(settled, "its still shows, and the window asks for no more frames");
+    // A while later it still asks for none.
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        render(cx, show.audience);
+        assert!(!cx.read(|cx| canvas.read(cx).maps_want_frames()));
+    }
+    // The other window's runner is another, and its map still draws.
+    let presenter = presenter_canvas(&show, cx);
+    assert!(cx.read(|cx| presenter.read(cx).map_pictures()[0].0.is_some()));
+}
+
+#[gpui_kit::test]
+fn a_map_with_enter_keeps_its_state_while_entering(cx: &mut TestAppContext) {
+    let (typing, show, _alone) = rehearse_map(cx, &map_talk("click=\"1\" enter=\"fly-up\""), places().as_bytes());
+    let source = map_source(&typing, cx);
+    show.press(cx, "right");
+    // Read without the clock moving, so that it's still entering.
+    let began = Instant::now();
+    while state(&show, &source, cx).is_none() {
+        assert!(began.elapsed() < Duration::from_secs(30), "the map is read");
+        for window in show.windows() {
+            render(cx, window);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    click(&show, cx, ON_THE_SQUARE);
+    assert_eq!(state(&show, &source, cx).unwrap().highlight, vec![(0, 0)]);
+    for _ in 0..6 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        for window in show.windows() {
+            render(cx, window);
+        }
+        let kept = state(&show, &source, cx).expect("it keeps its state");
+        assert_eq!(kept.highlight, vec![(0, 0)], "{kept:?}");
+    }
+    assert_eq!(show.counter(cx), "1 / 2");
 }

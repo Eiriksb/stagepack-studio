@@ -6,6 +6,9 @@
 //! come each time it draws. Until the first comes, the slide's still of the map shows.
 
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(feature = "test-hooks")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -69,12 +72,15 @@ impl MapShowState {
         self.flight = None;
     }
 
-    /// Flies to `to` from where it is at `now`, its panel closing.
-    pub(crate) fn fly_to(&mut self, to: MapView, now: Instant) {
+    /// Flies to `to` from where it is at `now`: its panel closing, as for a click step, or kept
+    /// if `keep_panel`, for one the same action has just opened.
+    pub(crate) fn fly_to(&mut self, to: MapView, now: Instant, keep_panel: bool) {
         let from = self.view_at(now);
         self.flight = Some((from, to, now));
         self.view = to;
-        self.panel = None;
+        if !keep_panel {
+            self.panel = None;
+        }
     }
 
     /// Moves it as a drag of `dx` by `dy` slide units across its box, `on`, does: the place under
@@ -216,6 +222,25 @@ fn fields_of(data: MapData) -> Vec<(String, Vec<Feature>)> {
         .collect()
 }
 
+/// Whether a test has the next frame drawn fail, as a draw that panics would.
+#[cfg(feature = "test-hooks")]
+static FAIL_NEXT_FRAME: AtomicBool = AtomicBool::new(false);
+/// Whether a test holds back the frames drawn, as a slow computer would.
+#[cfg(feature = "test-hooks")]
+static HOLD_FRAMES: AtomicBool = AtomicBool::new(false);
+
+/// Has the next frame any runner draws fail, as a draw that panics would.
+#[cfg(feature = "test-hooks")]
+pub fn fail_next_frame_for_tests() {
+    FAIL_NEXT_FRAME.store(true, Ordering::SeqCst);
+}
+
+/// Holds back every runner's frames, once drawn, until let go of.
+#[cfg(feature = "test-hooks")]
+pub fn hold_frames_for_tests(held: bool) {
+    HOLD_FRAMES.store(held, Ordering::SeqCst);
+}
+
 /// How many frames of maps have been drawn, by every runner, in all.
 static FRAMES_DRAWN: AtomicUsize = AtomicUsize::new(0);
 
@@ -249,7 +274,7 @@ enum Ask {
 }
 
 enum Answer {
-    Frame(u64, Shown),
+    Frame(u64, MapView, Shown),
     Panel(PanelAsk, Arc<RenderImage>, (u32, u32)),
 }
 
@@ -264,6 +289,8 @@ pub struct MapRunner {
     answered: u64,
     /// The panel that came last, if one has since it was taken.
     panel: Option<(PanelAsk, Arc<RenderImage>, (u32, u32))>,
+    /// Whether its thread has ended, or never began: it draws nothing more.
+    dead: bool,
 }
 
 impl MapRunner {
@@ -275,7 +302,7 @@ impl MapRunner {
             .name("map drawer".into())
             .spawn(move || run(&map, &asked, &answer))
             .ok();
-        MapRunner { asks, answers, asked: 0, answered: 0, panel: None }
+        MapRunner { asks, answers, asked: 0, answered: 0, panel: None, dead: false }
     }
 
     /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box.
@@ -290,19 +317,28 @@ impl MapRunner {
         self.asks.send(Ask::Panel(ask)).ok();
     }
 
-    /// The newest frame that has come since this was last asked, if one has.
-    pub(crate) fn newest(&mut self) -> Option<Shown> {
+    /// The newest frame that has come since this was last asked, if one has, and the view it's of.
+    pub(crate) fn newest(&mut self) -> Option<(Shown, MapView)> {
         let mut newest = None;
         loop {
             match self.answers.try_recv() {
-                Ok(Answer::Frame(number, shown)) => {
+                Ok(Answer::Frame(number, view, shown)) => {
                     self.answered = number;
-                    newest = Some(shown);
+                    newest = Some((shown, view));
                 }
                 Ok(Answer::Panel(ask, image, size)) => self.panel = Some((ask, image, size)),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return newest,
+                Err(TryRecvError::Empty) => return newest,
+                Err(TryRecvError::Disconnected) => {
+                    self.dead = true;
+                    return newest;
+                }
             }
         }
+    }
+
+    /// Whether its thread has ended, or never began, so that it draws nothing more.
+    pub fn is_dead(&self) -> bool {
+        self.dead
     }
 
     /// The panel that came last, once [`Self::newest`] has looked.
@@ -310,9 +346,9 @@ impl MapRunner {
         self.panel.take()
     }
 
-    /// Whether a frame asked for is still to come.
+    /// Whether a frame asked for is still to come: never once its thread has ended.
     pub fn waiting(&self) -> bool {
-        self.answered < self.asked
+        !self.dead && self.answered < self.asked
     }
 }
 
@@ -330,10 +366,11 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
         while let Ok(more) = asked.try_recv() {
             take(more);
         }
+        // A draw that panics ends the thread: the window sees it's gone, and shows the still.
         if let Some(ask) = panel
             && let Some((feature, title)) = map.panel_of(ask.feature)
         {
-            let pixmap = feature_panel(feature, &title, &map.theme, &mut fonts, ask.scale);
+            let Ok(pixmap) = catch_unwind(AssertUnwindSafe(|| feature_panel(feature, &title, &map.theme, &mut fonts, ask.scale))) else { return };
             let size = (pixmap.width(), pixmap.height());
             let image = Arc::new(RenderImage::new(vec![to_bgra_frame(&pixmap)]));
             if answer.send(Answer::Panel(ask, image, size)).is_err() {
@@ -342,10 +379,21 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
         }
         if let Some((number, ask)) = frame {
             let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale };
-            let pixmap = draw_map(&map.projected, &map.styles, &look, &map.theme, &mut fonts, ask.w, ask.h);
+            let drawn = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(feature = "test-hooks")]
+                if FAIL_NEXT_FRAME.swap(false, Ordering::SeqCst) {
+                    panic!("a test has this map's drawing fail");
+                }
+                draw_map(&map.projected, &map.styles, &look, &map.theme, &mut fonts, ask.w, ask.h)
+            }));
+            let Ok(pixmap) = drawn else { return };
             FRAMES_DRAWN.fetch_add(1, Ordering::SeqCst);
             let shown = shown(&pixmap, &map.on, ask.scale, &mut turned_from);
-            if answer.send(Answer::Frame(number, shown)).is_err() {
+            #[cfg(feature = "test-hooks")]
+            while HOLD_FRAMES.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if answer.send(Answer::Frame(number, ask.view, shown)).is_err() {
                 return;
             }
         }
@@ -397,4 +445,24 @@ pub(crate) fn panel_rect(rect: Rect, rotate: f32, at: (f32, f32), size: (u32, u3
     let (sin, cos) = rotate.to_radians().sin_cos();
     let (mx, my) = (rect.x + rect.w / 2.0 + dx * cos - dy * sin, rect.y + rect.h / 2.0 + dx * sin + dy * cos);
     Rect { x: mx - w / 2.0, y: my - h / 2.0, w, h }
+}
+
+/// Where a frame drawn of the view `drawn`, in a box at `rect`, shows the view `now`, on the slide:
+/// moved, and scaled about its middle, as the map has moved since. `None` where it can't be, as
+/// the map has turned since.
+pub(crate) fn moved_frame(rect: Rect, drawn: MapView, now: MapView) -> Option<Rect> {
+    let (drawn, now) = (drawn.cleaned(), now.cleaned());
+    if drawn == now {
+        return Some(rect);
+    }
+    if drawn.turn != now.turn {
+        return None;
+    }
+    let (w, h) = (f64::from(rect.w.max(1.0)), f64::from(rect.h.max(1.0)));
+    let mut corner = drawn.from_box((0.0, 0.0), w, h);
+    corner.0 += now.nearest_copy(corner.0);
+    let (x, y) = now.to_box(corner, w, h);
+    let scale = (now.zoom - drawn.zoom).exp2();
+    let moved = Rect { x: rect.x + x as f32, y: rect.y + y as f32, w: (w * scale) as f32, h: (h * scale) as f32 };
+    [moved.x, moved.y, moved.w, moved.h].iter().all(|n| n.is_finite()).then_some(moved)
 }

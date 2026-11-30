@@ -39,7 +39,7 @@ pub use maps::{
     MAP_BASEMAP_LATER, MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_TILT_LATER, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
     MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon,
     MAP_LABEL_SIZE, MAP_LINE_WIDTH, MAP_POINT_SIZE, MapLook, MapStyle, Projected, draw_map, feature_at, feature_panel, label_boxes, layer_styles, map_ground, map_style_unread, panel_lines, panel_place,
-    MapData, MapLayer, Shape, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large, most_geojson_objects_held, read_map_data,
+    MapData, MapLayer, Shape, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large, most_geojson_objects_held, read_map_data, set_map_draw_threads,
 };
 pub use native::*;
 pub use packed::*;

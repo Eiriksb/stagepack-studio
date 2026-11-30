@@ -4,11 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use slides_engine::{Basemap, Fonts, MapLook, MapOn, MapView, MemoryFiles, Projected, Rect, Shape, StyleAttrs, draw_map, layer_styles, map_bounds, read_map_data};
+use slides_engine::{Basemap, Fonts, MapLook, MapOn, MapView, MemoryFiles, Projected, Rect, Shape, StyleAttrs, draw_map, layer_styles, map_bounds, read_map_data, set_map_draw_threads};
 use toolkit::Theme;
 
-/// The most a 1080p frame of a 200,000-vertex map may take, its median of 30.
+/// The most a 1080p frame of a 200,000-vertex map may take, its median of 30, drawn on
+/// [`THREADS`] threads.
 const MOST: Duration = Duration::from_millis(16);
+/// How many threads the frame is timed on: a laptop's cores, not a workstation's.
+const THREADS: usize = 4;
 
 /// Made-up country shapes: `count` polygons of `sides` vertices each, in a grid over the world,
 /// each named, with a hole in every third.
@@ -103,21 +106,29 @@ fn a_200000_vertex_map_draws_a_1080p_frame_within_16_ms() {
     let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0 };
     // Once to shape its labels, as the first frame of a map does.
     draw_map(&projected, &styles, &look, &theme, &mut fonts, 1920, 1080);
-    let mut times: Vec<Duration> = (0..30)
-        .map(|frame| {
-            // Panning a little each frame, as a drag does.
-            let view = MapView { lon: view.lon + frame as f64 * 0.2, ..view };
-            let look = MapLook { view, ..look };
-            let began = Instant::now();
-            let pixmap = draw_map(&projected, &styles, &look, &theme, &mut fonts, 1920, 1080);
-            let took = began.elapsed();
-            assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
-            took
-        })
-        .collect();
-    times.sort();
-    let median = times[times.len() / 2];
-    eprintln!("a 1080p frame of a {vertices}-vertex map: median {median:?}, least {:?}, most {:?}", times[0], times[times.len() - 1]);
-    assert!(median <= MOST, "{median:?}");
+    let mut median = |threads: usize| {
+        set_map_draw_threads(threads);
+        let mut times: Vec<Duration> = (0..30)
+            .map(|frame| {
+                // Panning a little each frame, as a drag does.
+                let view = MapView { lon: view.lon + frame as f64 * 0.2, ..view };
+                let look = MapLook { view, ..look };
+                let began = Instant::now();
+                let pixmap = draw_map(&projected, &styles, &look, &theme, &mut fonts, 1920, 1080);
+                let took = began.elapsed();
+                assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
+                took
+            })
+            .collect();
+        times.sort();
+        eprintln!("a 1080p frame of a {vertices}-vertex map on {threads} threads: median {:?}, least {:?}, most {:?}", times[15], times[0], times[29]);
+        times[15]
+    };
+    // For the record: how it goes with fewer threads and more.
+    for threads in [1, 2, 8] {
+        median(threads);
+    }
+    let timed = median(THREADS);
+    set_map_draw_threads(0);
+    assert!(timed <= MOST, "{timed:?} on {THREADS} threads");
 }
-

@@ -7,10 +7,12 @@ use crate::{Basemap, MapOn, Rect, StyleAttrs};
 
 mod data;
 mod draw;
+mod pool;
 mod style;
 mod view;
 
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
+pub use pool::set_map_draw_threads;
 pub use draw::{MAP_LABEL_SIZE, MapLook, Projected, draw_map, feature_at, feature_panel, label_boxes, map_ground, panel_lines, panel_place};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;

@@ -30,6 +30,9 @@ unicode-segmentation = "=1.13.3"
 unicode-script = "=0.5.9"
 # Reading a map's GPX files. Already built for slides-pptx, at the version it uses.
 quick-xml = "=0.41.0"
+# Rasterising a map's polygons quickly, once a frame, into masks the bands lay. Already built
+# for cosmic-text (through swash), at the version it uses.
+zeno = "=0.3.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

@@ -711,3 +711,29 @@ fn a_still_is_not_drawn_on_the_layout_thread_when_files_cannot_be_shared() {
     assert!(deck.still_jobs().is_empty(), "nothing can make it aside");
     assert!(!deck.stills_coming(), "and nothing waits for it");
 }
+
+#[test]
+fn a_very_long_label_is_cut_and_bounded() {
+    let theme = Theme::default();
+    // Ten thousand characters, on many lines, as a hostile file might give.
+    let long: String = (0..10_000).map(|at| if at % 50 == 49 { "\\n".to_string() } else { "W".to_string() }).collect();
+    let json = format!(r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"name":"{long}"}},"geometry":{{"type":"Point","coordinates":[0,0]}}}}]}}"#);
+    let files = held(&[("assets/long.geojson", json.as_bytes())]);
+    let label = StyleAttrs { label: Some("name".to_string()), ..StyleAttrs::default() };
+    let on = map_on(&["assets/long.geojson"], label);
+    let data = read_map_data(&files, &on.srcs);
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let view = MapView { lat: 0.0, lon: 0.0, zoom: 2.0, turn: 0.0, tilt: 0.0 };
+    let mut fonts = Fonts::bundled_only();
+    let boxes = label_boxes(&projected, &styles, &look(view), &theme, &mut fonts, 960, 540);
+    assert_eq!(boxes.len(), 1);
+    let (_, _, w, h) = boxes[0];
+    // 80 characters at most, on one line.
+    assert!(w <= 80.0 * MAP_LABEL_SIZE, "{w}");
+    assert!(h <= 2.0 * MAP_LABEL_SIZE, "{h}");
+    // Drawn large, its picture is held to its most, and the frame is drawn.
+    let large = MapLook { view, hidden: &[], highlight: &[], scale: 8.0 };
+    let pixmap = draw_map(&projected, &styles, &large, &theme, &mut fonts, 1920, 1080);
+    assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
+}
