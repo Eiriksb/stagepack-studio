@@ -804,3 +804,43 @@ fn hidden_layers_survive_a_click_step_but_not_leaving_the_slide(cx: &mut TestApp
     until_live(&show, &typing, cx, 30);
     assert_eq!(state(&show, &source, cx).unwrap().hidden, vec![false], "leaving the slide shows it again");
 }
+
+#[gpui_kit::test]
+fn a_highlight_skips_features_in_hidden_layers(cx: &mut TestAppContext) {
+    let talk = button_talk("", &["do=\"hide\" value=\"places\"", "do=\"highlight\" value=\"name=Mill Pond\"", "do=\"fly-to\" value=\"name=Mill Pond\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    press_button(&show, cx, 0);
+    let hidden = state(&show, &source, cx).unwrap();
+    assert_eq!(hidden.hidden, vec![true]);
+    // Its only match is hidden: nothing lights, opens or flies.
+    for at in [1, 2] {
+        press_button(&show, cx, at);
+        assert_eq!(typing.status(cx).as_deref(), Some(slides_engine::MAP_NOTHING_MATCHES));
+        let after = state(&show, &source, cx).unwrap();
+        assert!(after.highlight.is_empty() && after.panel.is_none() && after.flight.is_none(), "{after:?}");
+        assert_eq!(after, hidden, "the map is left as it was");
+    }
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
+fn hiding_the_layer_with_the_open_panel_closes_it(cx: &mut TestAppContext) {
+    let talk = button_talk("", &["do=\"hide\" value=\"places\""]);
+    let (typing, show, _alone) = rehearse_map(cx, &talk, places().as_bytes());
+    until_live(&show, &typing, cx, 30);
+    let source = map_source(&typing, cx);
+    click(&show, cx, ON_THE_SQUARE);
+    assert_eq!(state(&show, &source, cx).unwrap().panel.map(|(feature, _)| feature), Some((0, 0)));
+    press_button(&show, cx, 0);
+    let hidden = state(&show, &source, cx).unwrap();
+    assert_eq!(hidden.hidden, vec![true]);
+    assert!(hidden.panel.is_none(), "its panel closes: {hidden:?}");
+    let (audience, presenter) = (show.canvas(cx), presenter_canvas(&show, cx));
+    let gone = until_in(cx, &show.windows(), 10, |cx| {
+        [&audience, &presenter].iter().all(|canvas| cx.read(|cx| canvas.read(cx).map_pictures()[0].1.is_none()))
+    });
+    assert!(gone, "its panel is gone from both windows");
+    assert_eq!(show.counter(cx), "1 / 2");
+}

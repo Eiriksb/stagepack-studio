@@ -133,9 +133,9 @@ impl MapShowState {
 
     /// Does what a button's `action` asks of it, `map`, at `now`, both windows seeing the same; or
     /// leaves it as it is and says why not.
-    /// - A highlight lights every feature whose field has the value, opens the first's panel, by
-    ///   it, and flies so they fit, unless they fit already.
-    /// - A flight to a view goes there; one to features fits them. Either closes the panel, as a
+    /// - A highlight lights every feature of a shown layer whose field has the value, opens the
+    ///   first's panel, by it, and flies so they fit, unless they fit already.
+    /// - A flight to a view goes there; one to features fits those of shown layers. Either closes the panel, as a
     ///   click step does, and keeps the highlight.
     /// - Showing, hiding or toggling acts on the layer as it's shown at the press. Hiding the layer
     ///   whose panel is open closes it.
@@ -143,7 +143,7 @@ impl MapShowState {
         let (w, h) = box_size(&map.on);
         match action {
             MapAction::Highlight { field, value } => {
-                let matches = map.matching(field, value);
+                let matches = map.matching(field, value, &self.hidden);
                 let first = *matches.first().ok_or(MAP_NOTHING_MATCHES)?;
                 let here = self.view_at(now);
                 if !map.projected.within(&matches, here, w, h)
@@ -161,7 +161,7 @@ impl MapShowState {
                 self.fly_to(*view, now, false);
             }
             MapAction::FlyToFeatures { field, value } => {
-                let matches = map.matching(field, value);
+                let matches = map.matching(field, value, &self.hidden);
                 let fits = map.projected.fitting(&matches, w, h, self.view_at(now).zoom).ok_or(MAP_NOTHING_MATCHES)?;
                 self.fly_to(fits, now, false);
             }
@@ -243,12 +243,14 @@ impl LoadedMap {
         self.fields.iter().position(|(layer, _)| layer == name)
     }
 
-    /// Every feature whose field `field` has the value `value`, as (layer, feature), in order.
-    pub fn matching(&self, field: &str, value: &str) -> Vec<(usize, usize)> {
+    /// Every feature whose field `field` has the value `value`, as (layer, feature), in order: only
+    /// those of layers shown, `hidden` saying which aren't, as a click finds only what's shown.
+    pub fn matching(&self, field: &str, value: &str, hidden: &[bool]) -> Vec<(usize, usize)> {
         let has = |feature: &Feature| feature.fields.iter().any(|(name, given)| &**name == field && given.trim() == value);
         self.fields
             .iter()
             .enumerate()
+            .filter(|(layer, _)| !hidden.get(*layer).copied().unwrap_or(false))
             .flat_map(|(layer, (_, features))| features.iter().enumerate().filter(move |(_, feature)| has(feature)).map(move |(at, _)| (layer, at)))
             .collect()
     }
