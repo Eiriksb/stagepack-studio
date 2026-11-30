@@ -2,12 +2,13 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use slides_engine::{BUTTON_ON_NOTHING, ButtonLayer, Enter, LayerTiming, ModelLayer, Moment, Rect, TerminalLayer, Transition, VideoLayer};
+use slides_engine::{BUTTON_ON_NOTHING, ButtonLayer, Enter, LayerTiming, MapAim, MapLayerRef, MapOn, ModelLayer, Moment, Rect, TerminalLayer, Transition, VideoLayer, map_aim};
 use toolkit::{Event, PointerKind};
 
 use crate::document::{Document, LargeOpen};
@@ -17,6 +18,7 @@ use crate::present::{
     WindowPlan, choose_windows, clock_text, layer_look, moment_time, slide_looks,
 };
 use crate::live_terminal::{LiveId, LiveTerminals, gives_keys_back};
+use crate::map_view::{LoadedMap, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box};
 use crate::model_view::{Aim, aim_at};
 use crate::replay::{Aim as ReplayAim, MOST_PLAYING, Replay, Source as ReplaySource};
 use crate::slide_canvas::{LivePlace, ModelLetGo, ScaleChanged, SlideCanvas, VideoLetGo, VideoOpened};
@@ -118,6 +120,24 @@ impl<V: 'static> ShowWindow<V> {
     }
 }
 
+/// How many maps read a show keeps at most, beyond those of the slide shown.
+const MAPS_KEPT: usize = 4;
+
+/// A map on the slide the show is on: where its tag is written, the place of its layer, its map,
+/// where its click step sends it, and what it keeps once it's read.
+struct MapHere {
+    source: Range<usize>,
+    layer: usize,
+    on: MapOn,
+    aim: MapAim,
+    state: Option<MapShowState>,
+}
+
+/// Sent when a press, a drag or the wheel changed what a map keeps: both windows draw it so.
+pub struct MapsChanged;
+
+impl EventEmitter<MapsChanged> for Presentation {}
+
 /// A running show: where it is, and what's moving. Its windows draw from this.
 pub struct Presentation {
     document: Entity<Document>,
@@ -142,6 +162,14 @@ pub struct Presentation {
     pressed: Option<(Range<usize>, PressedIn)>,
     /// What the interactive components of the slide the show is on keep, and what reached them.
     components: Components,
+    /// The maps of the slide the show is on, and what each keeps: the same in both windows, and
+    /// forgotten as the show leaves the slide.
+    maps: Vec<MapHere>,
+    /// The maps read for the show, the newest last, and the maps read or being read.
+    maps_read: Vec<Arc<LoadedMap>>,
+    maps_asked: Vec<MapOn>,
+    /// Whether the press held has panned a map, so that letting go of it picks nothing.
+    press_panned: bool,
     /// The tests' boxes, each on a slide by its place among the shown ones, and what reached them.
     #[cfg(feature = "test-hooks")]
     stand_ins: Vec<(usize, Rect)>,
@@ -195,6 +223,10 @@ impl Presentation {
             visits: 0,
             pressed: None,
             components: Components::default(),
+            maps: Vec::new(),
+            maps_read: Vec::new(),
+            maps_asked: Vec::new(),
+            press_panned: false,
             #[cfg(feature = "test-hooks")]
             stand_ins: Vec::new(),
             #[cfg(feature = "test-hooks")]
@@ -385,6 +417,7 @@ impl Presentation {
     /// Forgets what the components of the slide the show is on kept, and what reached them.
     fn forget_components(&mut self, cx: &mut Context<Self>) {
         interactive::forget(self, cx);
+        self.maps.clear();
     }
 
     /// The moment `time` seconds after the slide of `place` appeared, at its step: with the state
@@ -442,6 +475,7 @@ impl Presentation {
         }
         // What the slide's components kept, and what the deck draws them from, go with the show.
         interactive::forget(self, cx);
+        self.maps.clear();
         // What was started ends with the show.
         if let Some((workspace, live)) = self.owner.clone() {
             live.set_show_on(false);
@@ -579,6 +613,7 @@ impl Presentation {
     /// window has it until it's let go of. A component is sent it.
     fn press_on(&mut self, hit: Option<&InteractiveThing>, at: Option<Point<f32>>, window: PressedIn, cx: &mut Context<Self>) {
         self.pressed = hit.map(|thing| (thing.source.clone(), window));
+        self.press_panned = false;
         if let (Some(thing), Some(at)) = (hit, at) {
             self.send_pointer(thing, at, PointerKind::Down, cx);
         }
@@ -604,6 +639,14 @@ impl Presentation {
             // A terminal took the keys as it was pressed, and a model turns as it's dragged. A
             // component was told above.
             InteractiveKind::Terminal(_) | InteractiveKind::Model(_) | InteractiveKind::Component { .. } => {}
+            // A map picks what's under the press, unless it was dragged, which panned it.
+            InteractiveKind::Map(_) => {
+                if !self.press_panned
+                    && let Some(at) = at
+                {
+                    self.click_map(&source, at, cx);
+                }
+            }
             // A button acts, once, whichever window it was pressed in: both show what it did.
             InteractiveKind::Button => {
                 let Some(button) = self.button_here(&source, cx) else { return };
@@ -639,6 +682,137 @@ impl Presentation {
         self.pressed.as_ref().is_some_and(|(_, began)| *began == window)
     }
 
+    /// Follows the maps of the place the show is on: one there since it was come to keeps what it
+    /// has, and flies to where a click step sends it; one new to it starts at the view its step
+    /// gives, once it's read; one gone is forgotten. Both windows call this, and it does the same
+    /// for both.
+    pub(crate) fn show_maps(&mut self, cx: &mut Context<Self>) {
+        let place = self.session.place();
+        let now = cx.background_executor().now();
+        let moment = self.moment_at(place, self.time_at(now));
+        let maps: Vec<MapLayerRef> = self.document.update(cx, |document, _| {
+            let slide = document.shown_slide(place.slide);
+            document.maps_at(slide, moment)
+        });
+        let maps: Vec<(Range<usize>, MapLayerRef)> =
+            maps.into_iter().filter(|map| map.click.is_none_or(|click| click <= place.step)).filter_map(|map| Some((map.source.clone()?, map))).collect();
+        self.maps.retain(|here| maps.iter().any(|(source, map)| *source == here.source && map.on == here.on));
+        for (source, map) in maps {
+            let aim = map_aim(&map.on, place.step.saturating_sub(map.click.unwrap_or(0)) as usize);
+            let read = self.maps_read.iter().find(|read| read.on == map.on).cloned();
+            match self.maps.iter_mut().find(|here| here.source == source) {
+                Some(here) => {
+                    here.layer = map.layer;
+                    if here.aim != aim {
+                        here.aim = aim;
+                        if let (Some(state), Some(read)) = (&mut here.state, &read) {
+                            state.fly_to(read.aimed(aim), now);
+                        }
+                    }
+                    if here.state.is_none()
+                        && let Some(read) = &read
+                    {
+                        here.state = Some(MapShowState::at(read.aimed(aim), read.layers()));
+                    }
+                }
+                None => {
+                    let state = read.as_ref().map(|read| MapShowState::at(read.aimed(aim), read.layers()));
+                    if read.is_none() {
+                        self.read_map(map.on.clone(), cx);
+                    }
+                    self.maps.push(MapHere { source, layer: map.layer, on: map.on, aim, state });
+                }
+            }
+        }
+    }
+
+    /// Reads the map `on` on a background task, unless it's read or being read: the windows draw
+    /// it live once it is.
+    fn read_map(&mut self, on: MapOn, cx: &mut Context<Self>) {
+        if self.maps_asked.contains(&on) {
+            return;
+        }
+        self.maps_asked.push(on.clone());
+        let files = self.document.read(cx).files_for_export();
+        let theme = self.document.read(cx).theme();
+        let fonts = self.document.update(cx, |document, _| document.fonts_seed());
+        cx.spawn(async move |show, cx| {
+            let reading = on.clone();
+            let read = cx
+                .background_spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| LoadedMap::read(reading, &*files, theme, fonts))).ok() })
+                .await;
+            // One that couldn't be read stays asked, and shows its still.
+            let Some(read) = read else { return };
+            show.update(cx, |show, cx| {
+                show.maps_read.push(Arc::new(read));
+                // Only a few are kept: those of the slide shown, and the newest.
+                while show.maps_read.len() > MAPS_KEPT {
+                    let Some(at) = show.maps_read.iter().position(|read| !show.maps.iter().any(|here| here.on == read.on)) else { break };
+                    let gone = show.maps_read.remove(at);
+                    show.maps_asked.retain(|asked| *asked != gone.on);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The maps of the place the show is on that are read, and what each keeps, for the windows to
+    /// draw.
+    pub(crate) fn maps_shown(&self) -> Vec<MapShown> {
+        self.maps
+            .iter()
+            .filter_map(|here| {
+                let map = self.maps_read.iter().find(|read| read.on == here.on)?.clone();
+                Some(MapShown { source: here.source.clone(), layer: here.layer, map, state: here.state.clone()? })
+            })
+            .collect()
+    }
+
+    /// What the map whose tag is written at `source`, on the slide the show is on, keeps, once it's
+    /// read.
+    pub fn map_state(&self, source: &Range<usize>) -> Option<&MapShowState> {
+        self.maps.iter().find(|here| here.source == *source)?.state.as_ref()
+    }
+
+    /// The map at `source` and what it keeps, once it's read, with the map read.
+    fn map_here(&mut self, source: &Range<usize>) -> Option<(&MapOn, &mut MapShowState, Option<Arc<LoadedMap>>)> {
+        let here = self.maps.iter_mut().find(|here| here.source == *source)?;
+        let read = self.maps_read.iter().find(|read| read.on == here.on).cloned();
+        Some((&here.on, here.state.as_mut()?, read))
+    }
+
+    /// Pans the map at `source` as a drag of `dx` by `dy` slide units does. The press held is a
+    /// drag from now on.
+    fn pan_map(&mut self, source: &Range<usize>, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        self.press_panned = true;
+        let now = cx.background_executor().now();
+        let Some((on, state, _)) = self.map_here(source) else { return };
+        let on = on.clone();
+        state.pan(&on, dx, dy, now);
+        cx.emit(MapsChanged);
+    }
+
+    /// Zooms the map at `source` by `lines` of the wheel about `at` on the slide.
+    fn zoom_map(&mut self, source: &Range<usize>, at: Point<f32>, lines: f32, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some((on, state, _)) = self.map_here(source) else { return };
+        let on = on.clone();
+        state.zoom_about(&on, in_box(&on, (at.x, at.y)), f64::from(lines / WHEEL_LINES_PER_ZOOM), now);
+        cx.emit(MapsChanged);
+    }
+
+    /// A click at `at` on the slide on the map at `source`: it highlights what's there and opens its
+    /// panel, or, over nothing, closes it.
+    fn click_map(&mut self, source: &Range<usize>, at: Point<f32>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some((on, state, Some(read))) = self.map_here(source) else { return };
+        let at = in_box(on, (at.x, at.y));
+        state.click(&read, at, now);
+        cx.emit(MapsChanged);
+    }
+
     /// Whether the slide the show is on moves, and so needs drawing anew as time passes.
     fn slide_moves(&self, cx: &mut App) -> bool {
         let slide = self.session.place().slide;
@@ -659,6 +833,11 @@ impl Presentation {
     /// What reached the tests' boxes, first to last.
     pub fn stand_in_presses(&self) -> &[StandInPress] {
         &self.stand_in_presses
+    }
+
+    /// How many frames of maps have been drawn, off the windows' threads, in all.
+    pub fn map_frames_drawn_for_tests(&self) -> usize {
+        crate::map_view::frames_drawn()
     }
 
     /// What the components of the slide the show is on keep, and what reached them.
@@ -983,6 +1162,58 @@ fn window_root(
         })
 }
 
+/// A press on a map in one of the show's windows: the map, where the press began and where the
+/// pointer last was, in the window, and whether it's moved far enough to pan it.
+#[derive(Clone)]
+struct MapDrag {
+    source: Range<usize>,
+    from: Point<Pixels>,
+    last: Point<Pixels>,
+    panning: bool,
+}
+
+impl MapDrag {
+    /// The press on `hit`, at `position`, if `hit` is a map.
+    fn on(hit: Option<&InteractiveThing>, position: Point<Pixels>) -> Option<MapDrag> {
+        let thing = hit.filter(|thing| matches!(thing.kind, InteractiveKind::Map(_)))?;
+        Some(MapDrag { source: thing.source.clone(), from: position, last: position, panning: false })
+    }
+
+    /// The pointer held down moved to `position` in the window whose canvas is `canvas`: once it's
+    /// [`PAN_AFTER_PIXELS`] from where it began it pans the map, from there. Says whether it did.
+    fn moved(&mut self, position: Point<Pixels>, canvas: &Entity<SlideCanvas>, show: &Entity<Presentation>, cx: &mut App) -> bool {
+        if !self.panning {
+            let (dx, dy) = (f32::from(position.x - self.from.x), f32::from(position.y - self.from.y));
+            if dx.hypot(dy) < PAN_AFTER_PIXELS {
+                return false;
+            }
+            self.panning = true;
+        }
+        let (Some(from), Some(to)) = (slide_point(canvas, self.last, cx), slide_point(canvas, position, cx)) else { return true };
+        self.last = position;
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        if dx != 0.0 || dy != 0.0 {
+            show.update(cx, |show, cx| show.pan_map(&self.source, dx, dy, cx));
+        }
+        true
+    }
+}
+
+/// The maps of the show's place, as the show keeps them, drawn on `canvas`.
+fn draw_maps(show: &Entity<Presentation>, canvas: &Entity<SlideCanvas>, cx: &mut App) {
+    let maps = show.read(cx).maps_shown();
+    canvas.update(cx, |canvas, cx| canvas.show_maps(maps, cx));
+}
+
+/// The wheel turned by `lines` at `position` over `hit`: if it's a map, it zooms about there.
+fn wheel_map(show: &Entity<Presentation>, canvas: &Entity<SlideCanvas>, hit: Option<&InteractiveThing>, position: Point<Pixels>, lines: f32, cx: &mut App) -> bool {
+    let Some(thing) = hit.filter(|thing| matches!(thing.kind, InteractiveKind::Map(_))) else { return false };
+    if let Some(at) = slide_point(canvas, position, cx) {
+        show.update(cx, |show, cx| show.zoom_map(&thing.source, at, lines, cx));
+    }
+    true
+}
+
 /// The slide, filling its window, with nothing but black around it.
 pub struct AudienceView {
     show: Entity<Presentation>,
@@ -1011,6 +1242,8 @@ pub struct AudienceView {
     turn_drag: Option<(ModelLayer, Point<Pixels>, bool)>,
     /// Whether the press last let go of turned a model, so that it's no click of the show's.
     turned: bool,
+    /// A press on a map, which pans it once it's dragged.
+    map_drag: Option<MapDrag>,
     /// The place whose terminal recordings were last played, which tells a click back from one on,
     /// and whether it was come to going back: so it stays until the place changes.
     replayed_at: Option<Place>,
@@ -1038,7 +1271,7 @@ pub struct AudienceView {
     pointer_wait: Option<Task<()>>,
     rehearsing: bool,
     focus_handle: FocusHandle,
-    _watching: [Subscription; 9],
+    _watching: [Subscription; 10],
 }
 
 impl AudienceView {
@@ -1067,6 +1300,8 @@ impl AudienceView {
             // A save let go of the file of a model being read: it's read again once that's done.
             cx.subscribe(&current, |this, _, _: &ModelLetGo, cx| this.show_place(cx)),
             cx.subscribe(&leaving, |this, _, _: &ModelLetGo, cx| this.show_place(cx)),
+            // A press, a drag or the wheel changed a map: this window draws it so.
+            cx.subscribe(&show, |this, show, _: &MapsChanged, cx| draw_maps(&show, &this.current, cx)),
         ];
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -1084,6 +1319,7 @@ impl AudienceView {
             models_of: None,
             turn_drag: None,
             turned: false,
+            map_drag: None,
             replayed_at: None,
             replayed_back: false,
             ready: Vec::new(),
@@ -1468,8 +1704,9 @@ impl AudienceView {
         // A button under it looks pressed.
         cx.notify();
         self.turned = false;
-        // Only a model in front of everything else under the pointer turns.
+        // Only a model in front of everything else under the pointer turns, and a map pans.
         self.turn_drag = self.model_in_front(hit.as_ref()).map(|model| (model, event.position, false));
+        self.map_drag = MapDrag::on(hit.as_ref(), event.position);
     }
 
     /// The model `hit` is, if the interactive thing in front under the pointer is one.
@@ -1493,6 +1730,12 @@ impl AudienceView {
                 self.show.update(cx, |show, cx| show.let_go(None, at, PressedIn::Audience, cx));
             }
             self.end_turn(cx);
+            self.map_drag = None;
+            return;
+        }
+        if let Some(mut drag) = self.map_drag.take() {
+            self.turned |= drag.moved(event.position, &self.current, &self.show, cx);
+            self.map_drag = Some(drag);
             return;
         }
         let Some((model, from, moved)) = self.turn_drag.clone() else { return };
@@ -1517,6 +1760,7 @@ impl AudienceView {
         let at = slide_point(&self.current, position, cx);
         self.show.update(cx, |show, cx| show.let_go(over.as_ref(), at, PressedIn::Audience, cx));
         self.end_turn(cx);
+        self.map_drag = None;
         cx.notify();
     }
 
@@ -1538,6 +1782,9 @@ impl AudienceView {
             && let Some(at) = slide_point(&self.current, event.position, cx)
         {
             self.show.update(cx, |show, cx| show.send_pointer(thing, at, PointerKind::Wheel { dy: steps }, cx));
+            return;
+        }
+        if wheel_map(&self.show, &self.current, hit.as_ref(), event.position, steps, cx) {
             return;
         }
         let Some(model) = self.model_in_front(hit.as_ref()) else { return };
@@ -1583,6 +1830,8 @@ impl AudienceView {
         self.drawn_time = time;
         self.play_videos(&document, place, time, cx);
         self.show_models(&document, place, time, cx);
+        self.show.update(cx, |show, cx| show.show_maps(cx));
+        draw_maps(&self.show, &self.current, cx);
         self.play_recordings(&document, place, time, cx);
         self.ready_next(&document, cx);
         if let Some((arrival, _)) = arrival {
@@ -1638,6 +1887,7 @@ impl AudienceView {
                 canvas.set_layers(Vec::new(), cx);
                 canvas.stop_videos(cx);
                 canvas.stop_models(cx);
+                canvas.stop_maps(cx);
                 canvas.stop_recordings(cx);
                 canvas.clear_live(cx);
             }
@@ -1760,9 +2010,11 @@ pub struct PresenterView {
     /// Where the pointer is in the window, and the interactive thing it was last drawn over.
     pointer: Option<Point<Pixels>>,
     hovered: Option<Range<usize>>,
+    /// A press on a map, which pans it once it's dragged.
+    map_drag: Option<MapDrag>,
     rehearsing: bool,
     focus_handle: FocusHandle,
-    _watching: [Subscription; 3],
+    _watching: [Subscription; 4],
     _clock: Task<()>,
 }
 
@@ -1783,6 +2035,7 @@ impl PresenterView {
             cx.subscribe(&upcoming, |this, _, _: &ScaleChanged, cx| {
                 this.show_place(cx)
             }),
+            cx.subscribe(&show, |this, show, _: &MapsChanged, cx| draw_maps(&show, &this.current, cx)),
         ];
         let clock = cx.spawn(async move |this, cx| {
             loop {
@@ -1809,6 +2062,7 @@ impl PresenterView {
             things: Vec::new(),
             pointer: None,
             hovered: None,
+            map_drag: None,
             rehearsing,
             focus_handle,
             _watching: watching,
@@ -1852,6 +2106,8 @@ impl PresenterView {
         }
         let moment = show.moment_at(place, time);
         show_on(&self.current, &document, place, moment, cx);
+        self.show.update(cx, |show, cx| show.show_maps(cx));
+        draw_maps(&self.show, &self.current, cx);
         self.live_on = live_terminals_at(&document, place, moment, cx).0;
         self.things = interactive_things_at(&document, place, moment, cx);
         self.show.update(cx, |show, cx| show.take_answers(cx));
@@ -1916,6 +2172,7 @@ impl PresenterView {
         }
         let at = slide_point(&self.current, event.position, cx);
         self.show.update(cx, |show, cx| show.press_on(hit.as_ref(), at, PressedIn::Presenter, cx));
+        self.map_drag = MapDrag::on(hit.as_ref(), event.position);
         cx.notify();
     }
 
@@ -1928,8 +2185,14 @@ impl PresenterView {
             let over = self.thing_at(event.position, cx);
             self.show.update(cx, |show, cx| show.pointer_moved(over.as_ref(), at, PressedIn::Presenter, cx));
         }
-        if event.pressed_button != Some(MouseButton::Left) && self.show.read(cx).holds_press(PressedIn::Presenter) {
-            self.show.update(cx, |show, cx| show.let_go(None, at, PressedIn::Presenter, cx));
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.map_drag = None;
+            if self.show.read(cx).holds_press(PressedIn::Presenter) {
+                self.show.update(cx, |show, cx| show.let_go(None, at, PressedIn::Presenter, cx));
+            }
+        } else if let Some(mut drag) = self.map_drag.take() {
+            drag.moved(event.position, &self.current, &self.show, cx);
+            self.map_drag = Some(drag);
         }
         if self.thing_at(event.position, cx).map(|thing| thing.source) != self.hovered {
             cx.notify();
@@ -1942,16 +2205,22 @@ impl PresenterView {
         let over = self.thing_at(position, cx);
         let at = slide_point(&self.current, position, cx);
         self.show.update(cx, |show, cx| show.let_go(over.as_ref(), at, PressedIn::Presenter, cx));
+        self.map_drag = None;
         cx.notify();
     }
 
-    /// The wheel over an interactive component on the current slide is sent to it.
+    /// The wheel over an interactive component on the current slide is sent to it, and over a map
+    /// zooms it.
     fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         let steps = f32::from(event.delta.pixel_delta(window.line_height()).y) / f32::from(window.line_height());
-        let hit = self.thing_at(event.position, cx).filter(|thing| matches!(thing.kind, InteractiveKind::Component { .. }));
         if steps == 0.0 {
             return;
         }
+        let hit = self.thing_at(event.position, cx);
+        if wheel_map(&self.show, &self.current, hit.as_ref(), event.position, steps, cx) {
+            return;
+        }
+        let hit = hit.filter(|thing| matches!(thing.kind, InteractiveKind::Component { .. }));
         if let (Some(thing), Some(at)) = (hit, slide_point(&self.current, event.position, cx)) {
             self.show.update(cx, |show, cx| show.send_pointer(&thing, at, PointerKind::Wheel { dy: steps }, cx));
         }

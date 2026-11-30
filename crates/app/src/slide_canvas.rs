@@ -8,9 +8,11 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use slides_engine::{FontsSeed, Layer, ModelLayer, ModelOn, Rect, TerminalLayer, TerminalOn, VideoLayer, VideoOn, to_bgra_frame};
+use slides_engine::{MapLook, MapView};
 use slides_model::{CantDraw, View};
 
 use crate::document::LargeOpen;
+use crate::map_view::{MapRunner, MapShowState, MapShown, PanelAsk, frame_size, panel_rect};
 use crate::live_terminal::{GIVE_BACK_HINT, Look as LiveLook, PROGRAM_ENDED, Session};
 use crate::model_view::{self, Aim, Turner};
 use crate::present::{LayerLook, SlideLook};
@@ -70,6 +72,25 @@ struct Sprite {
 /// videos and models over it, each with where its layer is now, and the plain panel of a
 /// recording started over it that has no picture yet, with its box and how far it's turned.
 type RunSprite = (Sprite, f32, bool, Vec<(Shown, Rect)>, Option<(Rect, f32)>, Option<(Rect, f32)>);
+
+/// A map drawn live over its layer: the map, what the show keeps of it, its runner, what was
+/// last asked of it, and the frame and panel shown.
+struct MapOver {
+    layer: usize,
+    source: std::ops::Range<usize>,
+    map: Arc<crate::map_view::LoadedMap>,
+    state: MapShowState,
+    runner: MapRunner,
+    /// The frame last asked for, of what, and the view it was asked from.
+    asked: Option<crate::map_view::FrameAsk>,
+    /// The panel wanted, and the panel shown with where it is on the slide.
+    panel_wanted: Option<(PanelAsk, (f32, f32))>,
+    shown: Option<Shown>,
+    panel: Option<(Shown, Rect)>,
+}
+
+/// The live frame of a map drawn on a canvas, and its panel, if they show.
+pub type MapPictures = (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>);
 
 /// A live terminal over a layer of the slide: where it is, whether it has the keys, and the
 /// picture of its screen last taken. The session isn't kept alive by this.
@@ -162,6 +183,13 @@ pub struct SlideCanvas {
     models_released: Rc<Cell<usize>>,
     /// When the models' counts were last written out, and what they were then.
     models_counted: Option<(std::time::Instant, usize, usize)>,
+    /// The maps drawn live over their layers.
+    maps: Vec<MapOver>,
+    /// Frames and panels of maps no longer shown, which the next paint releases.
+    retired_maps: Vec<Arc<RenderImage>>,
+    /// How many frames and panels of maps have been made to show, and released, in all.
+    maps_made: usize,
+    maps_released: Rc<Cell<usize>>,
     /// The terminal recordings playing over their layers.
     replays: Vec<Replay>,
     /// Pictures of recordings no longer shown, which the next paint releases.
@@ -807,6 +835,132 @@ impl SlideCanvas {
         }
     }
 
+    /// Draws `maps` live over their layers, as the show keeps them: each not drawn yet is given a
+    /// runner, each drawn already takes what the show keeps of it now, and each drawn that isn't
+    /// among them stops, its still showing again.
+    pub fn show_maps(&mut self, maps: Vec<MapShown>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        self.maps.retain_mut(|over| {
+            let keep = maps.iter().any(|map| map.layer == over.layer && map.source == over.source && Arc::ptr_eq(&map.map, &over.map));
+            if !keep {
+                self.retired_maps.extend(over.shown.take().map(|shown| shown.image));
+                self.retired_maps.extend(over.panel.take().map(|(shown, _)| shown.image));
+                changed = true;
+            }
+            keep
+        });
+        for map in maps {
+            match self.maps.iter_mut().find(|over| over.layer == map.layer && over.source == map.source) {
+                Some(over) => {
+                    if over.state != map.state {
+                        over.state = map.state;
+                        changed = true;
+                    }
+                }
+                None => {
+                    let runner = MapRunner::new(map.map.clone());
+                    self.maps.push(MapOver {
+                        layer: map.layer,
+                        source: map.source,
+                        map: map.map,
+                        state: map.state,
+                        runner,
+                        asked: None,
+                        panel_wanted: None,
+                        shown: None,
+                        panel: None,
+                    });
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Stops drawing every map live: each shows its still again.
+    pub fn stop_maps(&mut self, cx: &mut Context<Self>) {
+        if self.maps.is_empty() {
+            return;
+        }
+        for mut over in std::mem::take(&mut self.maps) {
+            self.retired_maps.extend(over.shown.take().map(|shown| shown.image));
+            self.retired_maps.extend(over.panel.take().map(|(shown, _)| shown.image));
+        }
+        cx.notify();
+    }
+
+    /// Where the map of layer `layer` was seen from as the window last drew it, if it's drawn live.
+    pub fn map_look(&self, layer: usize) -> Option<MapView> {
+        self.maps.iter().find(|over| over.layer == layer)?.asked.as_ref().map(|asked| asked.view)
+    }
+
+    /// The live frame and the panel each map drawn here shows now, in the order they were started.
+    #[doc(hidden)]
+    pub fn map_pictures(&self) -> Vec<MapPictures> {
+        self.maps.iter().map(|over| (over.shown.as_ref().map(|shown| shown.image.clone()), over.panel.as_ref().map(|(shown, _)| shown.image.clone()))).collect()
+    }
+
+    /// How many images the window holds for this canvas: its layers', and the live pictures of
+    /// videos, models, maps and recordings given to it and not yet let go of.
+    #[doc(hidden)]
+    pub fn images_held_for_tests(&self) -> usize {
+        self.sprites.len() + (self.frames_made - self.frames_released.get()) + (self.models_made - self.models_released.get()) + (self.maps_made - self.maps_released.get())
+            + (self.replays_made - self.replays_released.get())
+    }
+
+    /// Takes in the frames and panels of maps that have come, asks for the next of each whose look
+    /// has changed, and asks the window for another frame while any flies or waits for a frame.
+    fn advance_maps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scale) = self.scale.filter(|_| !self.maps.is_empty()) else { return };
+        let now = cx.background_executor().now();
+        let mut wanted = false;
+        for over in &mut self.maps {
+            if let Some(shown) = over.runner.newest() {
+                self.maps_made += 1;
+                self.retired_maps.extend(over.shown.replace(shown).map(|had| had.image));
+            }
+            let on = &over.map.on;
+            let (w, h, frame_scale) = frame_size(on.rect, scale);
+            // The panel wanted, if one's open, and the one that came, if it's that one.
+            let wanted_panel = over.state.panel.map(|(feature, at)| (PanelAsk { feature, scale: frame_scale }, at));
+            if wanted_panel != over.panel_wanted {
+                self.retired_maps.extend(over.panel.take().map(|(shown, _)| shown.image));
+                over.panel_wanted = wanted_panel;
+                if let Some((ask, _)) = wanted_panel {
+                    over.runner.ask_panel(ask);
+                }
+            }
+            if let Some((ask, image, size)) = over.runner.take_panel() {
+                match over.panel_wanted {
+                    Some((wanted, at)) if wanted == ask => {
+                        let rect = panel_rect(on.rect, on.rotate, at, size, frame_scale);
+                        self.maps_made += 1;
+                        let shown = Shown { image, at: 0.0, placed: crate::video_player::Placed::Rect };
+                        self.retired_maps.extend(over.panel.replace((shown, rect)).map(|(had, _)| had.image));
+                    }
+                    // One no longer wanted was never shown.
+                    _ => {}
+                }
+            }
+            let view = over.state.view_at(now);
+            let look = MapLook { view, hidden: &over.state.hidden, highlight: &over.state.highlight, scale: frame_scale };
+            let same = over.asked.as_ref().is_some_and(|asked| {
+                asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
+            });
+            if !same {
+                over.runner.ask(&look, w, h);
+                over.asked = Some(crate::map_view::FrameAsk { view, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h });
+            }
+            let panel_coming = over.panel_wanted.is_some() && over.panel.is_none();
+            wanted |= over.state.is_moving(now) || over.runner.waiting() || panel_coming;
+        }
+        if wanted {
+            window.request_animation_frame();
+        }
+    }
+
     /// Plays the terminal recording `on`, over layer `layer`, from its start to `aim`, reading it
     /// and drawing it as `source` says, on a thread of its own. One that `stays` waits at
     /// its end to be sent back to a mark, as in the show; one that doesn't ends there, as in the
@@ -1141,6 +1295,17 @@ impl SlideCanvas {
                 .filter(|(_, turner)| turner.layer == index)
                 .filter_map(|(_, turner)| Some((turner.shown()?.clone(), turner.on.rect)))
                 .collect();
+            let map: Vec<(Shown, Rect)> = self
+                .maps
+                .iter()
+                .filter(|over| over.layer == index)
+                .flat_map(|over| {
+                    let frame = over.shown.clone().map(|shown| (shown, over.map.on.rect));
+                    // The panel over the map, a picture of its own, once the map's frame shows.
+                    let panel = over.shown.as_ref().and(over.panel.clone());
+                    frame.into_iter().chain(panel)
+                })
+                .collect();
             let replay: Vec<(Shown, Rect)> = self
                 .replays
                 .iter()
@@ -1159,8 +1324,8 @@ impl SlideCanvas {
             let panel = self.recording_panel(index);
             // A model drawn live, or a recording played, shows in place of its still, which would
             // show through around it.
-            let still = model.is_empty() && replay.is_empty() && live.is_empty() && panel.is_none();
-            let sprite = (sprite.clone(), look.offset_y, still, over.into_iter().chain(model).chain(replay).chain(live).collect(), panel, frame);
+            let still = model.is_empty() && map.is_empty() && replay.is_empty() && live.is_empty() && panel.is_none();
+            let sprite = (sprite.clone(), look.offset_y, still, over.into_iter().chain(model).chain(map).chain(replay).chain(live).collect(), panel, frame);
             match runs.last_mut() {
                 Some(run) if run.opacity == look.opacity => run.sprites.push(sprite),
                 _ => runs.push(Run {
@@ -1300,6 +1465,7 @@ impl Render for SlideCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.advance_videos(window, cx);
         self.advance_models(window, cx);
+        self.advance_maps(window, cx);
         self.advance_recordings(window);
         self.advance_live(window);
         let retired = std::mem::take(&mut self.retired);
@@ -1309,6 +1475,8 @@ impl Render for SlideCanvas {
         let models_released = self.models_released.clone();
         let replay_pictures = std::mem::take(&mut self.retired_replays);
         let replays_released = self.replays_released.clone();
+        let map_pictures = std::mem::take(&mut self.retired_maps);
+        let maps_released = self.maps_released.clone();
         let edge_color = self.framed.then(|| cx.theme().border);
         let this = cx.entity().downgrade();
         // A child of its own, as it has to happen even with no layer showing.
@@ -1329,6 +1497,10 @@ impl Render for SlideCanvas {
                 for image in replay_pictures {
                     window.drop_image(image).ok();
                     replays_released.set(replays_released.get() + 1);
+                }
+                for image in map_pictures {
+                    window.drop_image(image).ok();
+                    maps_released.set(maps_released.get() + 1);
                 }
                 if let Some((slide, scale)) = fit(area, window.scale_factor()) {
                     if let Some(color) = edge_color {

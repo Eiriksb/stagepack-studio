@@ -24,6 +24,7 @@ pub mod large_files;
 pub mod live_terminal;
 pub mod inspector;
 pub mod layout_picker;
+pub mod map_view;
 pub mod markdown_panel;
 pub mod model_view;
 pub mod notes_panel;

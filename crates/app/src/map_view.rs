@@ -1,0 +1,400 @@
+//! A map in the show: what's kept of it while its slide is shown, the same for both windows, and
+//! drawing its frames on a thread of its own.
+//!
+//! The window's thread never draws a map: each window's canvas has a [`MapRunner`] for each map on
+//! its slide, asks it for a frame whenever the map's look changes, and takes the newest that has
+//! come each time it draws. Until the first comes, the slide's still of the map shows.
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::RenderImage;
+use slides_engine::{
+    Feature, FontsSeed, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
+    layer_styles, map_bounds, picture_layer, read_map_data, to_bgra_frame,
+};
+use toolkit::Theme;
+
+use crate::model_view::picture_size;
+use crate::video_player::{Placed, Shown};
+
+/// How long a map takes to fly from one view to the next, in the show.
+pub const MAP_FLIGHT: Duration = Duration::from_secs(1);
+/// How many lines of the wheel zoom a map in by one level.
+pub const WHEEL_LINES_PER_ZOOM: f32 = 4.0;
+/// How far, in the window's pixels, a press on a map moves before it's a drag that pans it.
+pub const PAN_AFTER_PIXELS: f32 = 4.0;
+
+/// What a map in the show keeps while its slide is shown, the same in both windows: where it's
+/// seen from, or flying to, the flight it's on, from where to where and since when, which of its
+/// layers are hidden, which features are highlighted, as (layer, feature), and the feature whose
+/// panel is open with where it was clicked, in slide units from the corner of the map's box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapShowState {
+    pub view: MapView,
+    pub flight: Option<(MapView, MapView, Instant)>,
+    pub hidden: Vec<bool>,
+    pub highlight: Vec<(usize, usize)>,
+    pub panel: Option<((usize, usize), (f32, f32))>,
+}
+
+impl MapShowState {
+    /// A map with `layers` layers seen from `view`, nothing hidden, highlighted or open.
+    pub fn at(view: MapView, layers: usize) -> MapShowState {
+        MapShowState { view, flight: None, hidden: vec![false; layers], highlight: Vec::new(), panel: None }
+    }
+
+    /// Where it's seen from at `now`: on its way, while it flies.
+    pub fn view_at(&self, now: Instant) -> MapView {
+        match self.flight {
+            Some((from, to, began)) => {
+                let t = now.saturating_duration_since(began).as_secs_f64() / MAP_FLIGHT.as_secs_f64();
+                if t < 1.0 { MapView::between(from, to, t) } else { to }
+            }
+            None => self.view,
+        }
+    }
+
+    /// Whether it's flying at `now`.
+    pub fn is_moving(&self, now: Instant) -> bool {
+        self.flight.is_some_and(|(_, _, began)| now.saturating_duration_since(began) < MAP_FLIGHT)
+    }
+
+    /// Stops a flight where it is at `now`.
+    fn settle(&mut self, now: Instant) {
+        self.view = self.view_at(now);
+        self.flight = None;
+    }
+
+    /// Flies to `to` from where it is at `now`, its panel closing.
+    pub(crate) fn fly_to(&mut self, to: MapView, now: Instant) {
+        let from = self.view_at(now);
+        self.flight = Some((from, to, now));
+        self.view = to;
+        self.panel = None;
+    }
+
+    /// Moves it as a drag of `dx` by `dy` slide units across its box, `on`, does: the place under
+    /// the pointer stays under it. Its panel closes, and its highlight stays.
+    pub(crate) fn pan(&mut self, on: &MapOn, dx: f32, dy: f32, now: Instant) {
+        self.settle(now);
+        let (dx, dy) = unturned(on.rotate, dx, dy);
+        let (w, h) = box_size(on);
+        let middle = self.view.from_box((w / 2.0 - f64::from(dx), h / 2.0 - f64::from(dy)), w, h);
+        self.view = centred(self.view, middle);
+        self.panel = None;
+    }
+
+    /// Zooms it in by `levels`, out with fewer than none, about `at`, a place in its box `on` in
+    /// slide units from the box's corner, which stays where it is: held within 0 and 20. Its panel
+    /// closes.
+    pub(crate) fn zoom_about(&mut self, on: &MapOn, at: (f64, f64), levels: f64, now: Instant) {
+        self.settle(now);
+        let view = self.view.cleaned();
+        let zoom = (view.zoom + levels).clamp(0.0, slides_engine::MAP_MOST_ZOOM);
+        if !zoom.is_finite() || zoom == view.zoom {
+            return;
+        }
+        let (w, h) = box_size(on);
+        let under = view.from_box(at, w, h);
+        let zoomed = MapView { zoom, ..view };
+        let now_at = zoomed.to_box(under, w, h);
+        let middle = zoomed.from_box((w / 2.0 + now_at.0 - at.0, h / 2.0 + now_at.1 - at.1), w, h);
+        self.view = centred(zoomed, middle);
+        self.panel = None;
+    }
+
+    /// Highlights what's at `at`, in slide units from the corner of its box `on`, and opens its
+    /// panel there; or, over nothing, closes its panel and clears its highlight.
+    pub(crate) fn click(&mut self, map: &LoadedMap, at: (f64, f64), now: Instant) {
+        let (w, h) = box_size(&map.on);
+        let look = MapLook { view: self.view_at(now), hidden: &self.hidden, highlight: &self.highlight, scale: 1.0 };
+        let hit = feature_at(&map.projected, &map.styles, &look, w.round() as u32, h.round() as u32, (at.0 as f32, at.1 as f32));
+        match hit {
+            Some(hit) => {
+                self.highlight = vec![hit];
+                self.panel = Some((hit, (at.0 as f32, at.1 as f32)));
+            }
+            None => {
+                self.highlight.clear();
+                self.panel = None;
+            }
+        }
+    }
+}
+
+/// `view` with its middle at `world`, a place in world units at zoom 0.
+fn centred(view: MapView, world: (f64, f64)) -> MapView {
+    let place = from_world(world);
+    MapView { lat: place.lat, lon: place.lon, ..view }.cleaned()
+}
+
+/// How large the box `on` is, in slide units.
+fn box_size(on: &MapOn) -> (f64, f64) {
+    (f64::from(on.rect.w.max(1.0)), f64::from(on.rect.h.max(1.0)))
+}
+
+/// `(dx, dy)`, on a slide, as it is across a box turned by `rotate` degrees.
+fn unturned(rotate: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let (sin, cos) = (-rotate).to_radians().sin_cos();
+    (dx * cos - dy * sin, dx * sin + dy * cos)
+}
+
+/// Where `(x, y)`, a place on the slide in slide units, is in the box `on`, from its corner, the
+/// box's turn taken out.
+pub(crate) fn in_box(on: &MapOn, (x, y): (f32, f32)) -> (f64, f64) {
+    let rect = on.rect;
+    let (dx, dy) = unturned(on.rotate, x - (rect.x + rect.w / 2.0), y - (rect.y + rect.h / 2.0));
+    (f64::from(dx + rect.w / 2.0), f64::from(dy + rect.h / 2.0))
+}
+
+/// A map read for the show: its tag's map, its features' fields for their panels, its data
+/// projected, its layers' styles, the view it starts at, and the theme and fonts it's drawn with.
+pub struct LoadedMap {
+    pub on: MapOn,
+    /// Each layer's name, and its features, their shapes left out.
+    fields: Vec<(String, Vec<Feature>)>,
+    pub projected: Projected,
+    pub styles: Vec<MapStyle>,
+    pub start: MapView,
+    pub theme: Theme,
+    pub fonts: FontsSeed,
+}
+
+impl LoadedMap {
+    /// The map `on`'s files read from `files` and projected, styled by `theme`: for a thread that
+    /// can wait for them.
+    pub fn read(on: MapOn, files: &dyn TalkFiles, theme: Theme, fonts: FontsSeed) -> LoadedMap {
+        let data = read_map_data(files, &on.srcs);
+        let (styles, _) = layer_styles(&on, &data, files, &theme);
+        let projected = Projected::new(&data, &styles);
+        let (w, h) = box_size(&on);
+        let fitted = || map_bounds(&data).map(|bounds| MapView::fitting(bounds, w, h));
+        let start = on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
+        LoadedMap { fields: fields_of(data), on, projected, styles, start, theme, fonts }
+    }
+
+    /// How many layers it has.
+    pub fn layers(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// Where `aim` has it seen from.
+    pub fn aimed(&self, aim: MapAim) -> MapView {
+        match aim {
+            MapAim::Start => self.start,
+            MapAim::View(view) => view,
+        }
+    }
+
+    /// The feature `(layer, feature)` and its panel's title: its label field's value, or its
+    /// layer's name.
+    fn panel_of(&self, (layer, feature): (usize, usize)) -> Option<(&Feature, String)> {
+        let (name, features) = self.fields.get(layer)?;
+        let feature = features.get(feature)?;
+        let label = self.styles.get(layer).and_then(|style| style.label.as_deref());
+        let title = label
+            .and_then(|label| feature.fields.iter().find(|(field, _)| &**field == label))
+            .map(|(_, value)| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| name.clone());
+        Some((feature, title))
+    }
+}
+
+/// `data`'s layers' names and features, with their shapes let go of: only their fields are kept.
+fn fields_of(data: MapData) -> Vec<(String, Vec<Feature>)> {
+    data.layers
+        .into_iter()
+        .map(|layer| {
+            let features = layer.features.into_iter().map(|feature| Feature { shape: slides_engine::Shape::Points(Vec::new()), fields: feature.fields }).collect();
+            (layer.name, features)
+        })
+        .collect()
+}
+
+/// How many frames of maps have been drawn, by every runner, in all.
+static FRAMES_DRAWN: AtomicUsize = AtomicUsize::new(0);
+
+/// How many frames of maps have been drawn in all.
+pub fn frames_drawn() -> usize {
+    FRAMES_DRAWN.load(Ordering::SeqCst)
+}
+
+/// A frame asked of a runner: how the map is looked at, and the size of its box in pixels, and
+/// how far it's turned.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FrameAsk {
+    pub view: MapView,
+    pub hidden: Vec<bool>,
+    pub highlight: Vec<(usize, usize)>,
+    pub scale: f32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// A panel asked of a runner: the feature's, at a scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PanelAsk {
+    pub feature: (usize, usize),
+    pub scale: f32,
+}
+
+enum Ask {
+    Frame(u64, FrameAsk),
+    Panel(PanelAsk),
+}
+
+enum Answer {
+    Frame(u64, Shown),
+    Panel(PanelAsk, Arc<RenderImage>, (u32, u32)),
+}
+
+/// Draws one map's frames, and its panels, on a thread of its own, which ends once this is let
+/// go of and what it's drawing is done. Only the newest frame asked for is drawn: those asked for
+/// meanwhile are passed over.
+pub struct MapRunner {
+    asks: Sender<Ask>,
+    answers: Receiver<Answer>,
+    /// The number of the last frame asked for, and of the last that came.
+    asked: u64,
+    answered: u64,
+    /// The panel that came last, if one has since it was taken.
+    panel: Option<(PanelAsk, Arc<RenderImage>, (u32, u32))>,
+}
+
+impl MapRunner {
+    /// A runner of `map`, its thread started.
+    pub fn new(map: Arc<LoadedMap>) -> MapRunner {
+        let (asks, asked) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("map drawer".into())
+            .spawn(move || run(&map, &asked, &answer))
+            .ok();
+        MapRunner { asks, answers, asked: 0, answered: 0, panel: None }
+    }
+
+    /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box.
+    pub fn ask(&mut self, look: &MapLook, w: u32, h: u32) {
+        self.asked += 1;
+        let ask = FrameAsk { view: look.view, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h };
+        self.asks.send(Ask::Frame(self.asked, ask)).ok();
+    }
+
+    /// Asks for the panel of a feature.
+    pub(crate) fn ask_panel(&mut self, ask: PanelAsk) {
+        self.asks.send(Ask::Panel(ask)).ok();
+    }
+
+    /// The newest frame that has come since this was last asked, if one has.
+    pub(crate) fn newest(&mut self) -> Option<Shown> {
+        let mut newest = None;
+        loop {
+            match self.answers.try_recv() {
+                Ok(Answer::Frame(number, shown)) => {
+                    self.answered = number;
+                    newest = Some(shown);
+                }
+                Ok(Answer::Panel(ask, image, size)) => self.panel = Some((ask, image, size)),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return newest,
+            }
+        }
+    }
+
+    /// The panel that came last, once [`Self::newest`] has looked.
+    pub(crate) fn take_panel(&mut self) -> Option<(PanelAsk, Arc<RenderImage>, (u32, u32))> {
+        self.panel.take()
+    }
+
+    /// Whether a frame asked for is still to come.
+    pub fn waiting(&self) -> bool {
+        self.answered < self.asked
+    }
+}
+
+/// What a runner's thread does: draws the newest frame and panel asked for, until no one asks.
+fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
+    let mut fonts = map.fonts.clone().fonts();
+    let mut turned_from = None;
+    while let Ok(first) = asked.recv() {
+        let (mut frame, mut panel) = (None, None);
+        let mut take = |ask: Ask| match ask {
+            Ask::Frame(number, ask) => frame = Some((number, ask)),
+            Ask::Panel(ask) => panel = Some(ask),
+        };
+        take(first);
+        while let Ok(more) = asked.try_recv() {
+            take(more);
+        }
+        if let Some(ask) = panel
+            && let Some((feature, title)) = map.panel_of(ask.feature)
+        {
+            let pixmap = feature_panel(feature, &title, &map.theme, &mut fonts, ask.scale);
+            let size = (pixmap.width(), pixmap.height());
+            let image = Arc::new(RenderImage::new(vec![to_bgra_frame(&pixmap)]));
+            if answer.send(Answer::Panel(ask, image, size)).is_err() {
+                return;
+            }
+        }
+        if let Some((number, ask)) = frame {
+            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale };
+            let pixmap = draw_map(&map.projected, &map.styles, &look, &map.theme, &mut fonts, ask.w, ask.h);
+            FRAMES_DRAWN.fetch_add(1, Ordering::SeqCst);
+            let shown = shown(&pixmap, &map.on, ask.scale, &mut turned_from);
+            if answer.send(Answer::Frame(number, shown)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// A frame drawn of a map in its box `on`, at `scale`, as the window shows it: over the box, or
+/// turned with it as a turned layer is.
+fn shown(pixmap: &Pixmap, on: &MapOn, scale: f32, turned_from: &mut Option<Pixmap>) -> Shown {
+    let frame = to_bgra_frame(pixmap);
+    if on.rotate != 0.0
+        && let Some(layer) = picture_layer(pixmap.width(), pixmap.height(), frame.buffer().as_raw(), on.rect, on.rotate, scale, turned_from)
+    {
+        let placed = Placed::Drawn { x: layer.x, y: layer.y, width: layer.pixmap.width(), height: layer.pixmap.height(), scale, for_rect: on.rect };
+        return Shown { image: Arc::new(RenderImage::new(vec![to_bgra_frame(&layer.pixmap)])), at: 0.0, placed };
+    }
+    Shown { image: Arc::new(RenderImage::new(vec![frame])), at: 0.0, placed: Placed::Rect }
+}
+
+/// The size in pixels a map in the box `rect` is drawn at, at `scale`, and the scale that is.
+pub(crate) fn frame_size(rect: Rect, scale: f32) -> (u32, u32, f32) {
+    let (w, h) = picture_size(rect, scale);
+    (w, h, w as f32 / rect.w.max(1.0))
+}
+
+/// A map shown on a slide in the show: where its tag is written, the place of its layer among
+/// the slide's, the map read, and what it keeps.
+#[derive(Clone)]
+pub struct MapShown {
+    pub source: Range<usize>,
+    pub layer: usize,
+    pub map: Arc<LoadedMap>,
+    pub state: MapShowState,
+}
+
+/// Where the panel `size` pixels large, of the map in `rect` drawn at `scale`, goes on the slide,
+/// in slide units, for a click at `at` in its box: by the click, inside the box, and for a turned
+/// box, by where the click is turned to, upright.
+pub(crate) fn panel_rect(rect: Rect, rotate: f32, at: (f32, f32), size: (u32, u32), scale: f32) -> Rect {
+    let (frame_w, frame_h, scale) = frame_size(rect, scale);
+    let (x, y) = slides_engine::panel_place((at.0 * scale, at.1 * scale), size, frame_w, frame_h, scale);
+    let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
+    let (x, y) = (x as f32 / scale, y as f32 / scale);
+    if rotate == 0.0 {
+        return Rect { x: rect.x + x, y: rect.y + y, w, h };
+    }
+    // Its middle turned with the box, about the box's middle.
+    let (dx, dy) = (x + w / 2.0 - rect.w / 2.0, y + h / 2.0 - rect.h / 2.0);
+    let (sin, cos) = rotate.to_radians().sin_cos();
+    let (mx, my) = (rect.x + rect.w / 2.0 + dx * cos - dy * sin, rect.y + rect.h / 2.0 + dx * sin + dy * cos);
+    Rect { x: mx - w / 2.0, y: my - h / 2.0, w, h }
+}

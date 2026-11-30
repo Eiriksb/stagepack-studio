@@ -25,6 +25,9 @@ pub(crate) enum InteractiveKind {
     Terminal(LiveId),
     /// A model, by the place of its layer among the slide's: a drag turns it, the wheel zooms it.
     Model(usize),
+    /// A map, by the place of its layer among the slide's: a drag pans it, the wheel zooms it, and
+    /// a click picks a feature on it.
+    Map(usize),
     /// A talk's own component that says it's interactive: what the pointer does on it, and a
     /// button's `do`, are sent to it. `hits` are what it named under the pointer, and where.
     Component { hits: Vec<(String, Rect)> },
@@ -63,6 +66,10 @@ pub(crate) fn interactive_on(document: &mut Document, slide: usize, moment: Mome
         let source = model.source?;
         Some((model.layer, InteractiveThing { source, rect: model.on.rect, rotate: model.on.rotate, kind: InteractiveKind::Model(model.layer), id: model.id }))
     });
+    let maps = document.maps_at(slide, moment).into_iter().filter(|map| shown(map.click)).filter_map(|map| {
+        let source = map.source?;
+        Some((map.layer, InteractiveThing { source, rect: map.on.rect, rotate: map.on.rotate, kind: InteractiveKind::Map(map.layer), id: map.id }))
+    });
     let buttons = document.buttons_at(slide, moment).into_iter().filter(|button| shown(button.click)).map(|button| {
         let on = button.on;
         (button.layer, InteractiveThing { source: button.source, rect: on.rect, rotate: on.rotate, kind: InteractiveKind::Button, id: on.id })
@@ -71,7 +78,7 @@ pub(crate) fn interactive_on(document: &mut Document, slide: usize, moment: Mome
         let on = component.on;
         (component.layer, InteractiveThing { source: component.source, rect: on.rect, rotate: on.rotate, kind: InteractiveKind::Component { hits: on.hits }, id: component.id })
     });
-    let mut things: Vec<(usize, InteractiveThing)> = terminals.chain(models).chain(buttons).chain(components).collect();
+    let mut things: Vec<(usize, InteractiveThing)> = terminals.chain(models).chain(maps).chain(buttons).chain(components).collect();
     things.sort_by_key(|(layer, _)| *layer);
     things.into_iter().map(|(_, thing)| thing).collect()
 }

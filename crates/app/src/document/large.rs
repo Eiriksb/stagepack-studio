@@ -877,6 +877,12 @@ impl Document {
         guarded(|| self.deck.models_at(index, moment)).unwrap_or_default()
     }
 
+    /// The maps on slide `index`, of those a show goes through, at `moment`, among the layers
+    /// [`Self::layers_at`] gives then.
+    pub fn maps_at(&mut self, index: usize, moment: slides_engine::Moment) -> Vec<slides_engine::MapLayerRef> {
+        guarded(|| self.deck.maps_at(index, moment)).unwrap_or_default()
+    }
+
     /// The one thing selected on the slide shown, if it's a 3D model placed on it.
     pub fn selected_model(&mut self) -> Option<ModelLayer> {
         let selected = self.selected()?.clone();
