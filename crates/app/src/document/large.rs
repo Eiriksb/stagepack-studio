@@ -1095,7 +1095,7 @@ impl Document {
             .map(str::to_string)
             .unwrap_or_default();
         if map_views_of(Some(&written)) >= slides_engine::MAP_MOST_VIEWS {
-            return Err(EditRefused::TooManyViews);
+            return Err(EditRefused::TooManyMapViews);
         }
         let kept = written.trim_end();
         let added = match kept.chars().last() {

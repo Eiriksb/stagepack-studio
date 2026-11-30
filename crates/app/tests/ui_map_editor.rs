@@ -295,8 +295,7 @@ fn add_this_view_appends_and_refuses_the_257th(cx: &mut TestAppContext) {
     let before = typing.source(cx);
     click_on(&typing, cx, MAP_ADD_VIEW_ID);
     assert_eq!(typing.source(cx), before, "the 257th is refused");
-    let refused = stagepack_studio::document::EditRefused::TooManyViews.to_string();
-    assert_eq!(typing.status(cx), Some(refused));
+    assert_eq!(typing.status(cx).as_deref(), Some("This map has as many views as it can have."));
 }
 
 #[gpui_kit::test]
@@ -394,6 +393,38 @@ fn insert_map_from_a_geojson_fits_its_data(cx: &mut TestAppContext) {
     let table = outside(work.path(), "table.csv", b"name,count\nOne,1\n");
     choose_refused(&typing, cx, vec![table], not_map);
     assert_eq!(typing.source(cx), PLAIN_TALK);
+}
+
+#[gpui_kit::test]
+fn inserting_a_map_over_a_limit_names_the_limit(cx: &mut TestAppContext) {
+    let _alone = alone();
+    let typing = plain_editor(cx);
+    let work = tempfile::tempdir().unwrap();
+    // Within the fields budget, as it has no fields but lat and lon, and a point over a million.
+    let mut many = String::from("lat,lon\n");
+    for _ in 0..=slides_engine::MAP_MOST_VERTICES {
+        many.push_str("1,2\n");
+    }
+    let points = outside(work.path(), "points.csv", many.as_bytes());
+    choose_refused(&typing, cx, vec![points.clone()], slides_engine::MAP_TOO_MANY_VERTICES);
+    // Dropped, it says the same.
+    let at = typing.at(cx, 960., 540.);
+    typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        let paths = gpui_kit::ExternalPaths([points].into_iter().collect());
+        window.dispatch_event(gpui_kit::FileDropEvent::Entered { position: at, paths }.to_platform_input(), cx);
+        window.dispatch_event(gpui_kit::FileDropEvent::Pending { position: at }.to_platform_input(), cx);
+        window.dispatch_event(gpui_kit::FileDropEvent::Submit { position: at }.to_platform_input(), cx);
+        window.render_frame(cx);
+    });
+    until(cx, typing.handle, "why it was refused", |cx| typing.status(cx).as_deref() == Some(slides_engine::MAP_TOO_MANY_VERTICES));
+    assert_eq!(typing.source(cx), PLAIN_TALK);
+    // A file too large to add says how large a file can be, as adding one does.
+    let large = outside(work.path(), "large.csv", &vec![b'1'; 32 * 1024 * 1024 + 1]);
+    choose_refused(&typing, cx, vec![large], "That file is larger than 32 MB, so it wasn't added.");
+    // What isn't map data still says so.
+    let words = outside(work.path(), "words.gpx", b"these are words, not a map");
+    choose_refused(&typing, cx, vec![words], "This file isn't map data.");
 }
 
 #[gpui_kit::test]

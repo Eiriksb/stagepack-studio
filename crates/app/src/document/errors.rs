@@ -61,6 +61,8 @@ pub enum EditRefused {
     EmptyArea,
     /// A 3D model has as many views as it can have.
     TooManyViews,
+    /// A map has as many views as it can have.
+    TooManyMapViews,
 }
 
 impl std::fmt::Display for EditRefused {
@@ -103,6 +105,7 @@ impl std::fmt::Display for EditRefused {
             EditRefused::NotAList => "Select an area that holds a list to show it one item at a time.",
             EditRefused::EmptyArea => "Type something in it first.",
             EditRefused::TooManyViews => "This 3D model has as many views as it can have.",
+            EditRefused::TooManyMapViews => "This map has as many views as it can have.",
         })
     }
 }

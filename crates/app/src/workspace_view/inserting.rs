@@ -886,8 +886,8 @@ fn is_map_file(path: &Path) -> bool {
 
 /// The map data in the file at `path`, outside the talk, to be added as a file of `kind`, and the
 /// view that fits it in a new map, if it has anything to fit; or why it's refused: for a
-/// background task. It's read as a map reads it, within a map's limits: one that's too large says
-/// so, and one a map would leave out, or say anything of, isn't map data.
+/// background task. It's read as a map reads it, within a map's limits: one over a limit says
+/// which, and one a map would leave out, or say anything else of, isn't map data.
 fn read_map_file(path: &Path, kind: FileKind) -> Result<(Vec<u8>, Option<slides_engine::MapView>), String> {
     let bytes = crate::added_files::read_outside_as(path, kind).map_err(|why| why.to_string())?;
     let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -896,10 +896,17 @@ fn read_map_file(path: &Path, kind: FileKind) -> Result<(Vec<u8>, Option<slides_
         let files = OneFile { path: &named, bytes: &bytes };
         let data = slides_engine::read_map_data(&files, std::slice::from_ref(&named));
         let (w, h) = crate::insert::MAP_SIZE;
-        data.notices.is_empty().then(|| slides_engine::map_bounds(&data).map(|bounds| slides_engine::MapView::fitting(bounds, f64::from(w), f64::from(h))))
+        match data.notices.first().cloned() {
+            None => Ok(slides_engine::map_bounds(&data).map(|bounds| slides_engine::MapView::fitting(bounds, f64::from(w), f64::from(h)))),
+            Some(said) => Err(said),
+        }
     }));
     match read {
-        Ok(Some(view)) => Ok((bytes, view)),
+        Ok(Ok(view)) => Ok((bytes, view)),
+        // Over one of a map's limits: that limit, as the map would say it, or as adding a file
+        // too large says it.
+        Ok(Err(said)) if said == slides_engine::MAP_TOO_MANY_VERTICES || said == slides_engine::MAP_TOO_MANY_FIELDS => Err(said),
+        Ok(Err(said)) if said == slides_engine::map_too_large(&named) => Err(NotAdded::too_large(kind).to_string()),
         _ => Err(NotAdded::NotMapData.to_string()),
     }
 }
