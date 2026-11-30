@@ -13,7 +13,7 @@ mod view;
 
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 pub use pool::set_map_draw_threads;
-pub use draw::{MAP_LABEL_SIZE, MAP_MASK_BUDGET, MapLook, Projected, draw_map, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, panel_lines, panel_place};
+pub use draw::{MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, panel_lines, panel_place};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;
 pub use view::{MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_WORLD, MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon};

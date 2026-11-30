@@ -664,6 +664,22 @@ fn a_map_exports_as_its_starting_view() {
 }
 
 #[test]
+fn a_map_with_no_src_is_not_counted_as_a_picture() {
+    for kind in [ExportKind::PowerPoint, ExportKind::Pdf] {
+        let said = |source: &str| {
+            let (_folder, input) = with_map(source);
+            let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+            run_export(input, kind, &out).unwrap()
+        };
+        let counted = |notices: &[String]| notices.iter().filter(|notice| notice.contains("exported as")).cloned().collect::<Vec<String>>();
+        let notices = said("# Map\n\n<Map x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n");
+        assert!(counted(&notices).is_empty(), "{kind:?}: {notices:?}");
+        let notices = said(&format!("# Map\n\n{ONE_MAP}<Map x=\"900\" y=\"600\" w=\"640\" h=\"360\" />\n"));
+        assert_eq!(counted(&notices), ["1 map was exported as a picture."], "{kind:?}: {notices:?}");
+    }
+}
+
+#[test]
 fn the_export_message_counts_maps_as_pictures() {
     let other = ONE_MAP.replace("x=\"100\" y=\"100\"", "x=\"900\" y=\"600\"");
     let three = format!("# Map\n\n{ONE_MAP}{other}\n---\n\n# Again\n\n{ONE_MAP}");

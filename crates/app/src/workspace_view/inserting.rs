@@ -15,7 +15,7 @@ use slides_video::CantPlay;
 
 /// What the window says when a file that isn't a picture, a video, a 3D model or a terminal
 /// recording is dropped on the slide.
-pub const ONLY_PICTURES: &str = "Only pictures, videos, 3D models and terminal recordings can be dropped on a slide.";
+pub const ONLY_PICTURES: &str = "Only pictures, videos, 3D models, terminal recordings and map files can be dropped on a slide.";
 /// What the window says when the dialog to choose pictures couldn't be shown.
 pub const DIALOG_FAILED: &str = "The file chooser couldn't be opened.";
 /// The most files a drop, a paste of files, or the dialog puts on the slide.

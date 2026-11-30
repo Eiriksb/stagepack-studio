@@ -1056,7 +1056,7 @@ fn a_dropped_or_pasted_recording_is_too(cx: &mut TestAppContext) {
     // (Dropped first: in a test window, a drop after a key press doesn't reach the slide.)
     let notes = outside(work.path(), "notes.txt", b"words");
     drop_on_slide(&typing, cx, &[notes]);
-    assert_eq!(typing.status(cx).as_deref(), Some("Only pictures, videos, 3D models and terminal recordings can be dropped on a slide."));
+    assert_eq!(typing.status(cx).as_deref(), Some("Only pictures, videos, 3D models, terminal recordings and map files can be dropped on a slide."));
 
     let red = outside(work.path(), "red.png", &png(100, 100, [255, 0, 0, 255]));
     let run = outside(work.path(), "demo run.cast", &eighty());

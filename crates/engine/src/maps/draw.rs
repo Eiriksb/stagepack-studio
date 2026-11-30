@@ -42,9 +42,10 @@ const HIGHLIGHT_FILL_OPACITY: f32 = 0.55;
 const GROUND_TOWARD_TEXT: f32 = 0.06;
 /// The nearest two vertices kept in a frame are, in pixels.
 const LEAST_STEP: f32 = 0.5;
-/// The most fields a feature's panel lists, and the most characters of each value.
+/// The most fields a feature's panel lists, and the most characters of each value and each name.
 const PANEL_MOST_FIELDS: usize = 12;
 const PANEL_MOST_CHARS: usize = 80;
+const PANEL_NAME_MOST_CHARS: usize = 40;
 
 /// A place in world units at zoom 0.
 type World = (f64, f64);
@@ -559,10 +560,23 @@ pub const MAP_MASK_BUDGET: usize = 32 << 20;
 /// [`draw_map`], holding at most `budget` bytes of masks at once, and the most it held: for the
 /// tests of that budget.
 #[doc(hidden)]
-pub fn draw_map_within(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, (w, h): (u32, u32), budget: usize) -> (Pixmap, usize) {
-    let masks = MaskBudget { most: budget, held: AtomicUsize::new(0), peak: AtomicUsize::new(0) };
+pub fn draw_map_within(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, size: (u32, u32), budget: usize) -> (Pixmap, usize) {
+    let (pixmap, (masks, _)) = draw_map_holding(projected, styles, look, theme, fonts, size, (budget, MAP_POINT_BUDGET));
+    (pixmap, masks)
+}
+
+/// The most bytes of points' places a frame holds at once, whatever its points: past it, a
+/// point's place is worked out again in each band it may reach.
+pub const MAP_POINT_BUDGET: usize = 32 << 20;
+
+/// [`draw_map`], holding at most `budgets` bytes of masks and of points' places at once, and the
+/// most of each it held: for the tests of those budgets.
+#[doc(hidden)]
+pub fn draw_map_holding(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, (w, h): (u32, u32), budgets: (usize, usize)) -> (Pixmap, (usize, usize)) {
+    let masks = MaskBudget::new(budgets.0);
+    let points = MaskBudget::new(budgets.1);
     let Some(mut pixmap) = Pixmap::new(w.max(1), h.max(1)) else {
-        return (Pixmap::new(1, 1).expect("a pixel"), 0);
+        return (Pixmap::new(1, 1).expect("a pixel"), (0, 0));
     };
     let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let frame = Frame::new(look.view, scale, pixmap.width(), pixmap.height());
@@ -570,7 +584,7 @@ pub fn draw_map_within(projected: &Projected, styles: &[MapStyle], look: &MapLoo
     // threads make the shapes' marks.
     let mut labels = Vec::new();
     let size = (pixmap.width(), pixmap.height());
-    let marks = shape_marks(projected, styles, look, theme, &frame, scale, &masks, || {
+    let marks = shape_marks(projected, styles, look, theme, &frame, scale, (&masks, &points), || {
         labels = placed_labels(projected, styles, look, theme, fonts, &frame, size)
             .into_iter()
             .filter_map(|(shaped, (x, y, _, _), key)| label_picture(projected, &shaped, key, theme, fonts, scale, (x, y)))
@@ -578,10 +592,10 @@ pub fn draw_map_within(projected: &Projected, styles: &[MapStyle], look: &MapLoo
             .collect();
     });
     fill_bands(&mut pixmap, map_ground(theme), &marks, &labels);
-    (pixmap, masks.peak.load(Ordering::SeqCst))
+    (pixmap, (masks.peak.load(Ordering::SeqCst), points.peak.load(Ordering::SeqCst)))
 }
 
-/// The bytes of masks a frame may hold, holds, and has held at most.
+/// The bytes of masks, or of points' places, a frame may hold, holds, and has held at most.
 struct MaskBudget {
     most: usize,
     held: AtomicUsize,
@@ -589,6 +603,10 @@ struct MaskBudget {
 }
 
 impl MaskBudget {
+    fn new(most: usize) -> MaskBudget {
+        MaskBudget { most, held: AtomicUsize::new(0), peak: AtomicUsize::new(0) }
+    }
+
     /// Takes `bytes` of it, if there's room.
     fn take(&self, bytes: usize) -> bool {
         let held = self.held.fetch_add(bytes, Ordering::SeqCst) + bytes;
@@ -651,13 +669,13 @@ fn label_picture(projected: &Projected, shaped: &ShapedText, key: LabelKey, them
 }
 
 /// Something a frame draws, in pixels, and the rows it reaches from and to.
-struct Mark {
-    what: Marked,
+struct Mark<'p> {
+    what: Marked<'p>,
     top: f32,
     bottom: f32,
 }
 
-enum Marked {
+enum Marked<'p> {
     /// A path filled: a polygon, or a line or outline already stroked.
     Fill { path: Path, paint: Paint<'static>, rule: FillRule },
     /// A path stroked as it's laid: one a pixel wide or less, which is drawn as a hairline.
@@ -667,17 +685,23 @@ enum Marked {
     /// How much of each pixel a shape covers, `width` a row, with its corner here, and where each
     /// row covers anything, filled with a colour, premultiplied.
     Mask { coverage: Vec<u8>, width: u32, spans: Vec<(u32, u32)>, colour: [u8; 4], x: i64, y: i64 },
+    /// Dots stamped from `dots`' pictures at the places `run` of `places`, which a task of
+    /// [`shape_marks`] holds for all its runs: `None` only until it's done.
+    Dots { dots: Arc<Dots>, places: Option<Arc<Vec<DotAt>>>, run: std::ops::Range<usize> },
+    /// Dots stamped from `dots`' pictures at the points of the features `features` of `layer`,
+    /// those past the frame's budget of points: each band works out their places again.
+    Far { dots: Arc<Dots>, layer: &'p [Placed], features: std::ops::Range<usize>, frame: &'p Frame, clip: [f64; 4] },
 }
 
-impl Mark {
-    fn fill(path: Path, paint: Paint<'static>, rule: FillRule) -> Mark {
+impl<'p> Mark<'p> {
+    fn fill(path: Path, paint: Paint<'static>, rule: FillRule) -> Mark<'p> {
         let bounds = path.bounds();
         Mark { top: bounds.top(), bottom: bounds.bottom(), what: Marked::Fill { path, paint, rule } }
     }
 
     /// `path` stroked with `paint` as `stroke` says: made into the outline of its sides here,
     /// once, or kept to be drawn as a hairline.
-    fn stroke(path: &Path, paint: Paint<'static>, stroke: Stroke) -> Option<Mark> {
+    fn stroke(path: &Path, paint: Paint<'static>, stroke: Stroke) -> Option<Mark<'p>> {
         if stroke.width <= 1.0 {
             let bounds = path.bounds();
             let reach = stroke.width;
@@ -686,7 +710,7 @@ impl Mark {
         Some(Mark::fill(path.stroke(&stroke, 1.0)?, paint, FillRule::Winding))
     }
 
-    fn stamp(picture: Arc<Pixmap>, x: i64, y: i64) -> Mark {
+    fn stamp(picture: Arc<Pixmap>, x: i64, y: i64) -> Mark<'p> {
         Mark { top: y as f32, bottom: (y + i64::from(picture.height())) as f32, what: Marked::Stamp { picture, x, y } }
     }
 
@@ -698,6 +722,19 @@ impl Mark {
             Marked::Stroke { path, paint, stroke } => band.stroke_path(path, paint, stroke, moved, None),
             Marked::Stamp { picture, x, y } => stamp(band, picture, *x, *y - i64::from(top)),
             Marked::Mask { coverage, width, spans, colour, x, y } => blend_mask(band, coverage, *width, spans, *colour, (*x, *y - i64::from(top))),
+            Marked::Dots { dots, places, run } => {
+                for &at in places.as_ref().and_then(|places| places.get(run.clone())).unwrap_or_default() {
+                    dots.lay(band, at, top);
+                }
+            }
+            Marked::Far { dots, layer, features, frame, clip } => {
+                for placed in layer.get(features.clone()).unwrap_or_default() {
+                    if let Parts::Points(points) = &placed.parts {
+                        let shift = frame.shift(placed.reference);
+                        points.iter().filter_map(|&point| dots.place(frame, point, shift, *clip)).for_each(|at| dots.lay(band, at, top));
+                    }
+                }
+            }
         }
     }
 
@@ -705,7 +742,7 @@ impl Mark {
     /// polygon's fill or outline, which is quicker so than laid by tiny-skia. `None` where it
     /// covers nothing.
     /// Past `budget`, it's kept as its path, which tiny-skia lays in each band it reaches.
-    fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch, budget: &MaskBudget) -> Option<Mark> {
+    fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch, budget: &MaskBudget) -> Option<Mark<'p>> {
         if path.is_empty() {
             return None;
         }
@@ -746,10 +783,10 @@ impl Mark {
     }
 }
 
-impl Mark {
+impl<'p> Mark<'p> {
     /// `path` kept to be laid by tiny-skia in each band, as `style` says: stroked into its
     /// outline here, once.
-    fn laid(path: &[Command], style: zeno::Style, colour: Color, opacity: f32) -> Option<Mark> {
+    fn laid(path: &[Command], style: zeno::Style, colour: Color, opacity: f32) -> Option<Mark<'p>> {
         let mut builder = PathBuilder::new();
         for command in path {
             match *command {
@@ -840,7 +877,7 @@ const FEATURES_A_TASK: usize = 64;
 /// the features shared out among the threads of the pool.
 /// `meanwhile` is done on this thread, before it joins in.
 #[allow(clippy::too_many_arguments)]
-fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, frame: &Frame, scale: f32, budget: &MaskBudget, meanwhile: impl FnOnce()) -> Vec<Mark> {
+fn shape_marks<'p>(projected: &'p Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, frame: &'p Frame, scale: f32, (budget, point_budget): (&MaskBudget, &MaskBudget), meanwhile: impl FnOnce()) -> Vec<Mark<'p>> {
     // As far as anything drawn reaches past its shape's edge, and two pixels more: what's clipped
     // away beyond it can't show.
     let reach = styles.iter().map(|style| (style.width / 2.0).max(style.point_size / 2.0 + POINT_RING) + HIGHLIGHT_WIDER).fold(0.0_f32, f32::max);
@@ -851,7 +888,7 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
     let lit: HashSet<(usize, usize)> = look.highlight.iter().copied().collect();
 
     // Each layer's dots, drawn once at each step of a quarter pixel.
-    let dots: Vec<Option<Dots>> = projected.layers.iter().zip(styles).enumerate().map(|(at, (_, style))| (!look.hides(at)).then(|| Dots::new(style, theme, scale))).collect();
+    let dots: Vec<Option<Arc<Dots>>> = projected.layers.iter().zip(styles).enumerate().map(|(at, (_, style))| (!look.hides(at)).then(|| Arc::new(Dots::new(style, theme, scale)))).collect();
     let tasks: Vec<(usize, std::ops::Range<usize>)> = projected
         .layers
         .iter()
@@ -871,10 +908,23 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
         // whole layer's were.
         let mut lines = PathBuilder::new();
         let (mut ring, mut scratch) = (Outline::new(), Scratch::new());
+        // The places of the task's points are held, if the frame's budget has room for them all,
+        // and otherwise worked out again in each band. A run of point features is one mark.
+        let shown = |number: usize| !lit.contains(&(*at, number)) && meets(&layer[number].bounds, frame.shift(layer[number].reference), &seen);
+        let wanted: usize = if dots[*at].is_some() { range.clone().filter(|&number| shown(number)).map(|number| if let Parts::Points(points) = &layer[number].parts { points.len() } else { 0 }).sum() } else { 0 };
+        let held = wanted > 0 && point_budget.take(wanted * std::mem::size_of::<DotAt>());
+        let mut places: Vec<DotAt> = if held { Vec::with_capacity(wanted) } else { Vec::new() };
+        let far = (!held).then_some((layer.as_slice(), frame, clip));
+        let mut run: Option<DotRun> = None;
         for number in range.clone() {
             let placed = &layer[number];
             let shift = frame.shift(placed.reference);
-            if lit.contains(&(*at, number)) || !meets(&placed.bounds, shift, &seen) {
+            let lit_here = lit.contains(&(*at, number));
+            if lit_here || !matches!(placed.parts, Parts::Points(_)) {
+                let end = if held { places.len() } else { number };
+                end_run(&mut run, &mut marks, dots[*at].as_ref(), far, end);
+            }
+            if lit_here || !meets(&placed.bounds, shift, &seen) {
                 continue;
             }
             match &placed.parts {
@@ -891,8 +941,28 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
                 Parts::Lines(parts) => parts.iter().for_each(|part| paths.line(&mut lines, part, shift)),
                 Parts::Points(points) => {
                     if let Some(dots) = &dots[*at] {
-                        dots.marks(&mut marks, frame, points, shift, clip);
+                        if held {
+                            let from = places.len();
+                            places.extend(points.iter().filter_map(|&point| dots.place(frame, point, shift, clip)));
+                            let run = run.get_or_insert(DotRun { first: from, top: i32::MAX, bottom: i32::MIN });
+                            for &(_, y) in &places[from..] {
+                                let (top, bottom) = dots.rows(y);
+                                (run.top, run.bottom) = (run.top.min(top), run.bottom.max(bottom));
+                            }
+                        } else {
+                            run.get_or_insert(DotRun { first: number, top: i32::MIN, bottom: i32::MAX });
+                        }
                     }
+                }
+            }
+        }
+        let end = if held { places.len() } else { range.end };
+        end_run(&mut run, &mut marks, dots[*at].as_ref(), far, end);
+        if held {
+            let places = Arc::new(places);
+            for mark in &mut marks {
+                if let Marked::Dots { places: none @ None, .. } = &mut mark.what {
+                    *none = Some(places.clone());
                 }
             }
         }
@@ -901,7 +971,9 @@ fn shape_marks(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme
         }
         *made[task].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = marks;
     });
-    let mut marks: Vec<Mark> = made.into_iter().flat_map(|marks| marks.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
+    let made: Vec<Vec<Mark>> = made.into_iter().map(|marks| marks.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
+    let mut marks = Vec::with_capacity(made.iter().map(Vec::len).sum::<usize>() + 2 * look.highlight.len().min(1 << 16));
+    made.into_iter().for_each(|made| marks.extend(made));
 
     // The highlighted features, over the rest, in the order given.
     let mut paths = Paths { frame, clip, mapped: Vec::new(), clipped: Vec::new(), from: Vec::new() };
@@ -1012,22 +1084,60 @@ impl Dots {
         Dots { pictures, reach }
     }
 
-    /// A dot's mark at each of `points`, moved `shift` east, that's near the box.
-    fn marks(&self, marks: &mut Vec<Mark>, frame: &Frame, points: &[World], shift: f64, clip: [f64; 4]) {
+    /// Where a dot of `point`, moved `shift` east, goes, if it's near the box `clip`.
+    fn place(&self, frame: &Frame, point: World, shift: f64, clip: [f64; 4]) -> Option<DotAt> {
         let r = f64::from(self.reach);
-        let steps = DOT_PHASES as f64;
-        for &point in points {
-            let (x, y) = frame.to_pixel(point, shift);
-            if !(x + r >= clip[0] && x - r <= clip[2] && y + r >= clip[1] && y - r <= clip[3]) {
-                continue;
-            }
-            let (sx, sy) = ((x * steps).round(), (y * steps).round());
-            let (px, py) = ((sx / steps).floor(), (sy / steps).floor());
-            let phase = ((sx - px * steps) as usize + DOT_PHASES * (sy - py * steps) as usize).min(DOT_PHASES * DOT_PHASES - 1);
-            let reach = i64::from(self.reach);
-            marks.push(Mark::stamp(self.pictures[phase].clone(), px as i64 - reach, py as i64 - reach));
+        let (x, y) = frame.to_pixel(point, shift);
+        if !(x + r >= clip[0] && x - r <= clip[2] && y + r >= clip[1] && y - r <= clip[3]) {
+            return None;
         }
+        let steps = DOT_PHASES as f64;
+        Some(((x * steps).round() as i32, (y * steps).round() as i32))
     }
+
+    /// The rows a dot at `y`, in quarter pixels, reaches from and to.
+    fn rows(&self, y: i32) -> (i32, i32) {
+        let top = y.div_euclid(DOT_PHASES as i32) - self.reach;
+        (top, top + 2 * self.reach + 1)
+    }
+
+    /// Lays a dot at `at` over the band of rows from `top` held by `band`: the picture drawn at
+    /// the nearest step of a pixel.
+    fn lay(&self, band: &mut PixmapMut, (x, y): DotAt, top: u32) {
+        let steps = DOT_PHASES as i32;
+        let (row, _) = self.rows(y);
+        let row = i64::from(row) - i64::from(top);
+        if row >= i64::from(band.height()) || row + i64::from(2 * self.reach + 1) <= 0 {
+            return;
+        }
+        let phase = (x.rem_euclid(steps) + steps * y.rem_euclid(steps)) as usize;
+        stamp(band, &self.pictures[phase], i64::from(x.div_euclid(steps) - self.reach), row);
+    }
+}
+
+/// A dot's place in a frame, in steps of a quarter pixel across and down.
+type DotAt = (i32, i32);
+
+/// A run of a task's dots, which become one mark: where it starts, among the task's places or
+/// its features, and the rows it reaches from and to.
+struct DotRun {
+    first: usize,
+    top: i32,
+    bottom: i32,
+}
+
+/// Ends `run`, if there is one, at `end`, among the task's places, or among its features if it's
+/// `far`, past the budget: its mark is added to `marks`.
+fn end_run<'p>(run: &mut Option<DotRun>, marks: &mut Vec<Mark<'p>>, dots: Option<&Arc<Dots>>, far: Option<(&'p [Placed], &'p Frame, [f64; 4])>, end: usize) {
+    let (Some(ended), Some(dots)) = (run.take(), dots) else { return };
+    if ended.first >= end {
+        return;
+    }
+    let what = match far {
+        None => Marked::Dots { dots: dots.clone(), places: None, run: ended.first..end },
+        Some((layer, frame, clip)) => Marked::Far { dots: dots.clone(), layer, features: ended.first..end, frame, clip },
+    };
+    marks.push(Mark { what, top: ended.top as f32, bottom: ended.bottom as f32 });
 }
 
 /// Lays `picture` over `pixmap` with its corner at `x`, `y`: source over, as a fill would.
@@ -1233,22 +1343,20 @@ fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// The lines a feature's panel lists below its title: `field: value` for its first 12 fields,
-/// in file order, each value cut to 80 characters, the last of them `…`.
+/// in file order, each name cut to 40 characters and each value to 80, the last of them `…`.
 pub fn panel_lines(feature: &Feature) -> Vec<String> {
-    feature
-        .fields
-        .iter()
-        .take(PANEL_MOST_FIELDS)
-        .map(|(name, value)| {
-            let value = value.trim();
-            if value.chars().count() > PANEL_MOST_CHARS {
-                let cut: String = value.chars().take(PANEL_MOST_CHARS - 1).collect();
-                format!("{name}: {cut}…")
-            } else {
-                format!("{name}: {value}")
-            }
-        })
-        .collect()
+    feature.fields.iter().take(PANEL_MOST_FIELDS).map(|(name, value)| format!("{}: {}", cut(name, PANEL_NAME_MOST_CHARS), cut(value.trim(), PANEL_MOST_CHARS))).collect()
+}
+
+/// `text`, or if it has more than `most` characters, its first `most - 1` and `…`.
+fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(most) {
+        None => text.into(),
+        Some(_) => {
+            let end = text.char_indices().nth(most.saturating_sub(1)).map_or(text.len(), |(at, _)| at);
+            format!("{}…", &text[..end]).into()
+        }
+    }
 }
 
 /// The panel's sizes, in slide units: its padding, its corners' radius, its title's and its
@@ -1259,20 +1367,33 @@ const PANEL_TITLE_SIZE: f32 = 22.0;
 const PANEL_LINE_SIZE: f32 = 17.0;
 const PANEL_GAP: f32 = 8.0;
 const PANEL_MOST_WIDTH: f32 = 560.0;
+const PANEL_MOST_HEIGHT: f32 = 1024.0;
 const PANEL_OUTLINE: f32 = 1.0;
 
 /// A feature's panel, drawn `scale` pixels a slide unit: a rounded box in the background colour,
-/// with `title` above the fields [`panel_lines`] lists.
+/// with `title`, on one line and cut to 80 characters as a label is, above the fields
+/// [`panel_lines`] lists. It's at most 1024 units high: the lines past that are dropped, and a
+/// last line `…` says so.
 pub fn feature_panel(feature: &Feature, title: &str, theme: &Theme, fonts: &mut Fonts, scale: f32) -> Pixmap {
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(8.0) } else { 1.0 };
     let run = |text: String, size: f32, bold: bool, color: Color| TextRun { text, size, bold, italic: false, underline: false, color, family: theme.font.clone() };
-    let title = shape_text(fonts, &[run(title.to_string(), PANEL_TITLE_SIZE, true, theme.text)], Some(PANEL_MOST_WIDTH), Align::Left);
-    let lines = panel_lines(feature);
+    // Only as much of the title as a label would show is made one line.
+    let title = label_text(&cut(title.trim_start(), LABEL_MOST_CHARS + 1));
+    let title = shape_text(fonts, &[run(title, PANEL_TITLE_SIZE, true, theme.text)], Some(PANEL_MOST_WIDTH), Align::Left);
+    let mut lines = panel_lines(feature);
     let soft = mixed(theme.text, theme.background, 0.2);
-    let body = (!lines.is_empty()).then(|| shape_text(fonts, &[run(lines.join("\n"), PANEL_LINE_SIZE, false, soft)], Some(PANEL_MOST_WIDTH), Align::Left));
+    let mut shape_body = |lines: &[String]| (!lines.is_empty()).then(|| shape_text(fonts, &[run(lines.join("\n"), PANEL_LINE_SIZE, false, soft)], Some(PANEL_MOST_WIDTH), Align::Left));
+    let height = |body: &Option<ShapedText>| PANEL_PAD + title.height + body.as_ref().map_or(0.0, |body| PANEL_GAP + body.height) + PANEL_PAD;
+    let mut body = shape_body(&lines);
+    // Too high, the lines are dropped from the last until those left and a last `…` fit.
+    while height(&body) > PANEL_MOST_HEIGHT && !lines.is_empty() {
+        lines.pop();
+        let mut kept = lines.clone();
+        kept.push("…".to_string());
+        body = shape_body(&kept);
+    }
     let text_w = title.width.max(body.as_ref().map_or(0.0, |body| body.width));
-    let body_h = body.as_ref().map_or(0.0, |body| PANEL_GAP + body.height);
-    let (w, h) = (text_w + 2.0 * PANEL_PAD, PANEL_PAD + title.height + body_h + PANEL_PAD);
+    let (w, h) = (text_w + 2.0 * PANEL_PAD, height(&body).min(PANEL_MOST_HEIGHT));
     let Some(mut pixmap) = Pixmap::new((w * scale).ceil().max(1.0) as u32, (h * scale).ceil().max(1.0) as u32) else {
         return Pixmap::new(1, 1).expect("a pixel");
     };

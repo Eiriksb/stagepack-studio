@@ -185,10 +185,10 @@ fn models_as_pictures(models: usize) -> Option<String> {
 
 /// How many maps placed on slides `slides` of `deck`'s talk were drawn as a picture: the still of
 /// their starting view, the view before any click. One whose files can't be read is drawn as its
-/// ground, and says why in its own notice, but is a picture all the same. Asked once the slides are
-/// laid out.
+/// ground, and says why in its own notice, but is a picture all the same. One with no `src` is its
+/// placeholder, not a picture, and isn't counted. Asked once the slides are laid out.
 fn maps_on(deck: &mut Deck, slides: &[usize]) -> usize {
-    slides.iter().map(|&index| deck.maps(index).into_iter().filter(|map| map.source.is_some()).count()).sum()
+    slides.iter().map(|&index| deck.maps(index).into_iter().filter(|map| map.source.is_some() && !map.on.srcs.is_empty()).count()).sum()
 }
 
 /// What an export says of the `maps` it holds, which PowerPoint and PDF get as their stills:

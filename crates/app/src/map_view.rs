@@ -264,19 +264,22 @@ impl LoadedMap {
     }
 
     /// The feature `(layer, feature)` and its panel's title: its label field's value, or its
-    /// layer's name.
+    /// layer's name. Only as much of the value is copied as a panel's title shows.
     fn panel_of(&self, (layer, feature): (usize, usize)) -> Option<(&Feature, String)> {
         let (name, features) = self.fields.get(layer)?;
         let feature = features.get(feature)?;
         let label = self.styles.get(layer).and_then(|style| style.label.as_deref());
         let title = label
             .and_then(|label| feature.fields.iter().find(|(field, _)| &**field == label))
-            .map(|(_, value)| value.trim().to_string())
+            .map(|(_, value)| value.trim().chars().take(TITLE_MOST_CHARS).collect::<String>())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| name.clone());
         Some((feature, title))
     }
 }
+
+/// More characters of a title than a panel shows, which [`feature_panel`] cuts to 80.
+const TITLE_MOST_CHARS: usize = 81;
 
 /// `data`'s layers' names and features, with their shapes let go of: only their fields are kept.
 fn fields_of(data: MapData) -> Vec<(String, Vec<Feature>)> {

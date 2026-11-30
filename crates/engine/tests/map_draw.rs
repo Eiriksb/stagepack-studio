@@ -771,3 +771,79 @@ fn many_view_covering_polygons_stay_within_the_mask_budget() {
     assert!(most <= 40, "at most {most} apart");
     assert!(off * 100 <= differences.len(), "{off} of {} channels more than 4 apart", differences.len());
 }
+
+#[test]
+fn a_panel_with_a_huge_title_and_field_name_is_bounded() {
+    let theme = Theme::default();
+    let mut fonts = Fonts::bundled_only();
+    // A megabyte each, as a hostile file might give: words, so they'd wrap to many lines.
+    let huge = "Wide ".repeat(1 << 18);
+    assert!(huge.len() >= 1 << 20);
+    let feature = Feature { shape: Shape::Points(vec![LonLat { lon: 0.0, lat: 0.0 }]), fields: vec![(Arc::from(huge.as_str()), "a value".to_string()), (Arc::from("crop"), "Oats".to_string())] };
+    let lines = panel_lines(&feature);
+    let (name, value) = lines[0].split_once(": ").unwrap();
+    assert_eq!(name.chars().count(), 40, "a field's name is cut to 40 characters");
+    assert!(name.ends_with('…'));
+    assert_eq!(value, "a value");
+    assert_eq!(lines[1], "crop: Oats");
+    // As wide as a panel can be: its widest text and its padding.
+    let widest = |scale: f32| ((560.0 + 2.0 * 16.0) * scale).ceil() as u32;
+    for scale in [1.0, 2.0] {
+        let panel = feature_panel(&feature, &huge, &theme, &mut fonts, scale);
+        assert!(panel.height() <= (1024.0 * scale) as u32, "{} pixels high at {scale}", panel.height());
+        assert!(panel.width() <= widest(scale), "{} pixels wide at {scale}", panel.width());
+    }
+
+    // Twelve values of 40 short lines each, one of which fills most of a panel: the lines past its
+    // most height are dropped, and a last line says so.
+    let tall = |fields: usize| Feature {
+        shape: Shape::Points(vec![LonLat { lon: 0.0, lat: 0.0 }]),
+        fields: (0..fields).map(|at| (Arc::from(format!("field {at}").as_str()), "a\n".repeat(40))).collect(),
+    };
+    for scale in [1.0, 2.0] {
+        let twelve = feature_panel(&tall(12), "Tall", &theme, &mut fonts, scale);
+        let one = feature_panel(&tall(1), "Tall", &theme, &mut fonts, scale);
+        assert!(twelve.height() <= (1024.0 * scale) as u32, "{} pixels high at {scale}", twelve.height());
+        assert!(twelve.height() > one.height() && twelve.height() < one.height() + (40.0 * scale) as u32, "one line more than the first field alone: {} and {}", twelve.height(), one.height());
+        assert!(twelve.width() <= widest(scale));
+    }
+}
+
+/// A map of `count` points spread over most of the world, as a CSV of only `lat` and `lon` gives:
+/// its data, styles and a view fitting it.
+fn scattered_points(count: usize, theme: &Theme) -> (Projected, Vec<MapStyle>, MapView) {
+    let features = (0..count)
+        .map(|at| {
+            let lon = -170.0 + 340.0 * ((at * 7919) % count) as f64 / count as f64;
+            let lat = -60.0 + 120.0 * ((at * 104_729) % count) as f64 / count as f64;
+            Feature { shape: Shape::Points(vec![LonLat { lon, lat }]), fields: Vec::new() }
+        })
+        .collect();
+    let bounds = Bounds { west: -170.0, south: -60.0, east: 170.0, north: 60.0 };
+    let data = MapData { layers: vec![MapLayer { name: "towns".to_string(), src: "assets/towns.csv".to_string(), features, bounds: Some(bounds) }], vertices: count, notices: Vec::new() };
+    let on = map_on(&["assets/towns.csv"], StyleAttrs::default());
+    let (styles, _) = layer_styles(&on, &data, &Held::default(), theme);
+    let view = MapView::fitting(map_bounds(&data).expect("the points have places"), 960.0, 540.0);
+    (Projected::new(&data, &styles), styles, view)
+}
+
+#[test]
+fn a_million_points_stay_within_the_point_budget() {
+    let theme = Theme::default();
+    let mut fonts = Fonts::bundled_only();
+    let (projected, styles, view) = scattered_points(1_000_000, &theme);
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0 };
+    let (pixmap, (_, peak)) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (1920, 1080), (MAP_MASK_BUDGET, MAP_POINT_BUDGET));
+    assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
+    assert!(peak > 0, "the points' places were held");
+    assert!(peak <= MAP_POINT_BUDGET, "{peak} bytes of points held at once");
+    eprintln!("a million points held {peak} bytes of places at most");
+
+    // Past the budget, points are drawn just as within it.
+    let (projected, styles, view) = scattered_points(20_000, &theme);
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5 };
+    let (unbounded, _) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (480, 270), (MAP_MASK_BUDGET, usize::MAX));
+    let (bounded, (_, peak)) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (480, 270), (MAP_MASK_BUDGET, 64 << 10));
+    assert!(peak <= 64 << 10, "{peak}");
+    assert!(unbounded.data() == bounded.data(), "the same pixels past the budget");
+}

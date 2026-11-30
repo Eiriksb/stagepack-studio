@@ -30,25 +30,33 @@ fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
     POOL.get_or_init(|| {
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(1, MOST_THREADS);
-        let (jobs, taken) = channel::<Job>();
-        let taken = Arc::new(Mutex::new(taken));
-        for at in 1..threads {
-            let taken = taken.clone();
-            std::thread::Builder::new()
-                .name(format!("map frames {at}"))
-                .spawn(move || {
-                    loop {
-                        let job = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
-                        match job {
-                            Ok(job) => job(),
-                            Err(_) => return,
-                        }
-                    }
-                })
-                .ok();
-        }
-        Pool { threads, jobs: Mutex::new(jobs) }
+        start(threads, |at, work| std::thread::Builder::new().name(format!("map frames {at}")).spawn(work).map(drop))
     })
+}
+
+/// A pool of up to `wanted` threads, the asking one among them, each of the others started by
+/// `spawn` with its number and its work: only those that started are counted, so that no job is
+/// sent for a thread that isn't there to take it.
+fn start(wanted: usize, spawn: impl Fn(usize, Box<dyn FnOnce() + Send>) -> std::io::Result<()>) -> Pool {
+    let (jobs, taken) = channel::<Job>();
+    let taken = Arc::new(Mutex::new(taken));
+    let mut threads = 1;
+    for at in 1..wanted {
+        let taken = taken.clone();
+        let work = Box::new(move || {
+            loop {
+                let job = taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => return,
+                }
+            }
+        });
+        if spawn(at, work).is_ok() {
+            threads += 1;
+        }
+    }
+    Pool { threads, jobs: Mutex::new(jobs) }
 }
 
 /// Has frames drawn on `threads` threads, the asking one among them, or on as many as the pool has
@@ -161,6 +169,15 @@ pub(crate) fn each_after(count: usize, first: impl FnOnce(), run: &(dyn Fn(usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_counts_only_the_threads_that_started() {
+        let none = start(8, |_, _| Err(std::io::Error::other("no threads")));
+        assert_eq!(none.threads, 1, "the asking thread alone");
+        // Of threads 1 to 7, the even ones start.
+        let some = start(8, |at, work| if at % 2 == 0 { std::thread::Builder::new().spawn(work).map(drop) } else { Err(std::io::Error::other("no thread")) });
+        assert_eq!(some.threads, 4);
+    }
 
     #[test]
     fn each_task_runs_once_and_may_borrow() {
