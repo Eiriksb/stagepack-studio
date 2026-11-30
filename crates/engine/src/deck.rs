@@ -841,8 +841,8 @@ impl Deck {
 
     /// The first plain sentence saying what the map at `source` on slide `index` can't show, if
     /// it's a map placed on the slide and there's one: that it has no data, then what reading its
-    /// files said, in order, then what its tag gives that it can't read or show. Its files are
-    /// read for it, so it's for a thread that can wait for them.
+    /// files said, in order, then which style files can't be read, then what its tag gives that it
+    /// can't read or show. Its files are read for it, so it's for a thread that can wait for them.
     pub fn map_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
         if index >= self.slides.len() {
             return None;
@@ -851,7 +851,8 @@ impl Deck {
         let tag = placed_tag(&self.talk.slides[index], source)?;
         let (_, said) = crate::maps::read_map_tag(tag, on.rect, on.rotate);
         let read = crate::read_map_data(&*self.files, &on.srcs);
-        read.notices.into_iter().chain(said).next()
+        let (_, styles) = crate::layer_styles(&on, &read, &*self.files, &crate::talk_theme(&self.talk));
+        read.notices.into_iter().chain(styles).chain(said).next()
     }
 
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be

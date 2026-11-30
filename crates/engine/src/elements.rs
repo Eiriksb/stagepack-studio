@@ -13,11 +13,11 @@ use toolkit::{Color, Ctx, CtxData, Element, Placed, Props, RenderInput, ShapeKin
 
 use crate::flow::{Content, Drawing, Flow, MAX_NOTICE_CHARS, TEXT_TAG, column, rounded_rect, rounded_rect_with};
 use slides_components::shortened;
-use crate::pictures::{ModelStill, Still, icon_pixmap, model_still_size};
+use crate::pictures::{MapStill, ModelStill, Still, icon_pixmap, model_still_size};
 use crate::slide::{ALIGN_UNPLACED, MAX_SIZE, SLIDE_HEIGHT, SLIDE_WIDTH, is_positioned, placeholder_color};
 use crate::native::Semantic;
 use crate::talk_components::{ComponentAnswer, Rendered, read_asset};
-use crate::maps::{MAP_IN_TEXT, MAP_NO_DATA, MAP_ROOM, map_srcs};
+use crate::maps::{MAP_IN_TEXT, MAP_NO_DATA, MAP_ROOM, map_srcs, read_map_tag};
 use crate::builtins::{MAP_TAG, BUTTON_IN_TEXT, BUTTON_TAG, button_colours, read_button_look};
 use crate::{Align, DisplayItem, LayoutEnv, NativeContent, Notice, PLACEMENT_ATTRS, PathStep, RegionDef, layout_by_name};
 
@@ -182,7 +182,8 @@ pub(crate) fn lay_out_positioned_tag(
         let (w, h) = box_size(wanted, Some(MODEL_ROOM));
         (Some(MODEL_ROOM), Some(flow.model(tag, Some((w, h)))))
     } else if tag.name == MAP_TAG {
-        (Some(MAP_ROOM), Some(flow.map(tag, true)))
+        let (w, h) = box_size(wanted, Some(MAP_ROOM));
+        (Some(MAP_ROOM), Some(flow.map(tag, Some((w, h)))))
     } else if tag.name == BUTTON_TAG {
         let (node, natural) = flow.placed_button(tag, wanted);
         (Some(natural), Some(node))
@@ -310,7 +311,7 @@ impl Flow<'_, '_> {
         }
         if tag.name == MAP_TAG {
             self.notice(MAP_IN_TEXT.to_string());
-            return Some(self.map(tag, false));
+            return Some(self.map(tag, None));
         }
         if tag.name == BUTTON_TAG {
             self.notice(BUTTON_IN_TEXT.to_string());
@@ -575,10 +576,11 @@ impl Flow<'_, '_> {
         self.placeholder(label, node_size)
     }
 
-    /// A map's placeholder, labelled with the files it shows, or saying it has none: `boxed` if
-    /// it's placed, and as large as its box, or else as large as a map is unless it says. Its
-    /// files aren't read here, which may be the window's thread.
-    fn map(&mut self, tag: &Tag, boxed: bool) -> NodeId {
+    /// A map's still: its starting view drawn `size` units large, or a still of it drawn at
+    /// another size while that's made, or else a placeholder labelled with the files it shows, or
+    /// saying it has none. Only a map placed on the slide, with a `size`, is drawn: as large as its
+    /// box. Its files are read and drawn aside when stills are, as this may be the window's thread.
+    fn map(&mut self, tag: &Tag, size: Option<(f32, f32)>) -> NodeId {
         let srcs = map_srcs(tag.attr("src"));
         let label = if srcs.is_empty() {
             self.notice(MAP_NO_DATA.to_string());
@@ -586,8 +588,18 @@ impl Flow<'_, '_> {
         } else {
             srcs.join(", ")
         };
-        let size = if boxed { size_of(0.0, 0.0, true) } else { size_of(MAP_ROOM.0, MAP_ROOM.1, false) };
-        self.placeholder(label, size)
+        let node_size = if size.is_some() { size_of(0.0, 0.0, true) } else { size_of(MAP_ROOM.0, MAP_ROOM.1, false) };
+        if let Some((w, h)) = size
+            && !srcs.is_empty()
+        {
+            let (on, _) = read_map_tag(tag, crate::Rect { x: 0.0, y: 0.0, w, h }, 0.0);
+            let theme = self.theme.clone();
+            let env = &mut *self.env;
+            if let MapStill::Drawn(still) | MapStill::Coming(Some(still)) = env.pictures.map_still(&on, (w, h), model_still_size(w, h), &theme, env.fonts, env.files) {
+                return self.leaf(Style { size: node_size, ..Style::default() }, Content::Picture(still));
+            }
+        }
+        self.placeholder(label, node_size)
     }
 
     /// A plain panel in the theme's colours, with a play mark in the middle.

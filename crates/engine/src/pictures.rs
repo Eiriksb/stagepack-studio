@@ -18,7 +18,8 @@ use slides_terminal::{CantPlay as CantReplay, Player};
 
 use crate::terminal_screen::{GridKey, LaidScreen, Placed, Shaped, grid, lay_out_screen, panel_alone, place, placed_bytes, shape, shaped_bytes};
 
-use crate::{ReadSeek, Rect, TalkFiles};
+use crate::{MapOn, MapView, ReadSeek, Rect, TalkFiles};
+use toolkit::Theme;
 
 /// The longest edge a picture is kept at.
 const MAX_EDGE: u32 = 4096;
@@ -106,6 +107,8 @@ pub struct PictureCache {
     model_stills: HashMap<ModelKey, CachedModelStill>,
     /// What draws a model's still, if anything can: the engine itself can't.
     draw_model: Option<DrawModel>,
+    /// The stills of the talk's maps, each drawn at its starting view and size.
+    map_stills: HashMap<MapKey, CachedMapStill>,
     /// The last screens of the talk's terminal recordings, by the recording's path in the talk,
     /// counted among the pictures' bytes.
     terminal_stills: HashMap<String, CachedTerminal>,
@@ -125,6 +128,7 @@ impl Default for PictureCache {
             aside: None,
             model_stills: HashMap::new(),
             draw_model: None,
+            map_stills: HashMap::new(),
             terminal_stills: HashMap::new(),
             layout_began: 0,
         }
@@ -183,6 +187,8 @@ pub struct StillJob {
     terminal: bool,
     /// The text of a terminal recording's last screen to be shaped, rather than its file read.
     shape: Option<ShapeWanted>,
+    /// A map's still to be read and drawn, from files of its own, rather than a file read.
+    map: Option<Box<MapStillJob>>,
 }
 
 /// A recording's last screen, laid out in cells, to have its text shaped for rows of a height, with
@@ -227,16 +233,22 @@ impl StillJob {
         self.terminal
     }
 
-    /// Whether it's made from its file: all are but a recording's screen to have its text shaped.
+    /// Whether it's a map's still, read from its files and drawn.
+    pub fn is_map(&self) -> bool {
+        self.map.is_some()
+    }
+
+    /// Whether it's made from its file: all are but a recording's screen to have its text shaped,
+    /// and a map's still, which reads its files itself.
     pub fn reads_a_file(&self) -> bool {
-        self.shape.is_none()
+        self.shape.is_none() && self.map.is_none()
     }
 
     /// Makes a terminal recording's still from its file, read with [`recording_bytes`], or why
     /// that couldn't be read. As [`Self::make`], it's for a thread other than the window's.
     pub fn make_recording(self, bytes: Result<Vec<u8>, CantReplay>) -> MadeStill {
         let still = Made::Terminal(make_terminal_still(bytes));
-        MadeStill { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape, still }
+        MadeStill { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape, map: self.map, still }
     }
 
     /// Makes the still from what `reader` reads, the video's, model's or recording's file, or,
@@ -244,6 +256,7 @@ impl StillJob {
     /// it's for a thread other than the window's.
     pub fn make(self, reader: Option<Box<dyn ReadSeek>>) -> MadeStill {
         let still = match &self.model {
+            _ if let Some(map) = &self.map => Made::Map(map.make()),
             _ if let Some(wanted) = &self.shape => {
                 let shaped: Shaped = wanted.shaped.clone().unwrap_or_else(|| Arc::from(shape(&wanted.laid, wanted.row, &mut wanted.fonts.clone().fonts())));
                 let placed = grid(wanted.laid.columns, wanted.laid.rows, wanted.rect).map(|grid| (grid.key(), Placed::from(place(&wanted.laid, &grid, &shaped))));
@@ -253,7 +266,7 @@ impl StillJob {
             Some(wanted) => Made::Model(make_model_still(reader, wanted)),
             None => Made::Video(make_still(reader)),
         };
-        MadeStill { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape, still }
+        MadeStill { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape, map: self.map, still }
     }
 }
 
@@ -264,6 +277,8 @@ enum Made {
     Terminal(TerminalStill),
     /// A recording's screen's text, shaped, and placed in a box.
     Shaped(Shaped, Option<(GridKey, Placed)>),
+    /// A map's starting view, drawn.
+    Map(Arc<Pixmap>),
 }
 
 /// A still made aside, for [`crate::Deck::take_still`] to take in.
@@ -273,6 +288,7 @@ pub struct MadeStill {
     model: Option<ModelWanted>,
     terminal: bool,
     shape: Option<ShapeWanted>,
+    map: Option<Box<MapStillJob>>,
     still: Made,
 }
 
@@ -284,7 +300,7 @@ impl MadeStill {
 
     /// The still to be made again, as when its file was taken away while it was read.
     pub fn again(self) -> StillJob {
-        StillJob { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape }
+        StillJob { path: self.path, version: self.version, model: self.model, terminal: self.terminal, shape: self.shape, map: self.map }
     }
 }
 
@@ -442,6 +458,103 @@ struct CachedModelStill {
     last_used: u64,
 }
 
+/// What a map shows on the slide while it isn't live: its starting view, drawn.
+#[derive(Clone)]
+pub(crate) enum MapStill {
+    Drawn(Arc<Pixmap>),
+    /// Being read and drawn on another thread, with a still of it drawn before, at another size,
+    /// to show meanwhile, if there is one.
+    Coming(Option<Arc<Pixmap>>),
+}
+
+impl MapStill {
+    fn bytes(&self) -> usize {
+        match self {
+            MapStill::Drawn(still) => still.data().len(),
+            MapStill::Coming(_) => 0,
+        }
+    }
+}
+
+/// Which still of a map: what its tag gives and the theme, as text, the box it's drawn in, in
+/// slide units' bits, and the size it's drawn at, in pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MapKey {
+    text: String,
+    room: (u32, u32),
+    size: (u32, u32),
+}
+
+struct CachedMapStill {
+    still: MapStill,
+    /// The files it was drawn from, its data files and their style files, and what each was.
+    paths: Vec<String>,
+    versions: Vec<Option<FileVersion>>,
+    last_used: u64,
+}
+
+/// A map's still wanted: its starting view of its files, read and drawn as its tag and theme say,
+/// in a box `room` slide units large, at its key's size. It reads the talk's files itself, so it's
+/// made by [`StillJob::make`] with no reader, on whatever thread makes stills.
+#[derive(Clone)]
+pub struct MapStillJob {
+    key: MapKey,
+    on: MapOn,
+    room: (f32, f32),
+    theme: Theme,
+    /// What its files were when it was asked for.
+    versions: Vec<Option<FileVersion>>,
+    fonts: crate::FontsSeed,
+    files: Option<Arc<dyn TalkFiles + Send + Sync>>,
+}
+
+impl MapStillJob {
+    /// The still, read from the files it was given and drawn: for a thread other than the window's.
+    fn make(&self) -> Arc<Pixmap> {
+        let mut fonts = self.fonts.clone().fonts();
+        match &self.files {
+            Some(files) => Arc::new(draw_map_still(self, &**files, &mut fonts)),
+            None => Arc::new(draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts)),
+        }
+    }
+}
+
+/// The paths in the talk a map's still is drawn from: each data file, and the style file beside it.
+fn map_paths(on: &MapOn) -> Vec<String> {
+    on.srcs.iter().take(crate::MAP_MOST_FILES).filter_map(|src| crate::packed::normalise(src)).flat_map(|path| {
+        let style = crate::maps::style_path(&path);
+        std::iter::once(path).chain(style)
+    }).collect()
+}
+
+/// What each of `paths` is now, found without reading them.
+fn map_versions(paths: &[String], files: &dyn TalkFiles) -> Vec<Option<FileVersion>> {
+    paths.iter().map(|path| large_file_version(path, files)).collect()
+}
+
+/// The still `job` wants, its files read from `files` and drawn with `fonts`: the map's starting
+/// view, or, with none, a view fitting all its data. A map that couldn't be drawn shows its ground.
+fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::Fonts) -> Pixmap {
+    STILLS_MADE_HERE.with(|made| made.set(made.get() + 1));
+    let (w, h) = job.key.size;
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let data = crate::read_map_data(files, &job.on.srcs);
+        let (styles, _) = crate::layer_styles(&job.on, &data, files, &job.theme);
+        let room = (f64::from(job.room.0.max(1.0)), f64::from(job.room.1.max(1.0)));
+        let fitted = || crate::map_bounds(&data).map(|bounds| MapView::fitting(bounds, room.0, room.1));
+        let view = job.on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
+        let projected = crate::Projected::new(&data);
+        let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32 };
+        crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h)
+    }));
+    drawn.unwrap_or_else(|_| {
+        let mut ground = Pixmap::new(w.max(1), h.max(1)).unwrap_or_else(|| Pixmap::new(1, 1).expect("a pixel"));
+        let colour = crate::map_ground(&job.theme);
+        ground.fill(tiny_skia::Color::from_rgba8(colour.r, colour.g, colour.b, 255));
+        ground
+    })
+}
+
 /// The longest edge a model's still is drawn at: as large as a slide is shown, and no larger.
 const MAX_MODEL_STILL_EDGE: f32 = 1920.0;
 
@@ -556,9 +669,11 @@ impl PictureCache {
         self.pictures.clear();
         self.stills.retain(|path, cached| large_file_version(path, files) == cached.version);
         self.model_stills.retain(|key, cached| large_file_version(&key.path, files) == cached.version);
+        self.map_stills.retain(|_, cached| map_versions(&cached.paths, files) == cached.versions);
         self.terminal_stills.retain(|path, cached| FileVersion::of_file(path, files) == cached.version);
         self.bytes = self.stills.values().map(|cached| cached.still.bytes()).sum::<usize>()
             + self.model_stills.values().map(|cached| cached.still.bytes()).sum::<usize>()
+            + self.map_stills.values().map(|cached| cached.still.bytes()).sum::<usize>()
             + self.terminal_stills.values().map(|cached| cached.bytes).sum::<usize>();
     }
 
@@ -607,7 +722,7 @@ impl PictureCache {
             // A file that isn't there is known not to be read without decoding anything.
             Some(_) if version.is_none() && files.len(path).is_none() => Still::Cannot(slides_video::CantPlay::CouldNotRead),
             Some(aside) => {
-                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: None, terminal: false, shape: None });
+                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: None, terminal: false, shape: None, map: None });
                 (aside.wanted)();
                 Still::Coming((aside.measure)(path))
             }
@@ -630,8 +745,21 @@ impl PictureCache {
     /// Takes in a still made aside, and gives the path of its video if it was still wanted:
     /// one whose file has changed since it was asked for isn't, and is asked for again.
     pub(crate) fn take_still(&mut self, made: MadeStill) -> Option<String> {
-        let MadeStill { path, version, model, shape: shaped_for, still, .. } = made;
+        let MadeStill { path, version, model, shape: shaped_for, map, still, .. } = made;
         match (still, model) {
+            (Made::Map(drawn), _) => {
+                let job = map?;
+                let cached = self.map_stills.get_mut(&job.key)?;
+                if !matches!(cached.still, MapStill::Coming(_)) || cached.versions != job.versions {
+                    return None;
+                }
+                let still = MapStill::Drawn(drawn);
+                self.bytes += still.bytes();
+                cached.still = still;
+                self.let_go_of_unused();
+                // The slides that asked for it name it by what keys it, not by a file.
+                return Some(job.key.text);
+            }
             (Made::Shaped(shaped, placed), _) => {
                 let wanted = shaped_for?;
                 let cached = self.terminal_stills.get_mut(&path)?;
@@ -720,7 +848,7 @@ impl PictureCache {
                     self.model_stills.remove(other);
                 }
                 aside.jobs.retain(|job| job.model.as_ref().is_none_or(|model| !older.contains(&model.key)));
-                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: Some(wanted), terminal: false, shape: None });
+                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: Some(wanted), terminal: false, shape: None, map: None });
                 (aside.wanted)();
                 let before = self
                     .model_stills
@@ -738,6 +866,64 @@ impl PictureCache {
         };
         self.bytes += still.bytes();
         self.model_stills.insert(key, CachedModelStill { still: still.clone(), version, last_used: asked_for });
+        self.let_go_of_unused();
+        still
+    }
+
+    /// The still of the map `on`, in a box `room` slide units large, in `theme`, drawn at its
+    /// starting view `size` pixels large: made once for each version of its files and their style
+    /// files, its tag, theme, box and size. It's read and drawn aside, if stills are made aside and
+    /// the files can be read on another thread, and a still of it drawn before at another size
+    /// shows meanwhile; otherwise it's read and drawn here.
+    pub(crate) fn map_still(&mut self, on: &MapOn, room: (f32, f32), size: (u32, u32), theme: &Theme, fonts: &mut crate::Fonts, files: &dyn TalkFiles) -> MapStill {
+        let text = format!("map {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, theme);
+        self.stills_asked.push(text.clone());
+        self.asked_for += 1;
+        let asked_for = self.asked_for;
+        let key = MapKey { text, room: (room.0.to_bits(), room.1.to_bits()), size };
+        if let Some(cached) = self.map_stills.get_mut(&key) {
+            cached.last_used = asked_for;
+            return cached.still.clone();
+        }
+        let paths = map_paths(on);
+        let versions = map_versions(&paths, files);
+        let job = MapStillJob { key: key.clone(), on: on.clone(), room, theme: theme.clone(), versions: versions.clone(), fonts: fonts.seed(), files: None };
+        let still = match (&mut self.aside, files.shared()) {
+            (Some(aside), Some(shared)) => {
+                // One of the same map still being drawn at another size isn't wanted now, as when
+                // the map is being resized: it's asked for again if it's wanted after all.
+                let older: Vec<MapKey> = self
+                    .map_stills
+                    .iter()
+                    .filter(|(other, cached)| other.text == key.text && matches!(cached.still, MapStill::Coming(_)))
+                    .map(|(other, _)| other.clone())
+                    .collect();
+                for other in &older {
+                    self.map_stills.remove(other);
+                }
+                aside.jobs.retain(|job| job.map.as_ref().is_none_or(|map| !older.contains(&map.key)));
+                let first = on.srcs.first().cloned().unwrap_or_default();
+                let map = Box::new(MapStillJob { files: Some(shared), ..job });
+                aside.jobs.push(StillJob { path: first, version: None, model: None, terminal: false, shape: None, map: Some(map) });
+                (aside.wanted)();
+                let before = self
+                    .map_stills
+                    .iter()
+                    .filter(|(other, cached)| other.text == key.text && cached.versions == versions)
+                    .filter_map(|(_, cached)| match &cached.still {
+                        MapStill::Drawn(still) => Some((cached.last_used, still.clone())),
+                        MapStill::Coming(_) => None,
+                    })
+                    .max_by_key(|(last_used, _)| *last_used)
+                    .map(|(_, still)| still);
+                MapStill::Coming(before)
+            }
+            // Files that can't be read on another thread, or no stills made aside, as for an
+            // export, which lays its slides out on a thread of its own.
+            _ => MapStill::Drawn(Arc::new(draw_map_still(&job, files, fonts))),
+        };
+        self.bytes += still.bytes();
+        self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });
         self.let_go_of_unused();
         still
     }
@@ -777,7 +963,7 @@ impl PictureCache {
             _ if version.is_none() => TerminalStill::Cannot(CantReplay::CouldNotRead),
             None => make_terminal_still(recording_bytes(files, path)),
             Some(aside) => {
-                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: None, terminal: true, shape: None });
+                aside.jobs.push(StillJob { path: path.to_string(), version: version.clone(), model: None, terminal: true, shape: None, map: None });
                 (aside.wanted)();
                 TerminalStill::Coming
             }
@@ -834,7 +1020,7 @@ impl PictureCache {
             if cached.shaping != Some(grid.key()) {
                 cached.shaping = Some(grid.key());
                 let shape = ShapeWanted { laid: laid.clone(), row: grid.row, rect, shaped: shaped.map(|(shaped, _)| shaped), fonts: fonts.seed() };
-                aside.jobs.push(StillJob { path: path.to_string(), version: cached.version.clone(), model: None, terminal: true, shape: Some(shape) });
+                aside.jobs.push(StillJob { path: path.to_string(), version: cached.version.clone(), model: None, terminal: true, shape: Some(shape), map: None });
                 (aside.wanted)();
             }
             return None;
@@ -879,12 +1065,20 @@ impl PictureCache {
             }
             same
         });
+        self.map_stills.retain(|_, cached| {
+            let same = map_versions(&cached.paths, files) == cached.versions;
+            if !same {
+                *held -= cached.still.bytes();
+            }
+            same
+        });
     }
 
     /// Whether any still is still being made aside.
     pub(crate) fn stills_coming(&self) -> bool {
         self.stills.values().any(|cached| matches!(cached.still, Still::Coming(_)))
             || self.model_stills.values().any(|cached| matches!(cached.still, ModelStill::Coming(_)))
+            || self.map_stills.values().any(|cached| matches!(cached.still, MapStill::Coming(_)))
             || self.terminal_stills.values().any(|cached| matches!(cached.still, TerminalStill::Coming))
     }
 
@@ -977,6 +1171,22 @@ impl PictureCache {
                 self.bytes -= cached.still.bytes();
             }
         }
+        // And a map's.
+        let mut maps: Vec<(u64, MapKey)> = self
+            .map_stills
+            .iter()
+            .filter(|(_, cached)| matches!(&cached.still, MapStill::Drawn(still) if Arc::strong_count(still) == 1))
+            .map(|(key, cached)| (cached.last_used, key.clone()))
+            .collect();
+        maps.sort_unstable_by_key(|(last_used, _)| *last_used);
+        for (_, key) in maps {
+            if self.bytes <= self.memory_budget {
+                break;
+            }
+            if let Some(cached) = self.map_stills.remove(&key) {
+                self.bytes -= cached.still.bytes();
+            }
+        }
         for (_, still, path) in unused {
             if self.bytes <= self.memory_budget {
                 break;
@@ -1027,7 +1237,7 @@ impl PictureCache {
     /// Forgets every picture whose file is no longer the one that was read, and says
     /// whether there were any.
     pub(crate) fn drop_replaced(&mut self, files: &dyn TalkFiles) -> bool {
-        let before = (self.pictures.len(), self.stills.len() + self.model_stills.len() + self.terminal_stills.len());
+        let before = (self.pictures.len(), self.stills.len() + self.model_stills.len() + self.map_stills.len() + self.terminal_stills.len());
         let held = &mut self.bytes;
         self.terminal_stills.retain(|path, cached| {
             let same = FileVersion::of_file(path, files) == cached.version;
@@ -1057,7 +1267,14 @@ impl PictureCache {
             }
             same
         });
-        (self.pictures.len(), self.stills.len() + self.model_stills.len() + self.terminal_stills.len()) != before
+        self.map_stills.retain(|_, cached| {
+            let same = map_versions(&cached.paths, files) == cached.versions;
+            if !same {
+                *held -= cached.still.bytes();
+            }
+            same
+        });
+        (self.pictures.len(), self.stills.len() + self.model_stills.len() + self.map_stills.len() + self.terminal_stills.len()) != before
     }
 }
 

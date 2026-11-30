@@ -255,7 +255,7 @@ pub fn button_fault_notice(fault: ButtonFault) -> &'static str {
 }
 
 /// `from` taken `amount` of the way to `to`.
-fn mixed(from: Color, to: Color, amount: f32) -> Color {
+pub(crate) fn mixed(from: Color, to: Color, amount: f32) -> Color {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round().clamp(0.0, 255.0) as u8;
     Color::rgb(channel(from.r, to.r), channel(from.g, to.g), channel(from.b, to.b))
 }

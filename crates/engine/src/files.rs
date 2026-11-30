@@ -102,6 +102,12 @@ pub trait TalkFiles {
     fn never_changes(&self) -> bool {
         false
     }
+
+    /// These same files, to be read on another thread, if they can be: what a map's still is
+    /// read and drawn from off the thread laying its slide out.
+    fn shared(&self) -> Option<std::sync::Arc<dyn TalkFiles + Send + Sync>> {
+        None
+    }
 }
 
 /// A talk kept in a folder on disk.
@@ -261,6 +267,10 @@ impl TalkFiles for std::sync::Arc<dyn TalkFiles + Send + Sync> {
 
     fn never_changes(&self) -> bool {
         (**self).never_changes()
+    }
+
+    fn shared(&self) -> Option<std::sync::Arc<dyn TalkFiles + Send + Sync>> {
+        Some(self.clone())
     }
 }
 

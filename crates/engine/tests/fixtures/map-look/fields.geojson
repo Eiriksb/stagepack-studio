@@ -1,0 +1,5 @@
+{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"name":"North field","crop":"Barley","area_ha":12.5,"planted":"April"},"geometry":{"type":"Polygon","coordinates":[[[10.710,59.930],[10.750,59.932],[10.752,59.940],[10.715,59.939],[10.710,59.930]]]}},
+{"type":"Feature","properties":{"name":"South field","crop":"Oats","area_ha":21.0,"planted":"May","note":"The pond in the middle is left wild."},"geometry":{"type":"Polygon","coordinates":[[[10.730,59.905],[10.775,59.905],[10.780,59.918],[10.735,59.920],[10.730,59.905]],[[10.748,59.909],[10.760,59.909],[10.760,59.914],[10.748,59.914],[10.748,59.909]]]}},
+{"type":"Feature","properties":{"name":"Long meadow","crop":"Hay","area_ha":8.25,"planted":"March"},"geometry":{"type":"Polygon","coordinates":[[[10.762,59.925],[10.795,59.924],[10.795,59.935],[10.766,59.936],[10.762,59.925]]]}}
+]}

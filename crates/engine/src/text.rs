@@ -383,6 +383,32 @@ pub fn draw_text(target: &mut PixmapMut, text: &ShapedText, fonts: &mut Fonts, t
     }
 }
 
+/// Draws a halo around shaped text: each glyph's outline stroked `width` wide in `color`, half
+/// of it outside the glyph, with slide units mapped through `transform` as [`draw_text`] maps
+/// them. Drawn before the text, it sets the text apart from what's under it. Glyphs with no
+/// outline, colour emoji, have none.
+pub fn draw_text_halo(target: &mut PixmapMut, text: &ShapedText, fonts: &mut Fonts, transform: Transform, color: ToolkitColor, width: f32) {
+    if !(width.is_finite() && width > 0.0) {
+        return;
+    }
+    let paint = solid(color.r, color.g, color.b, color.a);
+    let stroke = tiny_skia::Stroke { width, line_join: tiny_skia::LineJoin::Round, line_cap: tiny_skia::LineCap::Round, ..tiny_skia::Stroke::default() };
+    for run in text.buffer.layout_runs() {
+        for glyph in run.glyphs.iter() {
+            let physical = glyph.physical((0.0, 0.0), 1.0);
+            let at = transform.pre_translate(glyph.x, run.line_y + physical.y as f32);
+            let path = fonts
+                .cache
+                .get_outline_commands(&mut fonts.system, physical.cache_key)
+                .filter(|commands| !commands.is_empty())
+                .and_then(outline_path);
+            if let Some(path) = path {
+                target.stroke_path(&path, &paint, &stroke, at, None);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
