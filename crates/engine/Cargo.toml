@@ -26,6 +26,8 @@ zip = { version = "=9.5.0", default-features = false, features = ["deflate"] }
 unicode-segmentation = "=1.13.3"
 # The script type of cosmic-text's fallback lists, at the version it uses.
 unicode-script = "=0.5.9"
+# Reading a map's GPX files. Already built for slides-pptx, at the version it uses.
+quick-xml = "=0.41.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

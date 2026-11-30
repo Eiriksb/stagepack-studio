@@ -28,7 +28,7 @@ use sha2::{Digest as _, Sha256};
 use slides_components::BuildEntry;
 use slides_engine::{AddedFile, is_large_kind, open_packed, read_talk_text, write_atomically};
 
-use crate::added_files::{FileKind, MAX_ADDED_BYTES, is_added_path, kind_of_path, large_folders};
+use crate::added_files::{FileKind, is_added_path, kind_of_path, large_folders, most_bytes_at};
 use crate::document::{SLIDES_FILE, TalkPlace, UNTITLED_NAME, UntitledId};
 use crate::permissions::BuildPermissions;
 
@@ -888,7 +888,7 @@ fn keep_file(slot: &Path, path: &str, file: &AddedFile) -> io::Result<()> {
     let target = slot.join(FILES_FOLDER).join(path);
     match file {
         AddedFile::Bytes(bytes) => {
-            if read_small(&target, MAX_ADDED_BYTES as u64).is_some_and(|kept| *kept == **bytes) {
+            if read_small(&target, most_bytes_at(path)).is_some_and(|kept| *kept == **bytes) {
                 return Ok(());
             }
             write_private(&target, bytes)
@@ -985,7 +985,7 @@ fn kept_files(slot: &Path) -> Vec<(String, Arc<[u8]>)> {
                 continue;
             }
             // `read_small` reads only a plain file, and not through a link.
-            if let Some(bytes) = read_small(&entry.path(), MAX_ADDED_BYTES as u64) {
+            if let Some(bytes) = read_small(&entry.path(), most_bytes_at(&name)) {
                 kept.push((name, Arc::from(bytes)));
             }
         }

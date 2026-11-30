@@ -48,13 +48,16 @@ pub enum FileKind {
     Model,
     /// A terminal recording, which is a small text file of the talk's, held as a chart's data is.
     Recording,
+    /// A map's GeoJSON or GPX file, held as a chart's data is, though it may be larger. A map's
+    /// CSV is [`FileKind::Data`].
+    MapData,
 }
 
 impl FileKind {
     /// The talk's folder the file goes in.
     pub fn folder(self) -> &'static str {
         match self {
-            FileKind::Picture | FileKind::Data | FileKind::Video | FileKind::Model | FileKind::Recording => "assets",
+            FileKind::Picture | FileKind::Data | FileKind::Video | FileKind::Model | FileKind::Recording | FileKind::MapData => "assets",
             FileKind::ComponentSource => "components",
             FileKind::ComponentBuild => "build",
         }
@@ -70,6 +73,7 @@ impl FileKind {
             FileKind::Video => &["mp4", "m4v", "mov"],
             FileKind::Model => &["glb", "ply"],
             FileKind::Recording => &["cast"],
+            FileKind::MapData => &["geojson", "gpx"],
         }
     }
 
@@ -83,11 +87,13 @@ impl FileKind {
     }
 
     /// The largest file of this kind that can be added to a talk: for a kind that can be large,
-    /// the most a large file can be; for any other, [`MAX_ADDED_BYTES`].
+    /// the most a large file can be; for map data, the most a map reads; for any other,
+    /// [`MAX_ADDED_BYTES`].
     pub fn max_bytes(self) -> u64 {
         match self {
             FileKind::Video => MAX_VIDEO_BYTES,
             FileKind::Model => MAX_MODEL_BYTES,
+            FileKind::MapData => slides_engine::MAP_MOST_BYTES,
             _ => MAX_ADDED_BYTES as u64,
         }
     }
@@ -101,11 +107,12 @@ impl FileKind {
             FileKind::Video => "video",
             FileKind::Model => "model",
             FileKind::Recording => "terminal recording",
+            FileKind::MapData => "map file",
         }
     }
 
     /// Every kind, in the order a path's kind is looked for.
-    pub(crate) const ALL: [FileKind; 7] = [
+    pub(crate) const ALL: [FileKind; 8] = [
         FileKind::Picture,
         FileKind::Data,
         FileKind::ComponentSource,
@@ -113,6 +120,7 @@ impl FileKind {
         FileKind::Video,
         FileKind::Model,
         FileKind::Recording,
+        FileKind::MapData,
     ];
 }
 
@@ -147,6 +155,33 @@ pub(crate) fn model_head_fits(ext: &str, head: &[u8]) -> bool {
 /// How many bytes of a model's start [`model_head_fits`] is given.
 pub(crate) const MODEL_HEAD_BYTES: usize = 12;
 
+/// Whether `head`, the first bytes of a file named with the extension `ext`, say it's map data of
+/// that kind: UTF-8 text that, after any byte order mark and blank space, opens a JSON object for
+/// a GeoJSON, or an XML tag for a GPX that names `<gpx` early on. Whether the map can read all of
+/// it is found when it's drawn.
+pub(crate) fn map_head_fits(ext: &str, head: &[u8]) -> bool {
+    // A head cut inside a character still starts as text.
+    let text = match std::str::from_utf8(head) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() => std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default(),
+        Err(_) => return false,
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    match ext.to_ascii_lowercase().as_str() {
+        "geojson" => text.starts_with('{'),
+        "gpx" => text.starts_with('<') && text.contains("<gpx"),
+        _ => false,
+    }
+}
+
+/// How many bytes of a map file's start [`map_head_fits`] is given.
+pub(crate) const MAP_HEAD_BYTES: usize = 1024;
+
+/// The most bytes the file added to a talk at `path` can hold, by its kind.
+pub(crate) fn most_bytes_at(path: &str) -> u64 {
+    kind_of_path(path).map_or(MAX_ADDED_BYTES as u64, FileKind::max_bytes)
+}
+
 /// Why a file wasn't added. Its words are the sentence the person adding it is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAdded {
@@ -163,6 +198,10 @@ pub enum NotAdded {
     NotAModel,
     /// A file named as a terminal recording that doesn't start as one does.
     NotARecording,
+    /// A file named as map data that doesn't start as it does.
+    NotMapData,
+    /// Map data over [`slides_engine::MAP_MOST_BYTES`].
+    MapDataTooLarge,
     /// The disk hasn't room for it, as was seen before anything was copied.
     NoRoom,
     /// The disk filled up while it was copied.
@@ -189,6 +228,8 @@ impl std::fmt::Display for NotAdded {
             NotAdded::NotAModel => "This file isn't a 3D model.",
             // As a recording on a slide that isn't one says.
             NotAdded::NotARecording => "This file isn't a terminal recording.",
+            NotAdded::NotMapData => "This file isn't map data.",
+            NotAdded::MapDataTooLarge => "That map file is larger than 64 MB, so it wasn't added.",
             NotAdded::NoRoom => "There isn't room on the disk for that file, so it wasn't added.",
             NotAdded::RanOutOfRoom => "The disk filled up while that file was copied, so it wasn't added.",
             NotAdded::Changed => "That file changed or went while it was copied, so it wasn't added.",
@@ -204,6 +245,7 @@ impl NotAdded {
         match kind {
             FileKind::Model => NotAdded::ModelTooLarge,
             FileKind::Video => NotAdded::VideoTooLarge,
+            FileKind::MapData => NotAdded::MapDataTooLarge,
             // Not kinds that can be large: only asked of those that can.
             FileKind::Picture | FileKind::Data | FileKind::ComponentSource | FileKind::ComponentBuild | FileKind::Recording => {
                 NotAdded::TooLarge
@@ -292,7 +334,11 @@ pub(crate) fn component_stem(suggested: &str) -> Option<&str> {
 
 /// `bytes` checked to be a file of `kind`, as they'd be written, with the extension they go under.
 fn checked(kind: FileKind, suggested: &str, bytes: Vec<u8>) -> Result<(Vec<u8>, &'static str), NotAdded> {
-    if bytes.len() > MAX_ADDED_BYTES {
+    // Held in memory until saved: map data may be larger than any other kind held so.
+    if kind == FileKind::MapData && bytes.len() as u64 > kind.max_bytes() {
+        return Err(NotAdded::MapDataTooLarge);
+    }
+    if kind != FileKind::MapData && bytes.len() > MAX_ADDED_BYTES {
         return Err(NotAdded::TooLarge);
     }
     let (_, given) = split_extension(suggested);
@@ -313,9 +359,12 @@ fn checked(kind: FileKind, suggested: &str, bytes: Vec<u8>) -> Result<(Vec<u8>, 
     if kind == FileKind::Recording && !is_recording(&bytes) {
         return Err(NotAdded::NotARecording);
     }
+    if kind == FileKind::MapData && !(map_head_fits(ext, &bytes[..bytes.len().min(MAP_HEAD_BYTES)]) && std::str::from_utf8(&bytes).is_ok()) {
+        return Err(NotAdded::NotMapData);
+    }
     let fits = match kind {
         FileKind::Data => std::str::from_utf8(&bytes).is_ok(),
-        FileKind::Recording => true,
+        FileKind::Recording | FileKind::MapData => true,
         // The engine finds the component's tag in its source: one it can't is no component.
         FileKind::ComponentSource => std::str::from_utf8(&bytes).ok().and_then(slides_components::component_tag).is_some(),
         FileKind::ComponentBuild => bytes.starts_with(WASM_MAGIC),

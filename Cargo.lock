@@ -7307,6 +7307,7 @@ dependencies = [
  "image",
  "libc",
  "proptest",
+ "quick-xml 0.41.0",
  "resvg 0.46.0",
  "serde_json",
  "slides-components",

@@ -7,6 +7,7 @@ mod files;
 mod flow;
 mod highlight;
 mod layouts;
+mod maps;
 mod native;
 mod packed;
 mod pictures;
@@ -33,6 +34,10 @@ pub use display::*;
 pub use files::*;
 pub use highlight::*;
 pub use layouts::*;
+pub use maps::{
+    Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES, MapData, MapLayer, Shape, map_no_lat_lon,
+    map_not_that_kind, map_outside, map_too_large, read_map_data,
+};
 pub use native::*;
 pub use packed::*;
 pub use pictures::{DrawModel, MadeStill, MeasureVideo, PictureCache, PictureFormat, stills_decoded_on_this_thread, StillJob, StillWanted, icon_names, icon_preview, picture_as_png, picture_format, recording_bytes};

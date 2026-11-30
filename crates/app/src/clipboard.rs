@@ -486,6 +486,10 @@ fn pasted_file(file: JsonFile) -> Option<PastedFile> {
         FileKind::Picture => slides_engine::picture_format(&bytes).is_some(),
         FileKind::Data => std::str::from_utf8(&bytes).is_ok(),
         FileKind::Recording => crate::added_files::is_recording(&bytes),
+        FileKind::MapData => {
+            let ext = file.path.rsplit_once('.').map_or("", |(_, ext)| ext);
+            crate::added_files::map_head_fits(ext, &bytes[..bytes.len().min(crate::added_files::MAP_HEAD_BYTES)]) && std::str::from_utf8(&bytes).is_ok()
+        }
         FileKind::ComponentSource => {
             bytes.len() as u64 <= slides_engine::MAX_SOURCE_BYTES
                 && std::str::from_utf8(&bytes).is_ok_and(|source| slides_components::check_source(&file.path, source).is_ok())
@@ -515,7 +519,7 @@ pub fn pasted_kind(path: &str) -> Option<FileKind> {
         return None;
     }
     let kinds: &[FileKind] = match folder {
-        "assets" => &[FileKind::Picture, FileKind::Data, FileKind::Video, FileKind::Model, FileKind::Recording],
+        "assets" => &[FileKind::Picture, FileKind::Data, FileKind::Video, FileKind::Model, FileKind::Recording, FileKind::MapData],
         "components" => &[FileKind::ComponentSource],
         "build" => &[FileKind::ComponentBuild],
         _ => return None,

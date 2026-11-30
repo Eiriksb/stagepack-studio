@@ -127,61 +127,107 @@ fn csv_records(text: &str) -> Result<Vec<Vec<String>>, String> {
     let too_many_rows = || format!("The chart's data has more than {MAX_POINTS} rows, and a chart can show at most {MAX_POINTS}");
     let too_many_series = || format!("The chart's data has more than {MAX_SERIES} series, and a chart can show at most {MAX_SERIES}");
     let mut records: Vec<Vec<String>> = Vec::new();
-    let mut record: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let (mut quoted, mut was_quoted) = (false, false);
-    let mut chars = text.strip_prefix('\u{feff}').unwrap_or(text).chars().peekable();
-
-    let end_field = |record: &mut Vec<String>, field: &mut String, was_quoted: &mut bool| -> Result<(), String> {
-        let value = std::mem::take(field);
-        record.push(if *was_quoted { value } else { value.trim().to_string() });
-        *was_quoted = false;
-        // A label column, and a column for each series.
-        if record.len() > MAX_SERIES + 1 { Err(too_many_series()) } else { Ok(()) }
-    };
-    let end_record = |records: &mut Vec<Vec<String>>, record: &mut Vec<String>| -> Result<(), String> {
-        let done = std::mem::take(record);
-        if !(done.len() == 1 && done[0].is_empty()) {
-            records.push(done);
-        }
+    // A label column, and a column for each series.
+    for record in CsvRecords::new(text, MAX_SERIES + 1) {
+        records.push(record.map_err(|_| too_many_series())?);
         // A header, and a row for each point.
-        if records.len() > MAX_POINTS + 1 { Err(too_many_rows()) } else { Ok(()) }
-    };
-
-    while let Some(c) = chars.next() {
-        if quoted {
-            match c {
-                '"' if chars.peek() == Some(&'"') => {
-                    chars.next();
-                    field.push('"');
-                }
-                '"' => quoted = false,
-                _ => field.push(c),
-            }
-            continue;
+        if records.len() > MAX_POINTS + 1 {
+            return Err(too_many_rows());
         }
-        match c {
-            '"' if !was_quoted && field.trim().is_empty() => {
-                field.clear();
-                quoted = true;
-                was_quoted = true;
-            }
-            ',' => end_field(&mut record, &mut field, &mut was_quoted)?,
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' | '\r' => {
-                end_field(&mut record, &mut field, &mut was_quoted)?;
-                end_record(&mut records, &mut record)?;
-            }
-            // What follows a closing quote, before the comma, is left out.
-            _ if was_quoted => {}
-            _ => field.push(c),
-        }
-    }
-    if !field.is_empty() || was_quoted || !record.is_empty() {
-        end_field(&mut record, &mut field, &mut was_quoted)?;
-        end_record(&mut records, &mut record)?;
     }
     Ok(records)
+}
+
+/// A record with more fields than its reader allows.
+#[derive(Debug)]
+pub(crate) struct TooManyFields;
+
+/// The records of CSV text, one at a time, with blank lines left out. A field in double quotes
+/// can hold commas, line breaks and `""` for a quote; other fields are trimmed. A record that
+/// goes past `most_fields` stops there, as an error, so that one long line can't take a lot of
+/// memory; nothing follows it.
+pub(crate) struct CsvRecords<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    most_fields: usize,
+    stopped: bool,
+}
+
+impl<'a> CsvRecords<'a> {
+    pub(crate) fn new(text: &'a str, most_fields: usize) -> CsvRecords<'a> {
+        CsvRecords { chars: text.strip_prefix('\u{feff}').unwrap_or(text).chars().peekable(), most_fields, stopped: false }
+    }
+}
+
+impl Iterator for CsvRecords<'_> {
+    type Item = Result<Vec<String>, TooManyFields>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.stopped {
+            let mut record: Vec<String> = Vec::new();
+            let mut field = String::new();
+            let (mut quoted, mut was_quoted, mut line_ended) = (false, false, false);
+            let most_fields = self.most_fields;
+            let end_field = |record: &mut Vec<String>, field: &mut String, was_quoted: &mut bool| {
+                let value = std::mem::take(field);
+                record.push(if *was_quoted { value } else { value.trim().to_string() });
+                *was_quoted = false;
+                if record.len() > most_fields { Err(TooManyFields) } else { Ok(()) }
+            };
+            while let Some(c) = self.chars.next() {
+                if quoted {
+                    match c {
+                        '"' if self.chars.peek() == Some(&'"') => {
+                            self.chars.next();
+                            field.push('"');
+                        }
+                        '"' => quoted = false,
+                        _ => field.push(c),
+                    }
+                    continue;
+                }
+                let ended = match c {
+                    '"' if !was_quoted && field.trim().is_empty() => {
+                        field.clear();
+                        quoted = true;
+                        was_quoted = true;
+                        Ok(())
+                    }
+                    ',' => end_field(&mut record, &mut field, &mut was_quoted),
+                    '\r' if self.chars.peek() == Some(&'\n') => Ok(()),
+                    '\n' | '\r' => {
+                        line_ended = true;
+                        end_field(&mut record, &mut field, &mut was_quoted)
+                    }
+                    // What follows a closing quote, before the comma, is left out.
+                    _ if was_quoted => Ok(()),
+                    _ => {
+                        field.push(c);
+                        Ok(())
+                    }
+                };
+                if ended.is_err() {
+                    self.stopped = true;
+                    return Some(Err(TooManyFields));
+                }
+                if line_ended {
+                    break;
+                }
+            }
+            if !line_ended {
+                self.stopped = true;
+                if field.is_empty() && !was_quoted && record.is_empty() {
+                    return None;
+                }
+                if end_field(&mut record, &mut field, &mut was_quoted).is_err() {
+                    return Some(Err(TooManyFields));
+                }
+            }
+            if !(record.len() == 1 && record[0].is_empty()) {
+                return Some(Ok(record));
+            }
+        }
+        None
+    }
 }
 
 /// A series for each column after the first, which holds the labels. The first row names them.

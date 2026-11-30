@@ -651,3 +651,56 @@ fn whether_there_are_files_to_save_is_worked_out_once_per_change() {
     save(&mut doc);
     assert!(!doc.has_unsaved_changes());
 }
+
+const HUTS: &[u8] = br#"{"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [10, 60]}, "properties": {"name": "Larkspur Hut"}}]}"#;
+
+#[test]
+fn a_geojson_is_added_as_map_data() {
+    assert_eq!(FileKind::MapData.folder(), "assets");
+    assert_eq!(FileKind::MapData.extensions(), ["geojson", "gpx"]);
+    assert!(!FileKind::MapData.is_large());
+    assert_eq!(FileKind::MapData.max_bytes(), 64 * 1024 * 1024);
+    assert_eq!(NotAdded::NotMapData.to_string(), "This file isn't map data.");
+
+    let (_dir, _folder, mut doc) = talk();
+    let path = doc.add_file(FileKind::MapData, "Mountain Huts.geojson", HUTS.to_vec()).unwrap();
+    assert_eq!(path, "assets/mountain-huts.geojson");
+    assert_eq!(doc.add_file(FileKind::MapData, "again", HUTS.to_vec()).unwrap(), path, "the same bytes are one file");
+    let gpx = br#"<?xml version="1.0"?>
+<gpx version="1.1"><wpt lat="1" lon="1"/></gpx>"#;
+    assert_eq!(doc.add_file(FileKind::MapData, "walks.GPX", gpx.to_vec()).unwrap(), "assets/walks.gpx");
+    // Larger than a file added to a talk can otherwise be.
+    let mut big = HUTS.to_vec();
+    big.resize(40 * 1024 * 1024, b' ');
+    assert_eq!(doc.add_file(FileKind::MapData, "big.geojson", big).unwrap(), "assets/big.geojson");
+
+    let refused: Vec<(&str, &str, Vec<u8>, NotAdded)> = vec![
+        ("words in a .geojson", "words.geojson", b"just some words".to_vec(), NotAdded::NotMapData),
+        ("a web page in a .gpx", "page.gpx", b"<html><body>hello</body></html>".to_vec(), NotAdded::NotMapData),
+        ("bytes that aren't text", "odd.geojson", vec![b'{', 0xFF, 0xFE], NotAdded::NotMapData),
+        ("a .json", "huts.json", HUTS.to_vec(), NotAdded::NotThatKind),
+        ("a .csv, which is data", "camps.csv", b"lat,lon\n1,1\n".to_vec(), NotAdded::NotThatKind),
+    ];
+    for (what, name, bytes, why) in refused {
+        assert_eq!(doc.add_file(FileKind::MapData, name, bytes), Err(why), "{what}");
+    }
+    assert_eq!(doc.add_file(FileKind::Data, "camps.csv", b"lat,lon\n1,1\n".to_vec()).unwrap(), "assets/camps.csv");
+
+    // The engine reads it as the map's data, before the talk is saved.
+    let files = files_of(&doc);
+    let data = slides_engine::read_map_data(&*files, std::slice::from_ref(&path));
+    assert_eq!(data.notices, Vec::<String>::new());
+    assert_eq!(data.layers[0].name, "mountain-huts");
+}
+
+#[test]
+fn a_map_file_over_64_mb_is_not_added() {
+    assert_eq!(NotAdded::MapDataTooLarge.to_string(), "That map file is larger than 64 MB, so it wasn't added.");
+    assert_eq!(NotAdded::too_large(FileKind::MapData), NotAdded::MapDataTooLarge);
+    let (_dir, folder, mut doc) = talk();
+    let mut huge = HUTS.to_vec();
+    huge.resize(64 * 1024 * 1024 + 1, b' ');
+    assert_eq!(doc.add_file(FileKind::MapData, "huge.geojson", huge), Err(NotAdded::MapDataTooLarge));
+    assert!(doc.added_files().is_empty());
+    assert_eq!(names_under(&folder), ["slides.md"]);
+}
