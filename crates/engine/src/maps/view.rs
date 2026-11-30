@@ -1,5 +1,17 @@
 //! Where a map is seen from: its middle, zoom, turn and tilt, Web Mercator, and flying between
 //! views.
+//!
+//! Across ±180: a view's `lon` is always within −180 to 180, and [`MapView::to_box`] is a plain
+//! affine map of world units, which knows nothing of the world going round. So that data across
+//! the antimeridian, and data seen from a view panned across it, lands in the box:
+//! - each line and ring is first made continuous with [`unwrap_ring`], whose longitudes may then
+//!   run past ±180;
+//! - each whole feature, never a single vertex, is then moved by
+//!   [`MapView::nearest_copy`] of its first vertex's world x, to the copy of the world nearest
+//!   the view's middle, before `to_box`.
+//!
+//! [`MapView::from_box`] may give a world x outside 0 to 512: [`from_world`] wraps its longitude
+//! back within ±180, so a pan across 180 wraps the view and `nearest_copy` brings the data along.
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -101,6 +113,15 @@ impl MapView {
         MapView { lat: middle.lat, lon: middle.lon, zoom: if zoom.is_nan() { 0.0 } else { zoom.min(MAP_MOST_ZOOM) }, turn: 0.0, tilt: 0.0 }.cleaned()
     }
 
+    /// How far to move `world_x`, in world units at zoom 0, a whole number of worlds, so that it
+    /// lies within half a world of this view's middle: what a whole feature is moved by, its
+    /// first vertex's world x given, before [`Self::to_box`].
+    pub fn nearest_copy(&self, world_x: f64) -> f64 {
+        let middle = self::world_x(self.cleaned().lon);
+        let worlds = ((middle - world_x) / MAP_WORLD).round();
+        if worlds.is_finite() { worlds * MAP_WORLD } else { 0.0 }
+    }
+
     /// Where `world`, a place in world units at zoom 0, lies in a box `box_w` by `box_h` showing
     /// this view, in the box's units from its top-left corner.
     pub fn to_box(&self, world: (f64, f64), box_w: f64, box_h: f64) -> (f64, f64) {
@@ -179,9 +200,10 @@ pub fn to_world(place: LonLat) -> (f64, f64) {
 }
 
 /// The place at `world` on the Web Mercator world at zoom 0: [`to_world`] undone, its latitude
-/// held within ±85.05113. Its longitude isn't held: a place past the world's east edge is past 180.
+/// held within ±85.05113 and its longitude wrapped within ±180, so that a place past the world's
+/// east edge is on the world's west.
 pub fn from_world(world: (f64, f64)) -> LonLat {
-    let lon = world.0 / MAP_WORLD * 360.0 - 180.0;
+    let lon = heading(world.0 / MAP_WORLD * 360.0 - 180.0);
     let lat = (PI * (1.0 - 2.0 * world.1 / MAP_WORLD)).sinh().atan().to_degrees();
     LonLat { lon, lat: lat.clamp(-MAP_MOST_LATITUDE, MAP_MOST_LATITUDE) }
 }
@@ -216,6 +238,18 @@ pub fn map_bounds(data: &MapData) -> Option<Bounds> {
     let across = west_side + 360.0 - east_side;
     let both_sides = east_side.is_finite() && west_side.is_finite();
     Some(if both_sides && across < plain.east - plain.west { Bounds { west: east_side, east: west_side + 360.0, ..plain } } else { plain })
+}
+
+/// Makes the line or ring `points` continuous across ±180: each longitude is moved by whole
+/// worlds of 360 degrees so that it's at most 180 from the one before, and may then run past ±180.
+pub fn unwrap_ring(points: &mut [LonLat]) {
+    for at in 1..points.len() {
+        let before = points[at - 1].lon;
+        let apart = points[at].lon - before;
+        if apart.is_finite() {
+            points[at].lon -= 360.0 * (apart / 360.0).round();
+        }
+    }
 }
 
 /// `lon` as it lies within `bounds` as [`map_bounds`] gives them: a world east of where it is

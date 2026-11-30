@@ -9,7 +9,7 @@ mod data;
 mod view;
 
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
-pub use view::{MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_WORLD, MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrapped_lon};
+pub use view::{MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_WORLD, MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon};
 
 /// What a map says when its `src` names no file.
 pub const MAP_NO_DATA: &str = "This map has no data. Give it a file with src.";

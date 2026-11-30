@@ -286,3 +286,53 @@ fn data_across_the_antimeridian_fits_the_narrow_way() {
     assert_eq!(bounds, Bounds { west: -10.0, south: 0.0, east: 30.0, north: 5.0 });
     assert_eq!(unwrapped_lon(-10.0, &bounds), -10.0);
 }
+
+/// Where `place` lands in a box `w` by `h` showing `view`, moved to the copy of the world nearest it.
+fn in_box(view: &MapView, place: LonLat, w: f64, h: f64) -> (f64, f64) {
+    let (x, y) = to_world(place);
+    view.to_box((x + view.nearest_copy(x), y), w, h)
+}
+
+fn inside((x, y): (f64, f64), w: f64, h: f64) -> bool {
+    (0.0..=w).contains(&x) && (0.0..=h).contains(&y)
+}
+
+#[test]
+fn an_off_180_midpoint_puts_the_data_inside_the_box() {
+    let points = br#"{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"name":"East Reef"},"geometry":{"type":"Point","coordinates":[179.0,-17.0]}},
+{"type":"Feature","properties":{"name":"West Reef"},"geometry":{"type":"Point","coordinates":[-178.0,-16.0]}}]}"#;
+    let files = Held([("assets/reefs.geojson".to_string(), points.to_vec())].into_iter().collect());
+    let data = read_map_data(&files, &["assets/reefs.geojson".to_string()]);
+    let bounds = map_bounds(&data).unwrap();
+    let view = MapView::fitting(bounds, 960.0, 540.0);
+    assert!((-180.0..=180.0).contains(&view.lon), "{view:?}");
+    for place in [LonLat { lon: 179.0, lat: -17.0 }, LonLat { lon: -178.0, lat: -16.0 }, LonLat { lon: unwrapped_lon(-178.0, &bounds), lat: -16.0 }] {
+        let at = in_box(&view, place, 960.0, 540.0);
+        assert!(inside(at, 960.0, 540.0), "{place:?} lands at {at:?} in {view:?}");
+    }
+}
+
+#[test]
+fn a_line_across_180_stays_continuous() {
+    let mut line = [LonLat { lon: 179.0, lat: 0.0 }, LonLat { lon: -179.0, lat: 1.0 }];
+    unwrap_ring(&mut line);
+    assert!(near(line[0].lon, 179.0) && near(line[1].lon, 181.0), "{line:?}");
+    let mut back = [LonLat { lon: -179.0, lat: 0.0 }, LonLat { lon: 179.0, lat: 0.0 }, LonLat { lon: -179.5, lat: 0.0 }];
+    unwrap_ring(&mut back);
+    assert!(near(back[1].lon, -181.0) && near(back[2].lon, -179.5), "{back:?}");
+}
+
+#[test]
+fn a_pan_across_180_keeps_the_data_in_view() {
+    let start = MapView { lat: 0.0, lon: 179.9, zoom: 5.0, turn: 0.0, tilt: 0.0 };
+    // A drag that brings the point 300 units east of the middle to the middle.
+    let world = start.from_box((480.0 + 300.0, 270.0), 960.0, 540.0);
+    let place = from_world(world);
+    assert!((-180.0..=180.0).contains(&place.lon) && place.lon < -170.0, "{place:?}");
+    let panned = MapView { lat: place.lat, lon: place.lon, ..start };
+    let at = in_box(&panned, LonLat { lon: -179.9, lat: 0.0 }, 960.0, 540.0);
+    assert!(inside(at, 960.0, 540.0), "{at:?} in {panned:?}");
+    let at = in_box(&panned, LonLat { lon: 179.9, lat: 0.0 }, 960.0, 540.0);
+    assert!(inside(at, 960.0, 540.0) && near(at.0, 180.0), "the old middle is 300 west: {at:?}");
+}

@@ -37,7 +37,7 @@ pub use layouts::*;
 pub use maps::{
     Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FIELDS, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES,
     MAP_BASEMAP_LATER, MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_TILT_LATER, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
-    MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrapped_lon,
+    MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon,
     MapData, MapLayer, Shape, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large, most_geojson_objects_held, read_map_data,
 };
 pub use native::*;
