@@ -385,9 +385,10 @@ fn a_ring_of_one_point_and_a_null_geometry_are_skipped() {
     assert_eq!(field(&features[0], "name"), Some("Holed"));
     let Shape::Polygons(polygons) = &features[0].shape else { panic!("a polygon") };
     assert_eq!(polygons[0].len(), 1, "the ring of one point is left out");
-    // Every position read is counted, kept or not: the holed polygon's 4 and 1, the dot's 1 and
-    // the stub's 1.
-    assert_eq!(data.vertices, 7);
+    // Every position read is counted, kept or not, and each skipped ring and empty list counts
+    // one more: the holed polygon's 4, 1 and its skipped ring; the dot's 1 and its skipped ring;
+    // the stub's 1; and the empty multipoint's list.
+    assert_eq!(data.vertices, 10);
 
     let none = Held::with(&[("assets/none.geojson", br#"{"type": "Feature", "geometry": null, "properties": {}}"#)]);
     let data = read_map_data(&none, &srcs(&["assets/none.geojson"]));
@@ -481,6 +482,134 @@ fn a_geojson_over_the_vertex_budget_stops_while_reading() {
     assert_eq!(data.notices, [MAP_TOO_MANY_VERTICES], "stopped at the budget, before the broken end");
     assert!(data.layers.is_empty());
     assert_eq!(data.vertices, 0);
+}
+
+#[test]
+fn many_empty_features_keep_nothing() {
+    let mut text = String::from(r#"{"type": "FeatureCollection", "features": ["#);
+    text.push_str(&r#"{"type": "Feature", "geometry": null, "properties": {"a": 1, "b": "two"}},"#.repeat(100_000));
+    text.push_str(r#"{"type": "Feature", "geometry": null}]}"#);
+    let files = Held::with(&[("assets/empty.geojson", text.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/empty.geojson"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    assert!(data.layers[0].features.is_empty());
+    assert_eq!(data.vertices, 0);
+    assert!(most_geojson_objects_held() <= 3, "each feature is let go once read: {} held at once", most_geojson_objects_held());
+
+    // Objects with nothing in them at all aren't features: the file is refused at the first.
+    let mut bare = String::from(r#"{"type": "FeatureCollection", "features": ["#);
+    bare.push_str(&"{},".repeat(1_000_000));
+    bare.push_str("{}]}");
+    let files = Held::with(&[("assets/bare.geojson", bare.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/bare.geojson"]));
+    assert_eq!(data.notices, [map_not_that_kind("assets/bare.geojson")]);
+    assert!(most_geojson_objects_held() <= 3);
+}
+
+#[test]
+fn empty_coordinate_lists_count_against_the_budget() {
+    let lines = |empty: usize| format!(r#"{{"type": "MultiLineString", "coordinates": [{}[]]}}"#, "[],".repeat(empty - 1)).into_bytes();
+    let fits = lines(MAP_MOST_VERTICES);
+    let over = lines(MAP_MOST_VERTICES + 1);
+    let files = Held::with(&[("assets/fits.geojson", &fits), ("assets/over.geojson", &over)]);
+    let data = read_map_data(&files, &srcs(&["assets/fits.geojson"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    assert_eq!(data.vertices, MAP_MOST_VERTICES);
+    assert!(data.layers[0].features.is_empty(), "an empty line is no line");
+    let data = read_map_data(&files, &srcs(&["assets/over.geojson"]));
+    assert_eq!(data.notices, [MAP_TOO_MANY_VERTICES]);
+}
+
+#[test]
+fn a_wide_csv_of_empty_cells_keeps_no_empty_fields() {
+    let titles: Vec<String> = (0..1000).map(|n| format!("c{n}")).collect();
+    let mut text = format!("lat,lon,{}\n", titles.join(","));
+    for _ in 0..1000 {
+        text.push_str(&format!("1,1{}\n", ",".repeat(1000)));
+    }
+    text.push_str(&format!("2,2,,,,,,x{}\n", ",".repeat(994)));
+    let files = Held::with(&[("assets/wide.csv", text.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/wide.csv"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    let features = &data.layers[0].features;
+    assert_eq!(features.len(), 1001);
+    assert!(features[..1000].iter().all(|feature| feature.fields.is_empty()));
+    assert_eq!(features[1000].fields, fields(&[("c5", "x")]));
+}
+
+#[test]
+fn one_feature_with_very_many_properties_keeps_64() {
+    let properties: Vec<String> = (0..1000).map(|n| format!(r#""p{n}": {n}"#)).collect();
+    let text = format!(r#"{{"type": "Feature", "geometry": {{"type": "Point", "coordinates": [1, 1]}}, "properties": {{{}}}}}"#, properties.join(", "));
+    let titles: Vec<String> = (0..100).map(|n| format!("c{n}")).collect();
+    let cells: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+    let csv = format!("lat,lon,{}\n1,1,{}\n", titles.join(","), cells.join(","));
+    // A GPX item's repeated name, description or type: the first of each is kept.
+    let gpx = br#"<gpx><wpt lat="1" lon="1"><name>first</name><name>second</name><type>a</type><type>b</type></wpt></gpx>"#;
+    let files = Held::with(&[("assets/many.geojson", text.as_bytes()), ("assets/many.csv", csv.as_bytes()), ("assets/w.gpx", gpx)]);
+    let data = read_map_data(&files, &srcs(&["assets/many.geojson", "assets/many.csv", "assets/w.gpx"]));
+    assert_eq!(data.notices, Vec::<String>::new());
+    let kept = &data.layers[0].features[0].fields;
+    assert_eq!(kept.len(), 64);
+    assert_eq!((&*kept[0].0, kept[0].1.as_str()), ("p0", "0"));
+    assert_eq!((&*kept[63].0, kept[63].1.as_str()), ("p63", "63"));
+    let kept = &data.layers[1].features[0].fields;
+    assert_eq!(kept.len(), 64);
+    assert_eq!(&*kept[63].0, "c63");
+    assert_eq!(data.layers[2].features[0].fields, fields(&[("name", "first"), ("type", "a")]));
+}
+
+/// A CSV of one point whose `note` is `bytes` long.
+fn noted_csv(bytes: usize) -> Vec<u8> {
+    format!("lat,lon,note\n1,1,{}\n", "n".repeat(bytes)).into_bytes()
+}
+
+#[test]
+fn the_fields_budget_leaves_out_the_file_that_passes_it() {
+    assert_eq!(MAP_MOST_FIELD_BYTES, 32 * 1024 * 1024);
+    let (first, second, small) = (noted_csv(20 * 1024 * 1024), noted_csv(20 * 1024 * 1024), noted_csv(10));
+    let files = Held::with(&[("assets/a.csv", &first), ("assets/b.csv", &second), ("assets/c.csv", &small)]);
+    let data = read_map_data(&files, &srcs(&["assets/a.csv", "assets/c.csv"]));
+    assert_eq!(data.notices, Vec::<String>::new(), "within the budget");
+    let data = read_map_data(&files, &srcs(&["assets/a.csv", "assets/b.csv", "assets/c.csv"]));
+    assert_eq!(data.notices, [MAP_TOO_MANY_FIELDS]);
+    assert_eq!(MAP_TOO_MANY_FIELDS, "This map's files hold more than 32 MB of fields, so it shows only the files that fit.");
+    let kept: Vec<&str> = data.layers.iter().map(|layer| layer.name.as_str()).collect();
+    assert_eq!(kept, ["a"], "the file that passes it, and every one after, is left out");
+}
+
+#[test]
+fn a_geometry_collection_charges_each_copy_of_its_fields() {
+    let note = "n".repeat(12 * 1024 * 1024);
+    let collection = format!(
+        r#"{{"type": "Feature", "properties": {{"note": "{note}"}}, "geometry": {{"type": "GeometryCollection", "geometries": [
+            {{"type": "Point", "coordinates": [1, 1]}},
+            {{"type": "LineString", "coordinates": [[0, 0], [1, 1]]}},
+            {{"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}
+        ]}}}}"#
+    );
+    let point = format!(r#"{{"type": "Feature", "properties": {{"note": "{note}"}}, "geometry": {{"type": "Point", "coordinates": [1, 1]}}}}"#);
+    let files = Held::with(&[("assets/three.geojson", collection.as_bytes()), ("assets/one.geojson", point.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/one.geojson"]));
+    assert_eq!(data.notices, Vec::<String>::new(), "one copy of 12 MB fits");
+    let data = read_map_data(&files, &srcs(&["assets/three.geojson"]));
+    assert_eq!(data.notices, [MAP_TOO_MANY_FIELDS], "three copies of 12 MB don't");
+    assert!(data.layers.is_empty());
+}
+
+#[test]
+fn coordinates_deeper_than_a_multipolygon_are_not_read() {
+    // A multipolygon's positions are four lists in: one deeper is no geometry's, wherever it is,
+    // and is refused as it's read rather than held.
+    let deep = |coordinates: &str| {
+        format!(r#"{{"type": "Feature", "coordinates": {coordinates}, "geometry": {{"type": "Point", "coordinates": [1, 1]}}, "properties": null}}"#)
+    };
+    let four = deep("[[[[1, 1]]]]");
+    let five = deep("[[[[[1, 1]]]]]");
+    let files = Held::with(&[("assets/four.geojson", four.as_bytes()), ("assets/five.geojson", five.as_bytes())]);
+    let data = read_map_data(&files, &srcs(&["assets/four.geojson", "assets/five.geojson"]));
+    assert_eq!(data.notices, [map_not_that_kind("assets/five.geojson")]);
+    assert_eq!(data.layers.len(), 1);
 }
 
 proptest! {

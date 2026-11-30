@@ -35,8 +35,8 @@ pub use files::*;
 pub use highlight::*;
 pub use layouts::*;
 pub use maps::{
-    Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES, MapData, MapLayer, Shape, map_no_lat_lon,
-    map_not_that_kind, map_outside, map_too_large, read_map_data,
+    Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FIELDS, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES,
+    MapData, MapLayer, Shape, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large, most_geojson_objects_held, read_map_data,
 };
 pub use native::*;
 pub use packed::*;

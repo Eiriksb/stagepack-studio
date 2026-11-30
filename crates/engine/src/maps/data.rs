@@ -1,6 +1,6 @@
 //! Reading a map's data: the GeoJSON, GPX and CSV files its `src` names, held to its limits.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::Read as _;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 use slides_components::MAX_ASSET_PATH_BYTES;
 use toolkit::asset_path_allowed;
 
-use super::{MAP_NO_DATA, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large};
+use super::{MAP_NO_DATA, MAP_TOO_MANY_FIELDS, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large};
 use crate::chart::CsvRecords;
 use crate::files::TalkFiles;
 use crate::packed::normalise;
@@ -23,6 +23,16 @@ pub const MAP_MOST_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAP_MOST_VERTICES: usize = 1_000_000;
 /// The most files a map shows.
 pub const MAP_MOST_FILES: usize = 16;
+/// The most a map's fields may hold, over all its files: each field's name and text, and 32
+/// bytes more for each, for what holding it takes.
+pub const MAP_MOST_FIELD_BYTES: usize = 32 * 1024 * 1024;
+/// What each field kept is charged beyond its name and text.
+const FIELD_COST: usize = 32;
+/// The most fields a feature keeps: any more are passed over.
+const MOST_FEATURE_FIELDS: usize = 64;
+/// How many lists in a GeoJSON position may be: a multipolygon's are four, in its polygons'
+/// rings. A position, or a list, deeper than that is no geometry's, and isn't read.
+const MOST_COORDS_DEPTH: usize = 4;
 
 /// How deep a GeoJSON's arrays and objects may nest. Far deeper than any geometry needs, and
 /// well inside what reading it as JSON can take.
@@ -91,7 +101,7 @@ pub struct Bounds {
 }
 
 /// Why a file was left out.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum LeftOut {
     Outside,
     NotThatKind,
@@ -99,44 +109,78 @@ enum LeftOut {
     NoLatLon,
     /// Its points would take the map over [`MAP_MOST_VERTICES`].
     OverBudget,
+    /// Its fields would take the map over [`MAP_MOST_FIELD_BYTES`].
+    FieldsOverBudget,
 }
 
-/// The points a file has read, every one counted whether or not its shape is kept, and how
-/// many it may.
+/// What a file has read and kept, against what it may: its points, every one counted whether or
+/// not its shape is kept, and its fields. And why reading it stopped, when it was stopped from
+/// within the JSON reader, which can only say that it was.
 struct Count {
     taken: Cell<usize>,
     most: usize,
+    field_bytes: Cell<usize>,
+    most_field_bytes: usize,
+    stopped: Cell<Option<LeftOut>>,
 }
 
 impl Count {
+    fn new(most: usize, most_field_bytes: usize) -> Count {
+        Count { taken: Cell::new(0), most, field_bytes: Cell::new(0), most_field_bytes, stopped: Cell::new(None) }
+    }
+
     /// Takes `n` more points, unless that goes over the most, when reading stops.
     fn take(&self, n: usize) -> Result<(), LeftOut> {
         self.taken.set(self.taken.get().saturating_add(n));
-        if self.over() { Err(LeftOut::OverBudget) } else { Ok(()) }
+        if self.taken.get() > self.most { Err(LeftOut::OverBudget) } else { Ok(()) }
     }
 
-    fn over(&self) -> bool {
-        self.taken.get() > self.most
+    /// Charges `fields`, about to be kept, to the fields budget, unless that goes over it, when
+    /// reading stops.
+    fn take_fields(&self, fields: &[(Arc<str>, String)]) -> Result<(), LeftOut> {
+        let cost = fields.iter().map(|(key, value)| key.len() + value.len() + FIELD_COST).sum::<usize>();
+        self.field_bytes.set(self.field_bytes.get().saturating_add(cost));
+        if self.field_bytes.get() > self.most_field_bytes { Err(LeftOut::FieldsOverBudget) } else { Ok(()) }
+    }
+
+    /// An error that stops the JSON reader, remembering `why`.
+    fn halt<E: de::Error>(&self, why: LeftOut) -> E {
+        self.stopped.set(Some(why));
+        E::custom("stopped")
+    }
+
+    /// Why the JSON reader stopped: as it was told, or else because the file isn't GeoJSON.
+    fn why(&self) -> LeftOut {
+        self.stopped.get().unwrap_or(LeftOut::NotThatKind)
     }
 }
 
 /// The map data in the files `srcs` names, in order: a layer for each, as far as the limits
 /// allow. A file that can't be shown is left out with a sentence saying why, and so is a file
-/// whose points would take the map over [`MAP_MOST_VERTICES`], whole, with every file after it.
+/// whose points would take the map over [`MAP_MOST_VERTICES`], or its fields over
+/// [`MAP_MOST_FIELD_BYTES`], whole, with every file after it.
 pub fn read_map_data(files: &dyn TalkFiles, srcs: &[String]) -> MapData {
+    start_counting_objects_held();
     let mut data = MapData::default();
     if srcs.is_empty() {
         data.notices.push(MAP_NO_DATA.to_string());
         return data;
     }
+    let mut field_bytes = 0;
     for src in srcs.iter().take(MAP_MOST_FILES) {
-        match read_layer(files, src, MAP_MOST_VERTICES - data.vertices) {
-            Ok((layer, vertices)) => {
+        let count = Count::new(MAP_MOST_VERTICES - data.vertices, MAP_MOST_FIELD_BYTES - field_bytes);
+        match read_layer(files, src, &count) {
+            Ok(layer) => {
                 data.layers.push(layer);
-                data.vertices += vertices;
+                data.vertices += count.taken.get();
+                field_bytes += count.field_bytes.get();
             }
             Err(LeftOut::OverBudget) => {
                 data.notices.push(MAP_TOO_MANY_VERTICES.to_string());
+                break;
+            }
+            Err(LeftOut::FieldsOverBudget) => {
+                data.notices.push(MAP_TOO_MANY_FIELDS.to_string());
                 break;
             }
             Err(LeftOut::Outside) => data.notices.push(map_outside(src)),
@@ -159,8 +203,8 @@ enum Kind {
     Csv,
 }
 
-/// The layer in the file `src`, and the points in it, which may be at most `left`.
-fn read_layer(files: &dyn TalkFiles, src: &str, left: usize) -> Result<(MapLayer, usize), LeftOut> {
+/// The layer in the file `src`, its points and fields charged to `count`.
+fn read_layer(files: &dyn TalkFiles, src: &str, count: &Count) -> Result<MapLayer, LeftOut> {
     // Only a plain path into `assets/`: never one out of the talk, nor a web address.
     let path = normalise(src).filter(|path| path.len() <= MAX_ASSET_PATH_BYTES && asset_path_allowed(path)).ok_or(LeftOut::Outside)?;
     let file = path.rsplit_once('/').map_or(path.as_str(), |(_, file)| file);
@@ -181,14 +225,13 @@ fn read_layer(files: &dyn TalkFiles, src: &str, left: usize) -> Result<(MapLayer
     if bytes.len() as u64 > MAP_MOST_BYTES {
         return Err(LeftOut::TooLarge);
     }
-    let count = Count { taken: Cell::new(0), most: left };
     let features = match kind {
-        Kind::GeoJson => read_geojson(&bytes, &count)?,
-        Kind::Gpx => read_gpx(&bytes, &count)?,
-        Kind::Csv => read_csv(&bytes, &count)?,
+        Kind::GeoJson => read_geojson(&bytes, count)?,
+        Kind::Gpx => read_gpx(&bytes, count)?,
+        Kind::Csv => read_csv(&bytes, count)?,
     };
     let bounds = bounds_of(&features);
-    Ok((MapLayer { name: stem.to_string(), src: src.to_string(), features, bounds }, count.taken.get()))
+    Ok(MapLayer { name: stem.to_string(), src: src.to_string(), features, bounds })
 }
 
 /// `lon` and `lat` as a place, if they're numbers on the globe: anything else makes the file not
@@ -218,6 +261,45 @@ fn bounds_of(features: &[Feature]) -> Option<Bounds> {
 }
 
 // GeoJSON.
+
+thread_local! {
+    /// How many [`Node`]s are held now on this thread, and the most held at once since the last
+    /// map was read.
+    static NODES_HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// The most GeoJSON objects held at once while the last map on this thread was read: for tests,
+/// which show by it that a file's features are not all held before they're kept.
+#[doc(hidden)]
+pub fn most_geojson_objects_held() -> usize {
+    NODES_HELD.with(|held| held.get().1)
+}
+
+fn start_counting_objects_held() {
+    NODES_HELD.with(|held| held.set((held.get().0, held.get().0)));
+}
+
+/// Counts a [`Node`] as held for as long as it is.
+struct Held;
+
+impl Default for Held {
+    fn default() -> Held {
+        NODES_HELD.with(|held| {
+            let (now, most) = held.get();
+            held.set((now + 1, most.max(now + 1)));
+        });
+        Held
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        NODES_HELD.with(|held| {
+            let (now, most) = held.get();
+            held.set((now.saturating_sub(1), most));
+        });
+    }
+}
 
 /// Whether `bytes` nest their arrays and objects no deeper than [`MOST_DEPTH`], counting only
 /// brackets outside strings. Asked before they're read as JSON, which goes deeper by recursion.
@@ -250,48 +332,51 @@ fn shallow(bytes: &[u8]) -> bool {
 }
 
 /// The features of a GeoJSON file: a feature collection, one feature, or a bare geometry. It's
-/// read as it goes, never whole into memory first: each position is counted as it's read, and
-/// reading stops the moment there are more than the file may have.
+/// read as it goes, never whole into memory first: each feature is kept as soon as it's read,
+/// each position is counted as it's read, and reading stops the moment a budget is passed.
 fn read_geojson(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
     if !shallow(bytes) {
         return Err(LeftOut::NotThatKind);
     }
+    let reading = Reading { count, features: RefCell::new(Vec::new()) };
     let mut json = serde_json::Deserializer::from_slice(bytes);
-    let why = |_| if count.over() { LeftOut::OverBudget } else { LeftOut::NotThatKind };
-    let node = NodeSeed(count).deserialize(&mut json).map_err(why)?;
-    json.end().map_err(why)?;
-    let mut features = Vec::new();
+    let node = NodeSeed { reading: &reading, top: true }.deserialize(&mut json).map_err(|_| count.why())?;
+    json.end().map_err(|_| count.why())?;
     match node.kind.as_deref() {
-        Some("FeatureCollection") => {
-            for feature in node.features.ok_or(LeftOut::NotThatKind)? {
-                if feature.kind.as_deref() != Some("Feature") {
-                    return Err(LeftOut::NotThatKind);
-                }
-                feature_of(feature, &mut features)?;
-            }
-        }
-        Some("Feature") => feature_of(node, &mut features)?,
+        Some("FeatureCollection") if node.has_features => {}
+        _ if node.has_features => return Err(LeftOut::NotThatKind),
+        Some("Feature") => feature_of(node, &reading)?,
         Some(_) => {
             let mut parts = Parts::default();
-            geometry_of(node, &mut parts)?;
-            parts.into_features(&[], &mut features);
+            geometry_of(node, &mut parts, count)?;
+            parts.into_features(&[], &mut reading.features.borrow_mut(), count)?;
         }
         None => return Err(LeftOut::NotThatKind),
     }
-    Ok(features)
+    Ok(reading.features.into_inner())
 }
 
-/// A GeoJSON object as it was read: only the members a map uses. Any other is passed over
-/// without being kept.
+/// What reading a GeoJSON file has kept so far, and what it may.
+struct Reading<'c> {
+    count: &'c Count,
+    features: RefCell<Vec<Feature>>,
+}
+
+/// A GeoJSON object as it's read: only the members a map uses. Any other is passed over without
+/// being kept. A feature collection's features and a geometry collection's geometries are kept
+/// as they're read, never held as objects.
 #[derive(Default)]
 struct Node {
+    _held: Held,
     kind: Option<String>,
-    features: Option<Vec<Node>>,
+    /// Whether the features of a feature collection were read, and kept.
+    has_features: bool,
     /// `Some(None)` for a `null` geometry.
     geometry: Option<Option<Box<Node>>>,
     properties: Fields,
     coordinates: Option<Coords>,
-    geometries: Option<Vec<Node>>,
+    /// A geometry collection's shapes, as they were read.
+    geometries: Option<Parts>,
 }
 
 type Fields = Vec<(Arc<str>, String)>;
@@ -302,10 +387,14 @@ enum Coords {
     List(Vec<Coords>),
 }
 
-/// Reading a [`Node`], counting its positions in the count.
-struct NodeSeed<'c>(&'c Count);
+/// Reading a [`Node`], counting what it holds; at the top of the file, its features are kept as
+/// they're read.
+struct NodeSeed<'r, 'c> {
+    reading: &'r Reading<'c>,
+    top: bool,
+}
 
-impl<'de> DeserializeSeed<'de> for NodeSeed<'_> {
+impl<'de> DeserializeSeed<'de> for NodeSeed<'_, '_> {
     type Value = Node;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
@@ -313,7 +402,7 @@ impl<'de> DeserializeSeed<'de> for NodeSeed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for NodeSeed<'_> {
+impl<'de> Visitor<'de> for NodeSeed<'_, '_> {
     type Value = Node;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -321,14 +410,18 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
+        let reading = self.reading;
         let mut node = Node::default();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "type" => node.kind = Some(map.next_value()?),
-                "features" => node.features = Some(map.next_value_seed(NodesSeed(self.0))?),
-                "geometries" => node.geometries = Some(map.next_value_seed(NodesSeed(self.0))?),
-                "geometry" => node.geometry = Some(map.next_value_seed(GeometrySeed(self.0))?),
-                "coordinates" => node.coordinates = Some(map.next_value_seed(CoordsSeed(self.0))?),
+                "features" if self.top => {
+                    map.next_value_seed(FeaturesSeed(reading))?;
+                    node.has_features = true;
+                }
+                "geometries" => node.geometries = Some(map.next_value_seed(GeometriesSeed(reading))?),
+                "geometry" => node.geometry = Some(map.next_value_seed(GeometrySeed(reading))?),
+                "coordinates" => node.coordinates = Some(map.next_value_seed(CoordsSeed(reading.count, 1))?),
                 "properties" => node.properties = map.next_value_seed(FieldsSeed)?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
@@ -339,37 +432,63 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
     }
 }
 
-/// Reading a list of [`Node`]s.
-struct NodesSeed<'c>(&'c Count);
+/// Reading a feature collection's features, each kept as soon as it's read.
+struct FeaturesSeed<'r, 'c>(&'r Reading<'c>);
 
-impl<'de> DeserializeSeed<'de> for NodesSeed<'_> {
-    type Value = Vec<Node>;
+impl<'de> DeserializeSeed<'de> for FeaturesSeed<'_, '_> {
+    type Value = ();
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<Node>, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
         deserializer.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for NodesSeed<'_> {
-    type Value = Vec<Node>;
+impl<'de> Visitor<'de> for FeaturesSeed<'_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a list of GeoJSON objects")
+        f.write_str("a list of features")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Node>, A::Error> {
-        let mut nodes = Vec::new();
-        while let Some(node) = seq.next_element_seed(NodeSeed(self.0))? {
-            nodes.push(node);
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(node) = seq.next_element_seed(NodeSeed { reading: self.0, top: false })? {
+            feature_of(node, self.0).map_err(|why| self.0.count.halt(why))?;
         }
-        Ok(nodes)
+        Ok(())
+    }
+}
+
+/// Reading a geometry collection's geometries, each made shapes as soon as it's read.
+struct GeometriesSeed<'r, 'c>(&'r Reading<'c>);
+
+impl<'de> DeserializeSeed<'de> for GeometriesSeed<'_, '_> {
+    type Value = Parts;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Parts, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for GeometriesSeed<'_, '_> {
+    type Value = Parts;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a list of geometries")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Parts, A::Error> {
+        let mut parts = Parts::default();
+        while let Some(node) = seq.next_element_seed(NodeSeed { reading: self.0, top: false })? {
+            geometry_of(node, &mut parts, self.0.count).map_err(|why| self.0.count.halt(why))?;
+        }
+        Ok(parts)
     }
 }
 
 /// Reading a feature's geometry, which may be `null`.
-struct GeometrySeed<'c>(&'c Count);
+struct GeometrySeed<'r, 'c>(&'r Reading<'c>);
 
-impl<'de> DeserializeSeed<'de> for GeometrySeed<'_> {
+impl<'de> DeserializeSeed<'de> for GeometrySeed<'_, '_> {
     type Value = Option<Box<Node>>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
@@ -377,7 +496,7 @@ impl<'de> DeserializeSeed<'de> for GeometrySeed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for GeometrySeed<'_> {
+impl<'de> Visitor<'de> for GeometrySeed<'_, '_> {
     type Value = Option<Box<Node>>;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -393,12 +512,12 @@ impl<'de> Visitor<'de> for GeometrySeed<'_> {
     }
 
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        NodeSeed(self.0).deserialize(deserializer).map(|node| Some(Box::new(node)))
+        NodeSeed { reading: self.0, top: false }.deserialize(deserializer).map(|node| Some(Box::new(node)))
     }
 }
 
-/// Reading coordinates, at any depth.
-struct CoordsSeed<'c>(&'c Count);
+/// Reading coordinates: a list this many lists in, counting itself.
+struct CoordsSeed<'c>(&'c Count, usize);
 
 impl<'de> DeserializeSeed<'de> for CoordsSeed<'_> {
     type Value = Coords;
@@ -414,7 +533,8 @@ enum Element {
     Nested(Coords),
 }
 
-struct ElementSeed<'c>(&'c Count);
+/// Reading one thing in a list of coordinates this many lists in.
+struct ElementSeed<'c>(&'c Count, usize);
 
 impl<'de> DeserializeSeed<'de> for ElementSeed<'_> {
     type Value = Element;
@@ -444,7 +564,7 @@ impl<'de> Visitor<'de> for ElementSeed<'_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Element, A::Error> {
-        CoordsSeed(self.0).visit_seq(seq).map(Element::Nested)
+        CoordsSeed(self.0, self.1 + 1).visit_seq(seq).map(Element::Nested)
     }
 }
 
@@ -456,11 +576,16 @@ impl<'de> Visitor<'de> for CoordsSeed<'_> {
     }
 
     /// A list of numbers is a position: longitude, latitude, and any height, which is left out.
-    /// A list of lists is a list. Nothing else is coordinates.
+    /// A list of lists is a list. Nothing else is coordinates. A position counts as a point read,
+    /// and so does an empty list, which is kept too.
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Coords, A::Error> {
+        let (count, depth) = (self.0, self.1);
+        if depth > MOST_COORDS_DEPTH {
+            return Err(de::Error::custom("deeper than any geometry"));
+        }
         let (mut numbers, mut first) = (0usize, [0.0; 2]);
         let mut nested = Vec::new();
-        while let Some(element) = seq.next_element_seed(ElementSeed(self.0))? {
+        while let Some(element) = seq.next_element_seed(ElementSeed(count, depth))? {
             match element {
                 Element::Number(number) if nested.is_empty() => {
                     if let Some(slot) = first.get_mut(numbers) {
@@ -473,18 +598,22 @@ impl<'de> Visitor<'de> for CoordsSeed<'_> {
             }
         }
         if numbers == 0 {
+            if nested.is_empty() {
+                count.take(1).map_err(|why| count.halt(why))?;
+            }
             return Ok(Coords::List(nested));
         }
         if numbers < 2 {
             return Err(de::Error::custom("a position of one number"));
         }
-        let point = place(first[0], first[1]).map_err(|_| de::Error::custom("off the globe"))?;
-        self.0.take(1).map_err(|_| de::Error::custom("over the budget"))?;
+        let point = place(first[0], first[1]).map_err(|why| count.halt(why))?;
+        count.take(1).map_err(|why| count.halt(why))?;
         Ok(Coords::Position(point))
     }
 }
 
-/// Reading a feature's properties, in the order the file gives them.
+/// Reading a feature's properties, in the order the file gives them: at most
+/// [`MOST_FEATURE_FIELDS`] are kept, and the rest passed over.
 struct FieldsSeed;
 
 impl<'de> DeserializeSeed<'de> for FieldsSeed {
@@ -509,6 +638,10 @@ impl<'de> Visitor<'de> for FieldsSeed {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
         let mut fields = Vec::new();
         while let Some(key) = map.next_key::<String>()? {
+            if fields.len() >= MOST_FEATURE_FIELDS {
+                map.next_value::<IgnoredAny>()?;
+                continue;
+            }
             let raw: Box<RawValue> = map.next_value()?;
             if let Some(text) = field_text(raw.get()) {
                 fields.push((Arc::from(key), text));
@@ -562,23 +695,37 @@ struct Parts {
 }
 
 impl Parts {
-    /// A feature for each kind of shape there is, each with `fields`.
-    fn into_features(self, fields: &[(Arc<str>, String)], out: &mut Vec<Feature>) {
+    fn extend(&mut self, other: Parts) {
+        self.points.extend(other.points);
+        self.lines.extend(other.lines);
+        self.polygons.extend(other.polygons);
+    }
+
+    /// A feature for each kind of shape there is, each with its own copy of `fields`, and each
+    /// copy charged to the fields budget.
+    fn into_features(self, fields: &[(Arc<str>, String)], out: &mut Vec<Feature>, count: &Count) -> Result<(), LeftOut> {
         let shapes = [
             (!self.points.is_empty()).then_some(Shape::Points(self.points)),
             (!self.lines.is_empty()).then_some(Shape::Lines(self.lines)),
             (!self.polygons.is_empty()).then_some(Shape::Polygons(self.polygons)),
         ];
-        out.extend(shapes.into_iter().flatten().map(|shape| Feature { shape, fields: fields.to_vec() }));
+        for shape in shapes.into_iter().flatten() {
+            count.take_fields(fields)?;
+            out.push(Feature { shape, fields: fields.to_vec() });
+        }
+        Ok(())
     }
 }
 
-/// The features of the GeoJSON feature `node`: none if its geometry is `null`.
-fn feature_of(node: Node, out: &mut Vec<Feature>) -> Result<(), LeftOut> {
+/// Keeps the features of the GeoJSON feature `node`: none if its geometry is `null`.
+fn feature_of(node: Node, reading: &Reading) -> Result<(), LeftOut> {
+    if node.kind.as_deref() != Some("Feature") {
+        return Err(LeftOut::NotThatKind);
+    }
     if let Some(Some(geometry)) = node.geometry {
         let mut parts = Parts::default();
-        geometry_of(*geometry, &mut parts)?;
-        parts.into_features(&node.properties, out);
+        geometry_of(*geometry, &mut parts, reading.count)?;
+        parts.into_features(&node.properties, &mut reading.features.borrow_mut(), reading.count)?;
     }
     Ok(())
 }
@@ -606,27 +753,28 @@ fn line(coords: Coords) -> Result<Option<Vec<LonLat>>, LeftOut> {
     Ok((points.len() >= 2).then_some(points))
 }
 
-/// A polygon's rings, leaving out any of fewer than three points; and if that's its outer ring,
-/// the whole polygon.
-fn polygon(coords: Coords) -> Result<Option<Vec<Vec<LonLat>>>, LeftOut> {
+/// A polygon's rings, leaving out any of fewer than three points, each charged a point; and if
+/// that's its outer ring, the whole polygon.
+fn polygon(coords: Coords, count: &Count) -> Result<Option<Vec<Vec<LonLat>>>, LeftOut> {
     let mut rings = Vec::new();
     for (index, ring) in list(coords)?.into_iter().enumerate() {
         let points = positions(ring)?;
         if points.len() >= 3 {
             rings.push(points);
-        } else if index == 0 {
-            return Ok(None);
+        } else {
+            count.take(1)?;
+            if index == 0 {
+                return Ok(None);
+            }
         }
     }
     Ok((!rings.is_empty()).then_some(rings))
 }
 
-fn geometry_of(node: Node, parts: &mut Parts) -> Result<(), LeftOut> {
+fn geometry_of(node: Node, parts: &mut Parts, count: &Count) -> Result<(), LeftOut> {
     let kind = node.kind.ok_or(LeftOut::NotThatKind)?;
     if kind == "GeometryCollection" {
-        for geometry in node.geometries.ok_or(LeftOut::NotThatKind)? {
-            geometry_of(geometry, parts)?;
-        }
+        parts.extend(node.geometries.ok_or(LeftOut::NotThatKind)?);
         return Ok(());
     }
     let coords = node.coordinates.ok_or(LeftOut::NotThatKind)?;
@@ -644,10 +792,10 @@ fn geometry_of(node: Node, parts: &mut Parts) -> Result<(), LeftOut> {
                 parts.lines.extend(line(each)?);
             }
         }
-        "Polygon" => parts.polygons.extend(polygon(coords)?),
+        "Polygon" => parts.polygons.extend(polygon(coords, count)?),
         "MultiPolygon" => {
             for each in list(coords)? {
-                parts.polygons.extend(polygon(each)?);
+                parts.polygons.extend(polygon(each, count)?);
             }
         }
         _ => return Err(LeftOut::NotThatKind),
@@ -703,7 +851,7 @@ fn read_gpx(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
             Event::Start(element) => (element, false),
             Event::Empty(element) => (element, true),
             Event::End(element) => {
-                ended(element.local_name().as_ref(), depth, &mut open, &mut field, &mut features);
+                ended(element.local_name().as_ref(), depth, &mut open, &mut field, &mut features, count)?;
                 depth = depth.saturating_sub(1);
                 continue;
             }
@@ -781,44 +929,58 @@ fn read_gpx(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
             None => {}
         }
         if ends {
-            ended(name, depth, &mut open, &mut field, &mut features);
+            ended(name, depth, &mut open, &mut field, &mut features, count)?;
             depth -= 1;
         }
     }
     if has_root { Ok(features) } else { Err(LeftOut::NotThatKind) }
 }
 
-/// What ends with the element `name` at `depth`: a field, a track's segment, or an item, which
-/// becomes a feature if it has a shape.
-fn ended(name: &[u8], depth: usize, open: &mut Option<Open>, field: &mut Option<(Arc<str>, usize, String)>, features: &mut Vec<Feature>) {
+/// What ends with the element `name` at `depth`: a field, kept if it's the item's first of
+/// that name; a track's segment; or an item, which becomes a feature if it has a shape, its
+/// fields charged to `count`.
+fn ended(
+    name: &[u8],
+    depth: usize,
+    open: &mut Option<Open>,
+    field: &mut Option<(Arc<str>, usize, String)>,
+    features: &mut Vec<Feature>,
+    count: &Count,
+) -> Result<(), LeftOut> {
     if field.as_ref().is_some_and(|(_, at, _)| *at == depth) {
         let (key, _, text) = field.take().expect("asked above");
-        if let Some(open) = open {
+        if let Some(open) = open
+            && !open.fields.iter().any(|(kept, _)| *kept == key)
+        {
             open.fields.push((key, text.trim().to_string()));
         }
-        return;
+        return Ok(());
     }
     let Some(Open { item, depth: at, .. }) = open else {
-        return;
+        return Ok(());
     };
     if let (Item::Track(lines, segment), b"trkseg") = (&mut *item, name)
         && depth == *at + 1
     {
         lines.extend(segment.take().filter(|segment| segment.len() >= 2));
-        return;
+        return Ok(());
     }
     if depth != *at {
-        return;
+        return Ok(());
     }
     let Some(Open { item, fields, .. }) = open.take() else {
-        return;
+        return Ok(());
     };
     let shape = match item {
         Item::Waypoint(point) => Some(Shape::Points(vec![point])),
         Item::Track(lines, _) => (!lines.is_empty()).then_some(Shape::Lines(lines)),
         Item::Route(points) => (points.len() >= 2).then(|| Shape::Lines(vec![points])),
     };
-    features.extend(shape.map(|shape| Feature { shape, fields }));
+    if let Some(shape) = shape {
+        count.take_fields(&fields)?;
+        features.push(Feature { shape, fields });
+    }
+    Ok(())
 }
 
 // CSV.
@@ -829,8 +991,9 @@ fn number(cell: &str) -> Option<f64> {
 }
 
 /// The features of a CSV file: a point for each row, from its `lat` and `lon` columns, whatever
-/// their case, or `latitude` and `longitude`, or `lng`. Every other column is a field. A row whose
-/// latitude or longitude isn't a number is skipped.
+/// their case, or `latitude` and `longitude`, or `lng`. Every other column that isn't empty is a
+/// field, up to [`MOST_FEATURE_FIELDS`] of them. A row whose latitude or longitude isn't a
+/// number is skipped.
 fn read_csv(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
     let text = std::str::from_utf8(bytes).map_err(|_| LeftOut::NotThatKind)?;
     let mut records = CsvRecords::new(text, MOST_COLUMNS);
@@ -852,13 +1015,15 @@ fn read_csv(bytes: &[u8], count: &Count) -> Result<Vec<Feature>, LeftOut> {
         };
         let point = place(x, y)?;
         count.take(1)?;
-        let fields = titles
+        let fields: Fields = titles
             .iter()
             .zip(row)
             .enumerate()
-            .filter(|(index, _)| *index != lat && *index != lon)
+            .filter(|(index, (_, cell))| *index != lat && *index != lon && !cell.is_empty())
+            .take(MOST_FEATURE_FIELDS)
             .map(|(_, (title, cell))| (title.clone(), cell))
             .collect();
+        count.take_fields(&fields)?;
         features.push(Feature { shape: Shape::Points(vec![point]), fields });
     }
     Ok(features)

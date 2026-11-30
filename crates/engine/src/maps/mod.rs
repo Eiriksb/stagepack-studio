@@ -2,12 +2,14 @@
 
 mod data;
 
-pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, read_map_data};
+pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 
 /// What a map says when its `src` names no file.
 pub const MAP_NO_DATA: &str = "This map has no data. Give it a file with src.";
 /// What a map says when its files hold more than [`MAP_MOST_VERTICES`] points.
 pub const MAP_TOO_MANY_VERTICES: &str = "This map has more than 1 million points in its shapes, so it shows only the files that fit.";
+/// What a map says when its files' fields hold more than [`MAP_MOST_FIELD_BYTES`].
+pub const MAP_TOO_MANY_FIELDS: &str = "This map's files hold more than 32 MB of fields, so it shows only the files that fit.";
 /// What a map says when its `src` names more than [`MAP_MOST_FILES`] files.
 pub const MAP_TOO_MANY_FILES: &str = "A map can show at most 16 files, so the rest are left out.";
 
