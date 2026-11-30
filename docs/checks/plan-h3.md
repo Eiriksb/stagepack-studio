@@ -35,7 +35,7 @@ The owner approved the look as it is on 2026-11-30. That covers South field's co
 
   So it is a load flake and not a fault of this plan. The 300-slide talk holds no map.
 - The known flakes of earlier tasks (the `ui_interactive` model-drawer timeout and component render count, and the `ui_model` drawer thread count) did not fail in this run.
-- The timing test of the release step was skipped by `--quick` and **not run in this task**. Task 4's medians are above, in hand check 2.
+- The timing test of the release step was skipped by `--quick` and **not run in this task**. Task 4's medians are in hand check 2 below.
 - `fixtures/map` checks clean in the AI tool (*No problems found.*).
 
 ## Hand checks for the owner
