@@ -34,6 +34,8 @@ const ATTRIBUTION_BOX_OPACITY: f32 = 0.8;
 /// The most labels of the background drawn in a frame, and the most tried, placed or not.
 const MOST_GROUND_LABELS: usize = 200;
 const MOST_GROUND_LABELS_TRIED: usize = 20 * MOST_GROUND_LABELS;
+/// The most labels a tile gives a frame to try, those that come first.
+const MOST_TILE_LABELS: usize = 512;
 /// The most characters of a name.
 const NAME_MOST_CHARS: usize = 40;
 /// How many zooms out a missing tile is looked for.
@@ -911,7 +913,7 @@ pub(super) fn tile_labels(tile: &TileDrawn, frame: &Frame) -> Vec<LabelWanted> {
                     Some(&place) if own(place) => at(place),
                     _ => continue,
                 },
-                (TileShape::Lines(lines), LabelKind::Road) => match lines.iter().max_by_key(|line| line.len()).and_then(|line| along(line, tile.shift, tile.square, frame)) {
+                (TileShape::Lines(lines), LabelKind::Road) => match lines.iter().max_by(|a, b| line_length(a).total_cmp(&line_length(b))).and_then(|line| along(line, tile.shift, tile.square, frame)) {
                     Some(found) => found,
                     None => continue,
                 },
@@ -928,7 +930,30 @@ pub(super) fn tile_labels(tile: &TileDrawn, frame: &Frame) -> Vec<LabelWanted> {
             }
         }
     }
+    // A hostile tile of many names gives only those that come first.
+    if wanted.len() > MOST_TILE_LABELS {
+        wanted.select_nth_unstable_by_key(MOST_TILE_LABELS - 1, |label| label.first);
+        wanted.truncate(MOST_TILE_LABELS);
+    }
     wanted
+}
+
+/// How long `line` is, in world units.
+fn line_length(line: &[World]) -> f64 {
+    line.windows(2).map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1)).sum()
+}
+
+thread_local! {
+    /// How many labels of the background this thread has shaped or looked up, for the tests of
+    /// its bounds.
+    static LABELS_TRIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many labels of the background this thread has tried to place so far: for the tests that
+/// it's bounded however many a tile names.
+#[doc(hidden)]
+pub fn ground_labels_tried_on_this_thread() -> usize {
+    LABELS_TRIED.get()
 }
 
 /// The labels of the background, of those `wanted`, in `style`, for a frame `size` pixels large
@@ -952,12 +977,14 @@ pub(super) fn ground_labels(mut wanted: Vec<LabelWanted>, style: &BasemapStyle, 
         if middle.0 < 0.0 || middle.1 < 0.0 || middle.0 > w || middle.1 > h {
             continue;
         }
+        // Every label shaped counts, placed or not.
+        tried += 1;
+        LABELS_TRIED.set(LABELS_TRIED.get() + 1);
         let (shaped, key) = kept.shaped(&label.text, label.kind, style, theme, fonts);
         let (lw, lh) = (shaped.width * scale, shaped.height * scale);
         if label.run < lw + 2.0 * halo {
             continue;
         }
-        tried += 1;
         let (sin, cos) = turn.sin_cos();
         let (half_w, half_h) = (lw / 2.0 + halo, lh / 2.0 + halo);
         let (reach_x, reach_y) = (cos.abs() * half_w + sin.abs() * half_h, sin.abs() * half_w + cos.abs() * half_h);

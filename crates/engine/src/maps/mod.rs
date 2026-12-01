@@ -16,7 +16,7 @@ mod style;
 mod tiles;
 mod view;
 
-pub use basemap::{BasemapStyle, Ground, MAP_ATTRIBUTION, basemap_name, basemap_style, map_attribution};
+pub use basemap::{BasemapStyle, Ground, MAP_ATTRIBUTION, basemap_name, basemap_style, ground_labels_tried_on_this_thread, map_attribution};
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 pub use pool::set_map_draw_threads;
 pub use mvt::{TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile};

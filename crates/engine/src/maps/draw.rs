@@ -645,12 +645,8 @@ pub fn draw_map_holding(projected: &Projected, styles: &[MapStyle], look: &MapLo
             placed = placed_labels_in(projected, styles, look, theme, fonts, &frame, size, &mut collisions);
         });
         labels = data_labels(fonts, placed);
-        let mut kept = projected.ground_labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), &style, theme, fonts, &mut kept, scale, size);
-        if let Some((_, clear)) = &credit {
-            collisions.add(*clear);
-        }
-        ground_labels = basemap::ground_labels(made.labels, &style, theme, fonts, &mut kept, &mut collisions, scale, size).into_iter().map(|(mark, _)| mark).collect();
+        let (credit, placed) = background_labels(projected, ground, &style, made.labels, theme, fonts, &mut collisions, scale, size);
+        ground_labels = placed.into_iter().map(|(mark, _)| mark).collect();
         attribution.extend(credit.map(|(mark, _)| mark));
         tiles = made.marks;
     });
@@ -760,7 +756,6 @@ enum Marked<'p> {
 }
 
 impl<'p> Mark<'p> {
-
     pub(super) fn fill(path: Path, paint: Paint<'static>, rule: FillRule) -> Mark<'p> {
         let bounds = path.bounds();
         Mark { top: bounds.top(), bottom: bounds.bottom(), what: Marked::Fill { path, paint, rule } }
@@ -790,8 +785,6 @@ impl<'p> Mark<'p> {
         let height = rows.len() as i64;
         Mark { top: y as f32, bottom: (y + height) as f32, what: Marked::Rows { coverage, rows, colour, x, y } }
     }
-
-
 
     /// Lays it over the band of rows from `top` held by `band`.
     fn draw(&self, band: &mut PixmapMut, top: u32) {
@@ -1459,13 +1452,22 @@ pub fn map_labels_placed(projected: &Projected, styles: &[MapStyle], look: &MapL
         return (data, Vec::new(), None);
     };
     let wanted = basemap::tiles_drawn(ground.tiles, &frame, size, scale).iter().flat_map(|tile| basemap::tile_labels(tile, &frame)).collect();
+    let (credit, placed) = background_labels(projected, ground, &style, wanted, theme, fonts, &mut collisions, scale, size);
+    (data, placed.into_iter().map(|(_, label)| label).collect(), credit.map(|(_, clear)| clear))
+}
+
+/// The attribution of the background `ground` in `style`, and what it keeps clear, added to
+/// `collisions`; then the background's labels of those `wanted`, placed clear of `collisions`,
+/// as [`draw_map`] and [`map_labels_placed`] both place them.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn background_labels(projected: &Projected, ground: Ground, style: &basemap::BasemapStyle, wanted: Vec<basemap::LabelWanted>, theme: &Theme, fonts: &mut Fonts, collisions: &mut Collisions, scale: f32, size: (u32, u32)) -> (Option<(Mark<'static>, [f32; 4])>, Vec<(Mark<'static>, GroundLabel)>) {
     let mut kept = projected.ground_labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), &style, theme, fonts, &mut kept, scale, size).map(|(_, clear)| clear);
-    if let Some(clear) = credit {
-        collisions.add(clear);
+    let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), style, theme, fonts, &mut kept, scale, size);
+    if let Some((_, clear)) = &credit {
+        collisions.add(*clear);
     }
-    let labels = basemap::ground_labels(wanted, &style, theme, fonts, &mut kept, &mut collisions, scale, size).into_iter().map(|(_, label)| label).collect();
-    (data, labels, credit)
+    let placed = basemap::ground_labels(wanted, style, theme, fonts, &mut kept, collisions, scale, size);
+    (credit, placed)
 }
 
 /// The topmost feature at `at`, in pixels of a box `w` by `h` that `look` is drawn in, as

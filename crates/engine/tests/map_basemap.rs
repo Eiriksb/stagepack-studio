@@ -661,7 +661,8 @@ fn background_labels_never_overlap_data_labels_and_stop_at_200() {
     }
 
     // Crowded, they stop at 200.
-    let crowded = gzip(&crowded_tile(900));
+    // Fewer than a tile gives a frame, so that they're spread over each tile.
+    let crowded = gzip(&crowded_tile(500));
     let view = area_view(14.0);
     let (w, h) = (1920, 1080);
     let ids = tiles_seen(view, w, h, 2.0);
@@ -925,3 +926,31 @@ fn the_look_pictures_are_there() {
     }
 }
 
+
+#[test]
+fn a_tile_of_endless_names_still_draws_and_its_labels_tried_are_bounded() {
+    let theme = Theme::default();
+    // Far more named places than a tile gives a frame, in every tile the frame shows.
+    let crowded = gzip(&crowded_tile(20_000));
+    let view = area_view(14.0);
+    let (w, h) = (1920, 1080);
+    let ids = tiles_seen(view, w, h, 2.0);
+    let mut out = Vec::new();
+    write_pmtiles(&mut ids.iter().map(|&id| (id, crowded.clone())), MAP_ATTRIBUTION, &mut out).unwrap();
+    let (tiles, _) = TileSet::for_talk(&files_with(Some(out), &[]));
+    let scene = Scene { view, scale: 2.0 };
+    let empty = look_data(&theme, false);
+    let ground = Some(Ground { basemap: Basemap::Streets, tiles: &tiles });
+
+    let before = ground_labels_tried_on_this_thread();
+    let (_, labels, credit) = map_labels_placed(&empty.0, &empty.1, &scene.look(ground), &theme, &mut Fonts::bundled_only(), w, h);
+    let tried = ground_labels_tried_on_this_thread() - before;
+    // Those a tile gives are its first; here, its top rows.
+    assert!(!labels.is_empty() && labels.len() <= 200, "{}", labels.len());
+    assert!(credit.is_some());
+    // At most 512 a tile reach the frame, and at most 4,000 are tried.
+    assert!(tried <= (512 * ids.len()).min(4000), "{tried} tried of {} tiles", ids.len());
+
+    let picture = draw(&scene, &empty, ground, &theme);
+    assert_eq!((picture.width(), picture.height()), (w, h));
+}

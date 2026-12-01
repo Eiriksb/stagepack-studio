@@ -44,7 +44,7 @@ pub use maps::{
     TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile,
     MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves,
     Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_changed, tiles_seen,
-    BasemapStyle, Ground, GroundLabel, LabelsPlaced, MAP_ATTRIBUTION, basemap_name, basemap_style, map_attribution, map_labels_placed,
+    BasemapStyle, Ground, GroundLabel, LabelsPlaced, MAP_ATTRIBUTION, basemap_name, basemap_style, ground_labels_tried_on_this_thread, map_attribution, map_labels_placed,
 };
 pub use native::*;
 pub use packed::*;
