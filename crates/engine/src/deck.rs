@@ -174,9 +174,9 @@ fn drawing_fingerprint(spec: &LayerSpec, version: Option<&crate::pictures::FileV
                     line.glyphs.first().map(|glyph| glyph.x.to_bits()).hash(&mut hasher);
                 }
             }
-            // Which picture, too: a map's still drawn again, as when tiles of its background have
-            // come, is another picture in the same place.
-            DisplayItem::Picture { rect, pixmap, .. } => (2u8, [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits), Arc::as_ptr(pixmap) as usize).hash(&mut hasher),
+            // Which still, for a map's: one drawn again, as when tiles of its background have come,
+            // is another picture in the same place.
+            DisplayItem::Picture { rect, pixmap, .. } => (2u8, [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits), crate::pictures::still_number(pixmap)).hash(&mut hasher),
         }
     }
     hasher.finish()

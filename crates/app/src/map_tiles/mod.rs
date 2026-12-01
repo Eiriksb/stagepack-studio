@@ -44,14 +44,15 @@ pub enum TilesAnswer {
 /// uses its own, with [`use_tiles_for_test`].
 pub fn install_cache() {
     #[cfg(not(feature = "test-hooks"))]
-    {
-        static INSTALLED: std::sync::Once = std::sync::Once::new();
-        INSTALLED.call_once(|| {
-            if let Some(cache) = cache::DiskCache::app() {
-                slides_engine::set_tile_cache(cache);
-            }
-        });
+    if let Some(cache) = cache::DiskCache::app() {
+        install(cache);
     }
+}
+
+/// Makes `cache`, the app's one, the tiles' cache, the first time only.
+fn install(cache: std::sync::Arc<cache::DiskCache>) {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| slides_engine::set_tile_cache(cache));
 }
 
 /// Asks for `tiles`, the first the most wanted, as [`fetcher::Fetcher::want`] does. Only for
@@ -63,9 +64,17 @@ pub fn want(tiles: &[TileId]) {
     with_fetcher(|fetcher| fetcher.want(tiles));
 }
 
-/// Whether the source of tiles can't be reached now.
+/// Whether the source of tiles can't be reached now: never, while nothing has been fetched.
+/// Asking never starts the fetcher.
 pub fn unreachable() -> bool {
-    with_fetcher(|fetcher| fetcher.unreachable()).unwrap_or(false)
+    #[cfg(feature = "test-hooks")]
+    {
+        with_fetcher(|fetcher| fetcher.unreachable()).unwrap_or(false)
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        fetcher::Fetcher::global_if_started().is_some_and(fetcher::Fetcher::unreachable)
+    }
 }
 
 /// What `work` gives of the app's fetcher, if there is one: none in a test's build, unless the

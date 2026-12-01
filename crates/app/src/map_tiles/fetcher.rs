@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use slides_engine::{MAP_MOST_TILE_ZOOM, TileCache as _, TileId, note_tiles_arrived, set_tile_cache};
+use slides_engine::{MAP_MOST_TILE_ZOOM, TileCache as _, TileId, note_tiles_arrived};
 
 use super::cache::{DiskCache, MAP_MOST_TILE_BYTES};
 use super::source::TileSource;
@@ -26,6 +26,9 @@ const FAILURES_UNREACHABLE: usize = 3;
 const TILE_TIME: Duration = Duration::from_secs(20);
 /// How often a stop is looked for while waiting for a request of the four.
 const STOP_TICK: Duration = Duration::from_millis(20);
+
+/// The app's own fetcher, once started.
+static GLOBAL: OnceLock<Option<Fetcher>> = OnceLock::new();
 
 /// Fetches tiles into a [`DiskCache`].
 pub struct Fetcher {
@@ -63,14 +66,19 @@ impl Fetcher {
     /// The app's own, fetching into [`DiskCache::app`], which it makes the cache every talk's
     /// tiles are looked for in. `None` if the system has no cache folder.
     pub fn global() -> Option<&'static Fetcher> {
-        static GLOBAL: OnceLock<Option<Fetcher>> = OnceLock::new();
         GLOBAL
             .get_or_init(|| {
+                // The one cache, made the tiles' cache once whoever comes first.
                 let cache = DiskCache::app()?;
-                set_tile_cache(cache.clone());
+                super::install(cache.clone());
                 Some(Fetcher::new(cache))
             })
             .as_ref()
+    }
+
+    /// The app's own, if it has been started: never starts it.
+    pub fn global_if_started() -> Option<&'static Fetcher> {
+        GLOBAL.get()?.as_ref()
     }
 
     /// A fetcher of a test's own, into `cache`, with four requests of its own.

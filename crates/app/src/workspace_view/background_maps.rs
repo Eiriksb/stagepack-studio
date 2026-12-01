@@ -23,8 +23,11 @@ const WANT_AGAIN_AFTER: u32 = 10;
 /// What the window keeps of its background maps.
 #[derive(Default)]
 pub(super) struct TilesWatch {
-    /// What looks every [`TILES_LOOK`].
-    look: Option<Task<()>>,
+    /// Whether something looks every [`TILES_LOOK`]: only while the talk may have a map with a
+    /// background.
+    looking: bool,
+    /// The talk whose remembered yes has been looked for.
+    resolved_for: Option<EntityId>,
     /// What [`tiles_changed`] was at the last look.
     told: u64,
     /// Whether the source couldn't be reached at the last look.
@@ -42,33 +45,82 @@ pub(super) struct TilesWatch {
 
 impl WorkspaceView {
     /// Keeps the folders said yes to in `permissions`, in place of the app's own.
-    pub fn set_tile_permissions_for_test(&mut self, permissions: TilePermissions) {
+    pub fn set_tile_permissions_for_test(&mut self, permissions: TilePermissions, cx: &mut Context<Self>) {
         self.tile_permissions = Some(permissions);
+        self.tiles.resolved_for = None;
+        self.remembered_yes(cx);
     }
 
-    /// Starts looking at the talk's background maps every [`TILES_LOOK`], for as long as the window
-    /// is open. The app's cache is looked in from now on: that sends nothing.
-    pub(super) fn watch_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tiles.look.is_some() {
+    /// Starts looking at the talk's background maps every [`TILES_LOOK`], if the talk may have a
+    /// map with a background and nothing looks yet; the looking ends once it has none. The
+    /// remembered yes of the talk's folder is taken in first, so that its show, wherever the
+    /// editor is, has it. The app's cache is looked in from now on: that sends nothing.
+    pub(super) fn watch_tiles(&mut self, cx: &mut Context<Self>) {
+        crate::map_tiles::install_cache();
+        self.remembered_yes(cx);
+        if self.tiles.looking || !self.may_have_backgrounds(cx) {
             return;
         }
-        crate::map_tiles::install_cache();
-        self.tiles.look = Some(cx.spawn_in(window, async move |this, cx| {
+        self.tiles.looking = true;
+        let window = self.window_handle;
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TILES_LOOK).await;
-                if this.update_in(cx, |this, window, cx| this.look_at_tiles(window, cx)).is_err() {
+                let more = window.update(cx, |_, window, cx| this.update(cx, |this, cx| this.look_at_tiles(window, cx)));
+                if !matches!(more, Ok(Ok(true))) {
+                    this.update(cx, |this, _| this.tiles.looking = false).ok();
                     break;
                 }
             }
-        }));
+        })
+        .detach();
+    }
+
+    /// Whether the talk may have a map with a background: whether its text says `basemap` at all.
+    fn may_have_backgrounds(&self, cx: &App) -> bool {
+        self.document.as_ref().is_some_and(|document| document.read(cx).source().contains("basemap"))
+    }
+
+    /// For a talk in a folder that has no answer in this window yet, takes in the folder's
+    /// remembered yes, once for each talk shown in the window: when it's opened in the window.
+    fn remembered_yes(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        if self.tiles.resolved_for == Some(document.entity_id()) {
+            return;
+        }
+        self.tiles.resolved_for = Some(document.entity_id());
+        self.allowed_by_folder(false, cx);
+    }
+
+    /// Whether the talk's folder is remembered as said yes to, read again from the file first if
+    /// `again`, as another window may have written it: if it is, the talk has the yes in this
+    /// window from now on.
+    fn allowed_by_folder(&mut self, again: bool, cx: &mut Context<Self>) -> bool {
+        let Some(document) = self.document.clone() else { return false };
+        if document.read(cx).tiles_answer() != TilesAnswer::Unasked {
+            return false;
+        }
+        let TalkPlace::Folder(folder) = document.read(cx).place().clone() else { return false };
+        let Some(permissions) = self.tile_permissions.as_mut() else { return false };
+        if again {
+            permissions.reload();
+        }
+        if !permissions.allowed(&folder) {
+            return false;
+        }
+        document.update(cx, |document, _| document.set_tiles_answer(TilesAnswer::Allowed));
+        self.slide_editor.update(cx, |editor, cx| editor.tiles_answered(cx));
+        true
     }
 
     /// Looks at the talk's background maps: draws again the stills drawn before tiles that have
     /// come since; asks for the yes if a map on the slide shown loads its background online and
     /// the talk has no answer yet, unless a show is on; wants the tiles its stills lack while it
-    /// has the yes; and has the editor say so once the source can or can't be reached.
-    pub(super) fn look_at_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.document.clone() else { return };
+    /// has the yes; and has the editor say so once the source can or can't be reached. Says
+    /// whether to go on looking: while the talk may have a map with a background.
+    pub(super) fn look_at_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(document) = self.document.clone() else { return false };
+        self.remembered_yes(cx);
         let now = tiles_changed();
         if now != self.tiles.told {
             self.tiles.told = now;
@@ -83,8 +135,15 @@ impl WorkspaceView {
             .filter(|on| on.basemap != Basemap::None && on.online)
             .collect();
         if !online.is_empty() && !self.tiles.asking {
-            match self.tiles_answer(cx) {
-                TilesAnswer::Unasked if self.current_show().is_none() => self.ask_for_tiles(window, cx),
+            match document.read(cx).tiles_answer() {
+                // Before asking, the folder's file is read again: another window may have said yes.
+                TilesAnswer::Unasked if self.current_show().is_none() => {
+                    if self.allowed_by_folder(true, cx) {
+                        self.want_still_tiles(online, cx);
+                    } else {
+                        self.ask_for_tiles(window, cx);
+                    }
+                }
                 TilesAnswer::Allowed => self.want_still_tiles(online, cx),
                 TilesAnswer::Unasked | TilesAnswer::NotNow => {}
             }
@@ -94,26 +153,7 @@ impl WorkspaceView {
             self.tiles.unreachable = unreachable;
             self.slide_editor.update(cx, |editor, cx| editor.tiles_answered(cx));
         }
-    }
-
-    /// What the talk's window has been told about fetching tiles: for a talk in a folder that
-    /// has no answer here yet, yes if that folder is remembered, as another window may have just
-    /// written.
-    fn tiles_answer(&mut self, cx: &mut Context<Self>) -> TilesAnswer {
-        let Some(document) = self.document.clone() else { return TilesAnswer::Unasked };
-        let answer = document.read(cx).tiles_answer();
-        if answer != TilesAnswer::Unasked {
-            return answer;
-        }
-        let TalkPlace::Folder(folder) = document.read(cx).place().clone() else { return answer };
-        let Some(permissions) = self.tile_permissions.as_mut() else { return answer };
-        permissions.reload();
-        if !permissions.allowed(&folder) {
-            return answer;
-        }
-        document.update(cx, |document, _| document.set_tiles_answer(TilesAnswer::Allowed));
-        self.slide_editor.update(cx, |editor, cx| editor.tiles_answered(cx));
-        TilesAnswer::Allowed
+        self.may_have_backgrounds(cx) || self.tiles.asking
     }
 
     /// Asks whether to load background maps, unless it's being asked: as *Load background maps*

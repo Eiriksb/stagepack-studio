@@ -97,6 +97,8 @@ struct MapOver {
 
 /// How often a map that lacks tiles of its background looks to see if they've come.
 pub const MAP_TILES_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+/// How many looks pass before what a map lacks is wanted again.
+const TILES_WANTED_AGAIN: u32 = 10;
 
 /// The live frame of a map drawn on a canvas, and its panel, if they show.
 pub type MapPictures = (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>);
@@ -201,8 +203,11 @@ pub struct SlideCanvas {
     maps_released: Rc<Cell<usize>>,
     /// Whether the maps last asked the window for another frame.
     maps_wanted: bool,
-    /// The look, a while from now, to see if tiles a map lacks have come.
-    tiles_look: Option<Task<()>>,
+    /// Whether something looks, every [`MAP_TILES_LOOK`], to see if tiles a map lacks have come.
+    tiles_looking: bool,
+    /// Whether that look has found tiles come since a frame lacked them: its map is drawn again
+    /// at the next paint, and not before.
+    tiles_due: bool,
     /// The terminal recordings playing over their layers.
     replays: Vec<Replay>,
     /// Pictures of recordings no longer shown, which the next paint releases.
@@ -964,6 +969,7 @@ impl SlideCanvas {
         let now = cx.background_executor().now();
         let mut wanted = false;
         let mut tiles_wanted = false;
+        let tiles_due = std::mem::take(&mut self.tiles_due);
         for over in &mut self.maps {
             if let Some((shown, view)) = over.runner.newest() {
                 self.maps_made += 1;
@@ -1014,9 +1020,10 @@ impl SlideCanvas {
             let same = over.asked.as_ref().is_some_and(|asked| {
                 asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
             });
-            // Tiles its frame lacked have come since: it's drawn again, once the frame asked for
-            // last is in.
-            let tiles_came = !over.runner.waiting() && over.runner.tiles_came();
+            // Tiles its frame lacked have come since, as the last look found: it's drawn again,
+            // once the frame asked for last is in. Tiles that come while it's drawn wait for the
+            // next look, so that a burst of them is one frame a look at most.
+            let tiles_came = tiles_due && !over.runner.waiting() && over.runner.tiles_came();
             if !same || tiles_came {
                 over.runner.ask(&look, w, h, over.fetch);
                 over.asked = Some(crate::map_view::FrameAsk { view, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h, fetch: over.fetch });
@@ -1029,19 +1036,46 @@ impl SlideCanvas {
         if wanted {
             window.request_animation_frame();
         }
-        // While tiles are wanted, it looks every so often to see if they came: in a burst of
-        // them, a map is drawn again once a look at most.
-        if tiles_wanted && self.tiles_look.is_none() {
-            self.tiles_look = Some(cx.spawn(async move |canvas, cx| {
-                cx.background_executor().timer(MAP_TILES_LOOK).await;
-                canvas
-                    .update(cx, |canvas, cx| {
-                        canvas.tiles_look = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }));
+        if tiles_wanted && !self.tiles_looking {
+            self.look_for_tiles(cx);
         }
+    }
+
+    /// Looks every [`MAP_TILES_LOOK`], while a map that fetches lacks tiles of its background, to
+    /// see if they've come: the window draws again only when they have, and such a map is drawn
+    /// again once a look at most. Every [`TILES_WANTED_AGAIN`] looks, what each lacks is wanted
+    /// again, with nothing drawn: a tile that failed may come once the network is back.
+    fn look_for_tiles(&mut self, cx: &mut Context<Self>) {
+        self.tiles_looking = true;
+        cx.spawn(async move |canvas, cx| {
+            let mut looks = 0u32;
+            loop {
+                cx.background_executor().timer(MAP_TILES_LOOK).await;
+                looks += 1;
+                let more = canvas.update(cx, |canvas, cx| {
+                    let lacking: Vec<&mut MapOver> = canvas.maps.iter_mut().filter(|over| over.fetch && over.runner.lacks_tiles()).collect();
+                    if lacking.is_empty() {
+                        canvas.tiles_looking = false;
+                        return false;
+                    }
+                    let came = lacking.iter().any(|over| over.runner.tiles_came());
+                    if looks.is_multiple_of(TILES_WANTED_AGAIN) {
+                        for over in lacking {
+                            over.runner.want_again();
+                        }
+                    }
+                    if came {
+                        canvas.tiles_due = true;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Plays the terminal recording `on`, over layer `layer`, from its start to `aim`, reading it

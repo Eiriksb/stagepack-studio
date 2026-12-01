@@ -525,6 +525,7 @@ impl WorkspaceView {
                     view.update(cx, |view, cx| {
                         view.keyboard_to_the_slide(window, cx);
                         view.look_at_tiles(window, cx);
+                        view.watch_tiles(cx);
                     })
                     .ok()
                 })
@@ -590,6 +591,7 @@ impl WorkspaceView {
                     view.update(cx, |view, cx| {
                         view.keyboard_to_the_slide(window, cx);
                         view.look_at_tiles(window, cx);
+                        view.watch_tiles(cx);
                     })
                     .ok()
                 })

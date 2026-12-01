@@ -528,10 +528,32 @@ impl MapStillJob {
     fn make(&self) -> Arc<Pixmap> {
         let mut fonts = self.fonts.clone().fonts();
         match &self.files {
-            Some(files) => Arc::new(draw_map_still(self, &**files, &mut fonts)),
-            None => Arc::new(draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts)),
+            Some(files) => numbered_still(draw_map_still(self, &**files, &mut fonts)),
+            None => numbered_still(draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts)),
         }
     }
+}
+
+/// The map stills drawn, each by where it is, with its number: a weak hold keeps its place from
+/// being any other picture's while it's here. Those let go of are forgotten as stills are drawn.
+static STILL_NUMBERS: std::sync::Mutex<Vec<(std::sync::Weak<Pixmap>, u64)>> = std::sync::Mutex::new(Vec::new());
+static NEXT_STILL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// `still`, a map's still just drawn, numbered: no other still drawn has its number.
+fn numbered_still(still: Pixmap) -> Arc<Pixmap> {
+    let still = Arc::new(still);
+    let number = NEXT_STILL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut numbers = STILL_NUMBERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    numbers.retain(|(held, _)| held.strong_count() > 0);
+    numbers.push((Arc::downgrade(&still), number));
+    still
+}
+
+/// The number of the map still `picture`, if it is one: a still drawn again, as when tiles of its
+/// background have come, has another, so that its layer is drawn again.
+pub(crate) fn still_number(picture: &Arc<Pixmap>) -> Option<u64> {
+    let numbers = STILL_NUMBERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    numbers.iter().find(|(held, _)| std::ptr::eq(held.as_ptr(), Arc::as_ptr(picture))).map(|(_, number)| *number)
 }
 
 /// The paths in the talk a map's still is drawn from: each data file, and the style file beside
@@ -984,7 +1006,7 @@ impl PictureCache {
             (Some(_), None) => return MapStill::Coming(None),
             // No stills made aside, as for an export, which lays its slides out on a thread of
             // its own.
-            (None, _) => MapStill::Drawn(Arc::new(draw_map_still(&job, files, fonts))),
+            (None, _) => MapStill::Drawn(numbered_still(draw_map_still(&job, files, fonts))),
         };
         self.bytes += still.bytes();
         self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });

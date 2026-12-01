@@ -354,6 +354,9 @@ pub(crate) struct PanelAsk {
 enum Ask {
     Frame(u64, FrameAsk),
     Panel(PanelAsk),
+    /// The tiles the last frame lacked wanted again, with nothing drawn: as when they failed a
+    /// while ago and may come now.
+    WantAgain,
 }
 
 enum Answer {
@@ -399,6 +402,12 @@ impl MapRunner {
         self.asked += 1;
         let ask = FrameAsk { view: look.view, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h, fetch };
         self.asks.send(Ask::Frame(self.asked, ask)).ok();
+    }
+
+    /// Wants again the tiles of its background the last frame lacked, if it fetches, without
+    /// drawing anything.
+    pub(crate) fn want_again(&mut self) {
+        self.asks.send(Ask::WantAgain).ok();
     }
 
     /// Asks for the panel of a feature.
@@ -457,11 +466,14 @@ impl MapRunner {
 fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
     let mut fonts = map.fonts.clone().fonts();
     let mut turned_from = None;
+    // The last frame drawn, as asked.
+    let mut last: Option<FrameAsk> = None;
     while let Ok(first) = asked.recv() {
-        let (mut frame, mut panel) = (None, None);
+        let (mut frame, mut panel, mut want_again) = (None, None, false);
         let mut take = |ask: Ask| match ask {
             Ask::Frame(number, ask) => frame = Some((number, ask)),
             Ask::Panel(ask) => panel = Some(ask),
+            Ask::WantAgain => want_again = true,
         };
         take(first);
         while let Ok(more) = asked.try_recv() {
@@ -478,6 +490,13 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
                 return;
             }
         }
+        // A frame to draw wants what it lacks itself.
+        if want_again
+            && frame.is_none()
+            && let Some(ask) = last.as_ref().filter(|ask| ask.fetch)
+        {
+            crate::map_tiles::want(&lacking(map, ask));
+        }
         if let Some((number, ask)) = frame {
             let before = tiles_changed();
             let ground = map.ground();
@@ -493,9 +512,7 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
             FRAMES_DRAWN.fetch_add(1, Ordering::SeqCst);
             // The tiles it lacks, found here rather than on the window's thread: those it drew are
             // in memory now.
-            let lacking: Vec<TileId> = ground
-                .map(|ground| tiles_seen(ask.view, ask.w, ask.h, ask.scale).into_iter().filter(|&id| matches!(ground.tiles.get(id), Got::Missing)).collect())
-                .unwrap_or_default();
+            let lacking = lacking(map, &ask);
             if ask.fetch {
                 crate::map_tiles::want(&lacking);
             }
@@ -505,11 +522,20 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
             while HOLD_FRAMES.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            if answer.send(Answer::Frame(number, ask.view, shown, missing)).is_err() {
+            let view = ask.view;
+            last = Some(ask);
+            if answer.send(Answer::Frame(number, view, shown, missing)).is_err() {
                 return;
             }
         }
     }
+}
+
+/// The tiles of its background a frame of `map` asked as `ask` lacks: none at hand, its
+/// ancestors aside.
+fn lacking(map: &LoadedMap, ask: &FrameAsk) -> Vec<TileId> {
+    let Some(ground) = map.ground() else { return Vec::new() };
+    tiles_seen(ask.view, ask.w, ask.h, ask.scale).into_iter().filter(|&id| matches!(ground.tiles.get(id), Got::Missing)).collect()
 }
 
 /// A frame drawn of a map in its box `on`, at `scale`, as the window shows it: over the box, or

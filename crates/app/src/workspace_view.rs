@@ -932,7 +932,7 @@ impl WorkspaceView {
         view.always_build = view.is_always_built();
         view.make_stills_aside(cx);
         view.refresh_demo(cx);
-        view.watch_tiles(window, cx);
+        view.watch_tiles(cx);
         view
     }
 
@@ -1232,6 +1232,8 @@ impl WorkspaceView {
         if let Some(message) = message {
             self.say(message, cx);
         }
+        // A talk changed, or shown anew, may have a background map now.
+        self.watch_tiles(cx);
         self.notices = notices;
         if let Some(layers) = layers {
             let (videos, models, terminals) = document.update(cx, |document, _| (document.videos_here(), document.models_here(), document.terminals_here()));
