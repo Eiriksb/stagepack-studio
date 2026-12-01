@@ -222,6 +222,7 @@ impl Document {
             palette_given_up: BTreeSet::new(),
             palette_longest_step: Duration::ZERO,
             large: Default::default(),
+            tiles_answer: crate::map_tiles::TilesAnswer::Unasked,
         };
         document.components_looked_at();
         // A still is never made on the thread that lays a slide out.

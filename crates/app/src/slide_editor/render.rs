@@ -378,11 +378,16 @@ impl Render for SlideEditor {
             };
         // The buttons on a map: Move, or Set view, Add this view and Done while it's moved, each
         // with where its middle is from the map's.
-        let map_buttons: Vec<(&'static str, &'static str, f32)> = if map_moving {
-            vec![(MAP_SET_VIEW_ID, "Set view", -116.), (MAP_ADD_VIEW_ID, "Add this view", 0.), (MAP_DONE_ID, "Done", 116.)]
+        // Under them, *Load background maps*, for one whose background isn't loaded for want of
+        // the yes: it asks again. Each has how far down its middle is, and how wide it is.
+        let mut map_buttons: Vec<(&'static str, &'static str, f32, f32, f32)> = if map_moving {
+            vec![(MAP_SET_VIEW_ID, "Set view", -116., 0., 104.), (MAP_ADD_VIEW_ID, "Add this view", 0., 0., 104.), (MAP_DONE_ID, "Done", 116., 0., 104.)]
         } else {
-            vec![(MAP_MOVE_ID, "Move", 0.)]
+            vec![(MAP_MOVE_ID, "Move", 0., 0., 104.)]
         };
+        if map.is_some() && self.offers_load_tiles(cx) {
+            map_buttons.push((MAP_LOAD_TILES_ID, crate::map_tiles::MAP_LOAD_TILES, 0., 40., 180.));
+        }
         let (button_color, button_text) = (cx.theme().primary, cx.theme().primary_foreground);
         div()
             .id(SLIDE_EDITOR_ID)
@@ -709,17 +714,17 @@ impl Render for SlideEditor {
                 }))
             })
             .when_some(map_button, |this, middle| {
-                this.children(map_buttons.into_iter().map(|(id, label, across)| {
+                this.children(map_buttons.into_iter().map(|(id, label, across, down, wide)| {
                     div().absolute().left(middle.x).top(middle.y).child(
                         div()
                             .id(id)
                             .test_support()
                             .aria_label(label)
                             .absolute()
-                            // Its middle `across` from the map's.
-                            .left(px(across - 52.))
-                            .top(px(-16.))
-                            .w(px(104.))
+                            // Its middle `across` and `down` from the map's.
+                            .left(px(across - wide / 2.))
+                            .top(px(down - 16.))
+                            .w(px(wide))
                             .h(px(32.))
                             .flex()
                             .items_center()
@@ -735,6 +740,7 @@ impl Render for SlideEditor {
                                 match id {
                                     MAP_SET_VIEW_ID => this.set_map_view(cx),
                                     MAP_ADD_VIEW_ID => this.add_map_view(cx),
+                                    MAP_LOAD_TILES_ID => cx.emit(EditorEvent::LoadTiles),
                                     _ => this.move_or_done(cx),
                                 }
                             }))

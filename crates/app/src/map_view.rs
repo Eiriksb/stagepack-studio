@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use slides_engine::{
-    Feature, FontsSeed, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
+    Basemap, Feature, FontsSeed, Got, Ground, MapTiles, TileId, TileSet, tiles_changed, tiles_seen, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
     layer_styles, map_bounds, picture_layer, read_map_data, to_bgra_frame,
 };
 use toolkit::Theme;
@@ -208,7 +208,8 @@ pub(crate) fn in_box(on: &MapOn, (x, y): (f32, f32)) -> (f64, f64) {
 }
 
 /// A map read for the show: its tag's map, its features' fields for their panels, its data
-/// projected, its layers' styles, the view it starts at, and the theme and fonts it's drawn with.
+/// projected, its layers' styles, the view it starts at, the theme and fonts it's drawn with,
+/// and for a map with a background, the talk's tiles.
 pub struct LoadedMap {
     pub on: MapOn,
     /// Each layer's name, and its features, their shapes left out.
@@ -218,19 +219,30 @@ pub struct LoadedMap {
     pub start: MapView,
     pub theme: Theme,
     pub fonts: FontsSeed,
+    /// The talk's tiles, shared with its stills, for a map with a background.
+    pub tiles: Option<Arc<TileSet>>,
 }
 
 impl LoadedMap {
     /// The map `on`'s files read from `files` and projected, styled by `theme`: for a thread that
-    /// can wait for them.
-    pub fn read(on: MapOn, files: &dyn TalkFiles, theme: Theme, fonts: FontsSeed) -> LoadedMap {
+    /// can wait for them. A map with a background draws it from `tiles`, the talk's, opened here
+    /// if they aren't yet.
+    pub fn read(on: MapOn, files: &dyn TalkFiles, theme: Theme, fonts: FontsSeed, tiles: Option<MapTiles>) -> LoadedMap {
+        crate::map_tiles::install_cache();
         let data = read_map_data(files, &on.srcs);
         let (styles, _) = layer_styles(&on, &data, files, &theme);
         let projected = Projected::new(&data, &styles);
         let (w, h) = box_size(&on);
         let fitted = || map_bounds(&data).map(|bounds| MapView::fitting(bounds, w, h));
         let start = on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
-        LoadedMap { fields: fields_of(data), on, projected, styles, start, theme, fonts }
+        let tiles = tiles.filter(|_| on.basemap != Basemap::None).map(|tiles| tiles.get_or_init(|| TileSet::for_talk(files).0).clone());
+        LoadedMap { fields: fields_of(data), on, projected, styles, start, theme, fonts, tiles }
+    }
+
+    /// The background it draws, if it has one.
+    fn ground(&self) -> Option<Ground<'_>> {
+        let tiles = self.tiles.as_deref().filter(|_| self.on.basemap != Basemap::None)?;
+        Some(Ground { basemap: self.on.basemap, tiles })
     }
 
     /// How many layers it has.
@@ -319,8 +331,8 @@ pub fn frames_drawn() -> usize {
     FRAMES_DRAWN.load(Ordering::SeqCst)
 }
 
-/// A frame asked of a runner: how the map is looked at, and the size of its box in pixels, and
-/// how far it's turned.
+/// A frame asked of a runner: how the map is looked at, the size of its box in pixels, and
+/// whether the tiles of its background it lacks are fetched.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FrameAsk {
     pub view: MapView,
@@ -329,6 +341,7 @@ pub(crate) struct FrameAsk {
     pub scale: f32,
     pub w: u32,
     pub h: u32,
+    pub fetch: bool,
 }
 
 /// A panel asked of a runner: the feature's, at a scale.
@@ -344,7 +357,9 @@ enum Ask {
 }
 
 enum Answer {
-    Frame(u64, MapView, Shown),
+    /// A frame, the view it's of, and what [`tiles_changed`] was before it was drawn if tiles of
+    /// its background were missing.
+    Frame(u64, MapView, Shown, Option<u64>),
     Panel(PanelAsk, Arc<RenderImage>, (u32, u32)),
 }
 
@@ -361,6 +376,9 @@ pub struct MapRunner {
     panel: Option<(PanelAsk, Arc<RenderImage>, (u32, u32))>,
     /// Whether its thread has ended, or never began: it draws nothing more.
     dead: bool,
+    /// For the newest frame that came, if tiles of its background were missing as it was drawn,
+    /// what [`tiles_changed`] was then.
+    missing: Option<u64>,
 }
 
 impl MapRunner {
@@ -372,13 +390,14 @@ impl MapRunner {
             .name("map drawer".into())
             .spawn(move || run(&map, &asked, &answer))
             .ok();
-        MapRunner { asks, answers, asked: 0, answered: 0, panel: None, dead: false }
+        MapRunner { asks, answers, asked: 0, answered: 0, panel: None, dead: false, missing: None }
     }
 
-    /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box.
-    pub fn ask(&mut self, look: &MapLook, w: u32, h: u32) {
+    /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box: its
+    /// background drawn from the tiles at hand, and those it lacks fetched if `fetch`.
+    pub fn ask(&mut self, look: &MapLook, w: u32, h: u32, fetch: bool) {
         self.asked += 1;
-        let ask = FrameAsk { view: look.view, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h };
+        let ask = FrameAsk { view: look.view, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h, fetch };
         self.asks.send(Ask::Frame(self.asked, ask)).ok();
     }
 
@@ -392,8 +411,9 @@ impl MapRunner {
         let mut newest = None;
         loop {
             match self.answers.try_recv() {
-                Ok(Answer::Frame(number, view, shown)) => {
+                Ok(Answer::Frame(number, view, shown, missing)) => {
                     self.answered = number;
+                    self.missing = missing;
                     newest = Some((shown, view));
                 }
                 Ok(Answer::Panel(ask, image, size)) => self.panel = Some((ask, image, size)),
@@ -414,6 +434,17 @@ impl MapRunner {
     /// The panel that came last, once [`Self::newest`] has looked.
     pub(crate) fn take_panel(&mut self) -> Option<(PanelAsk, Arc<RenderImage>, (u32, u32))> {
         self.panel.take()
+    }
+
+    /// Whether tiles have arrived since the newest frame that came was drawn without some of its
+    /// background's: it's worth drawing again.
+    pub(crate) fn tiles_came(&self) -> bool {
+        self.missing.is_some_and(|before| before != tiles_changed())
+    }
+
+    /// Whether the newest frame that came lacked tiles of its background.
+    pub(crate) fn lacks_tiles(&self) -> bool {
+        self.missing.is_some()
     }
 
     /// Whether a frame asked for is still to come: never once its thread has ended.
@@ -448,7 +479,9 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
             }
         }
         if let Some((number, ask)) = frame {
-            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground: None };
+            let before = tiles_changed();
+            let ground = map.ground();
+            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground };
             let drawn = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(feature = "test-hooks")]
                 if FAIL_NEXT_FRAME.swap(false, Ordering::SeqCst) {
@@ -458,12 +491,21 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
             }));
             let Ok(pixmap) = drawn else { return };
             FRAMES_DRAWN.fetch_add(1, Ordering::SeqCst);
+            // The tiles it lacks, found here rather than on the window's thread: those it drew are
+            // in memory now.
+            let lacking: Vec<TileId> = ground
+                .map(|ground| tiles_seen(ask.view, ask.w, ask.h, ask.scale).into_iter().filter(|&id| matches!(ground.tiles.get(id), Got::Missing)).collect())
+                .unwrap_or_default();
+            if ask.fetch {
+                crate::map_tiles::want(&lacking);
+            }
+            let missing = (!lacking.is_empty()).then_some(before);
             let shown = shown(&pixmap, &map.on, ask.scale, &mut turned_from);
             #[cfg(feature = "test-hooks")]
             while HOLD_FRAMES.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            if answer.send(Answer::Frame(number, ask.view, shown)).is_err() {
+            if answer.send(Answer::Frame(number, ask.view, shown, missing)).is_err() {
                 return;
             }
         }
@@ -490,13 +532,22 @@ pub(crate) fn frame_size(rect: Rect, scale: f32) -> (u32, u32, f32) {
 }
 
 /// A map shown on a slide in the show: where its tag is written, the place of its layer among
-/// the slide's, the map read, and what it keeps.
+/// the slide's, the map read, what it keeps, and whether it fetches tiles.
 #[derive(Clone)]
 pub struct MapShown {
     pub source: Range<usize>,
     pub layer: usize,
     pub map: Arc<LoadedMap>,
     pub state: MapShowState,
+    /// Whether the tiles of its background it lacks are fetched: only for a map that loads it
+    /// online, in a talk with the yes.
+    pub fetch: bool,
+}
+
+/// Whether the map `on`, in a talk whose window has been told `answer`, fetches the tiles of its
+/// background it lacks.
+pub fn fetches(on: &MapOn, answer: crate::map_tiles::TilesAnswer) -> bool {
+    on.basemap != Basemap::None && on.online && answer == crate::map_tiles::TilesAnswer::Allowed
 }
 
 /// Where the panel `size` pixels large, of the map in `rect` drawn at `scale`, goes on the slide,

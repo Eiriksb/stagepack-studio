@@ -241,15 +241,15 @@ impl Document {
     /// Puts a map of the files `srcs`, the talk's, on slide `slide` as [`Self::insert_sized`]
     /// does, as one step named "Insert map": [`insert::MAP_SIZE`] big, starting at `view`, the
     /// view that fits its data, written after its place as its `center` and `zoom`, if there's
-    /// one. It's written with no background map and nothing about going online: those come later.
-    /// A slide that's gone since it was asked for is the one shown.
+    /// one. It's written with the light background, loaded online (`basemap="light" online="true"`):
+    /// whether its tiles are fetched is the window's to ask. A slide that's gone since it was asked for is the one shown.
     pub fn insert_map_on(&mut self, slide: usize, srcs: &[String], view: Option<slides_engine::MapView>) -> Result<Vec<usize>, EditRefused> {
         let slide = if slide < self.talk().slides.len() { slide } else { self.current };
         let src = srcs.join("; ");
         let view = view.map(insert::written_map_view);
         let written = view.map(|view| (format!("{} {}", view.lat, view.lon), view.zoom.to_string()));
         let after: Vec<(&str, &str)> = written.iter().flat_map(|(center, zoom)| [("center", center.as_str()), ("zoom", zoom.as_str())]).collect();
-        self.insert_sized_on(slide, INSERT_MAP, "Map", (&[("src", &src)], &after), insert::MAP_SIZE, None)
+        self.insert_sized_on(slide, INSERT_MAP, "Map", (&[("src", &src), ("basemap", "light"), ("online", "true")], &after), insert::MAP_SIZE, None)
     }
 
     /// Adds `bytes`, map data of `kind`, to the talk as a file named as like `suggested` as is

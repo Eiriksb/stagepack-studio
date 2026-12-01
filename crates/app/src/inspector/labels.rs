@@ -50,7 +50,7 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         &[
             ("src", "Data files", "The data the map shows, 1 to 16 files in the talk's `assets` folder set apart by semicolons: `.geojson`, `.gpx`, or `.csv` with `lat` and `lon` columns. Each file is a layer, named after the file."),
             ("basemap", "Background map", "The background map drawn under the data: `streets`, `light`, `dark` or `none`."),
-            ("online", "Load online", "Lets the map load its background map from the internet. It does nothing yet."),
+            ("online", "Load online", "Lets the map load its background map from OpenFreeMap while it's on screen, once you've said yes for this talk. Off unless it's `true`."),
             ("fill", "Fill", "The colour inside every layer's shapes, as `#rrggbb`. A layer's `.style.json` can give its own."),
             ("line", "Line", "The colour of every layer's lines and outlines, as `#rrggbb`."),
             ("width", "Line width", "How thick lines are, in slide units, from 0.5 to 24. It is 3 if left out."),

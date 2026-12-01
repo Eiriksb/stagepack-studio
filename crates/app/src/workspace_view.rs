@@ -67,6 +67,7 @@ use crate::working_copies::{KEEP_FAILED, KeepFailed, WorkingCopies};
 pub use running::{BUTTON_DEMO_STARTING, BUTTON_TERMINAL_ENDED, BUTTON_TERMINAL_FULL, BUTTON_TERMINAL_NOT_SHOWN, BUTTON_TERMINAL_REFUSED, BUTTON_TEXT_REFUSED, LiveStep};
 pub(crate) use running::RunPressed;
 
+mod background_maps;
 mod containing;
 pub(crate) use containing::Which;
 mod demoing;
@@ -529,6 +530,11 @@ pub struct WorkspaceView {
     /// The commands this talk has been told yes or no to in this window. A talk opened in the
     /// window gets a new one.
     run_yes: SessionYes,
+    /// The folders whose talks load background maps without asking, if the app has somewhere to
+    /// keep that.
+    tile_permissions: Option<crate::map_tiles::permission::TilePermissions>,
+    /// What the window keeps of its background maps.
+    tiles: background_maps::TilesWatch,
     /// The live terminals running in this window, for its show and its editor.
     live: LiveTerminals,
     /// What looks at them now and then.
@@ -717,6 +723,7 @@ impl WorkspaceView {
                 EditorEvent::Said(said) => this.say(said.clone(), cx),
                 EditorEvent::Unsaid(said) => this.unsay(said, cx),
                 EditorEvent::StartTerminal => this.start_selected_terminal(window, cx),
+                EditorEvent::LoadTiles => this.ask_for_tiles(window, cx),
             });
         let panels = Panels {
             notes: true,
@@ -825,6 +832,7 @@ impl WorkspaceView {
             .and_then(|document| talk_folder_of(document.read(cx).place()));
         let permissions = BuildPermissions::default_file().map(BuildPermissions::load);
         let run_permissions = RunPermissions::default_file().map(RunPermissions::load);
+        let tile_permissions = crate::map_tiles::permission::TilePermissions::default_file().map(crate::map_tiles::permission::TilePermissions::load);
         let live = LiveTerminals::new();
         slide_editor.update(cx, |editor, cx| editor.set_live(live.clone(), cx));
         let demos = containing::new_demos();
@@ -881,6 +889,8 @@ impl WorkspaceView {
             permissions,
             run_permissions,
             run_yes: SessionYes::new(),
+            tile_permissions,
+            tiles: Default::default(),
             live,
             live_watch: None,
             start_when_yes: None,
@@ -922,6 +932,7 @@ impl WorkspaceView {
         view.always_build = view.is_always_built();
         view.make_stills_aside(cx);
         view.refresh_demo(cx);
+        view.watch_tiles(window, cx);
         view
     }
 

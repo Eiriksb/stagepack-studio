@@ -16,6 +16,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, InputEvent as _, Scroll
 use slides_engine::{MapView, MemoryFiles, map_bounds, read_map_data};
 use stagepack_studio::inspector::{INSPECTOR_ADD_VIEW_ID, INSPECTOR_CLEAR_VIEWS_ID, INSPECTOR_MODEL_VIEWS_ID};
 use stagepack_studio::insert::{MAP_SIZE, written_map_view};
+use stagepack_studio::map_tiles::ask::{MAP_TILES_ASK_ID, MAP_TILES_NOT_NOW_ID};
 use stagepack_studio::slide_canvas::SlideCanvas;
 use stagepack_studio::slide_editor::{MAP_ADD_VIEW_ID, MAP_DONE_ID, MAP_MOVE_ID, MAP_SET_VIEW_ID};
 
@@ -331,11 +332,25 @@ fn outside(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBu
 }
 
 /// Hands `paths` to the window as the Map tool's dialog would, and waits for a map to be put on.
+/// It loads its background online, so the talk is asked whether to load background maps, the
+/// first time: this answers *Not now*.
 fn choose_maps(typing: &Typing, cx: &mut TestAppContext, paths: Vec<std::path::PathBuf>) {
     let (view, before) = (typing.view.clone(), typing.source(cx));
     cx.update(|cx| view.update(cx, |view, cx| view.chosen_maps(paths, cx)));
     until(cx, typing.handle, "the map put on", |cx| typing.source(cx) != before);
     typing.settle(cx);
+    not_now(typing, cx);
+}
+
+/// Answers *Not now* to whether to load background maps, if that's asked.
+fn not_now(typing: &Typing, cx: &mut TestAppContext) {
+    let asked = typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find(MAP_TILES_ASK_ID).is_some()
+    });
+    if asked {
+        click_on(typing, cx, MAP_TILES_NOT_NOW_ID);
+    }
 }
 
 /// Hands `paths` to the window as the Map tool's dialog would, and waits for the status line to
@@ -373,10 +388,12 @@ fn insert_map_from_a_geojson_fits_its_data(cx: &mut TestAppContext) {
     let from = outside(work.path(), "trail.geojson", places().as_bytes());
     choose_maps(&typing, cx, vec![from]);
     let view = fitted("trail.geojson", places().as_bytes());
-    let tag = format!("<Map src=\"assets/trail.geojson\" x=\"480\" y=\"270\" w=\"960\" h=\"540\" center=\"{} {}\" zoom=\"{}\" />", view.lat, view.lon, view.zoom);
+    let tag = format!("<Map src=\"assets/trail.geojson\" basemap=\"light\" online=\"true\" x=\"480\" y=\"270\" w=\"960\" h=\"540\" center=\"{} {}\" zoom=\"{}\" />", view.lat, view.lon, view.zoom);
     assert_eq!(typing.source(cx), PLAIN_TALK.replacen("Some words", &format!("Some words\n\n{tag}"), 1));
     assert!(at_most_places(&view.zoom.to_string(), 2) && view.zoom > 0.0, "{view:?}");
-    assert_eq!(typing.status(cx).as_deref(), Some("Map selected"));
+    // Its background isn't loaded, as the talk was told Not now.
+    let said = format!("Map selected. {}", stagepack_studio::map_tiles::MAP_TILES_NOT_LOADED);
+    until(cx, typing.handle, "what's said of the map", |cx| typing.status(cx).as_deref() == Some(said.as_str()));
     assert!(typing.document(cx).read_with(cx, |document, _| document.has_file("assets/trail.geojson")));
     // One step.
     typing.press(cx, "ctrl-z");
@@ -445,7 +462,7 @@ fn dropping_a_gpx_on_a_slide_inserts_a_map(cx: &mut TestAppContext) {
     until(cx, typing.handle, "the map put on", |cx| typing.source(cx).contains("<Map"));
     typing.settle(cx);
     let view = fitted("route.gpx", ROUTE_GPX.as_bytes());
-    let tag = format!("<Map src=\"assets/route.gpx\" x=\"480\" y=\"270\" w=\"960\" h=\"540\" center=\"{} {}\" zoom=\"{}\" />", view.lat, view.lon, view.zoom);
+    let tag = format!("<Map src=\"assets/route.gpx\" basemap=\"light\" online=\"true\" x=\"480\" y=\"270\" w=\"960\" h=\"540\" center=\"{} {}\" zoom=\"{}\" />", view.lat, view.lon, view.zoom);
     assert_eq!(the_tag(&typing, cx), tag);
     let source = typing.source(cx);
     assert_eq!(selected(&typing, cx).map(|(_, range)| source[range].to_string()), Some(tag));
@@ -453,7 +470,7 @@ fn dropping_a_gpx_on_a_slide_inserts_a_map(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn insert_map_writes_no_online_and_no_basemap(cx: &mut TestAppContext) {
+fn insert_map_writes_a_light_background_loaded_online(cx: &mut TestAppContext) {
     let _alone = alone();
     let typing = plain_editor(cx);
     let work = tempfile::tempdir().unwrap();
@@ -461,7 +478,9 @@ fn insert_map_writes_no_online_and_no_basemap(cx: &mut TestAppContext) {
         choose_maps(&typing, cx, vec![outside(work.path(), name, bytes)]);
         let tag = the_tag(&typing, cx);
         assert!(tag.starts_with(&format!("<Map src=\"assets/{name}\"")), "{tag}");
-        for never in ["online", "basemap", "turn", "tilt", "views"] {
+        assert_eq!(attr(&tag, "basemap").as_deref(), Some("light"), "{tag}");
+        assert_eq!(attr(&tag, "online").as_deref(), Some("true"), "{tag}");
+        for never in ["turn", "tilt", "views"] {
             assert_eq!(attr(&tag, never), None, "{name}: no {never} in {tag}");
         }
         assert!(attr(&tag, "center").is_some() && attr(&tag, "zoom").is_some(), "{tag}");

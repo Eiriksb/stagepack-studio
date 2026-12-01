@@ -884,6 +884,27 @@ impl Document {
         guarded(|| self.deck.maps_at(index, moment)).unwrap_or_default()
     }
 
+    /// Whether the talk's background maps may be fetched, as its window has been told.
+    pub fn tiles_answer(&self) -> crate::map_tiles::TilesAnswer {
+        self.tiles_answer
+    }
+
+    /// Says whether the talk's background maps may be fetched, for this window only.
+    pub fn set_tiles_answer(&mut self, answer: crate::map_tiles::TilesAnswer) {
+        self.tiles_answer = answer;
+    }
+
+    /// The talk's background maps' tiles, shared by its stills and the maps read for the show.
+    pub fn map_tiles(&mut self) -> slides_engine::MapTiles {
+        self.deck.map_tiles()
+    }
+
+    /// Says that tiles of background maps may have arrived: whether a slide shows a map's still
+    /// drawn before them, to be drawn again.
+    pub fn tiles_arrived(&mut self) -> bool {
+        guarded(|| self.deck.tiles_arrived()).is_ok_and(|changed| !changed.is_empty())
+    }
+
     /// The maps placed on the current slide, among the layers [`Self::editor_layers`] gives.
     pub fn maps_here(&mut self) -> Vec<slides_engine::MapLayerRef> {
         let current = self.current();

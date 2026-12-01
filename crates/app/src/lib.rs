@@ -80,6 +80,9 @@ pub fn run_main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             workspace_view::init(cx);
+            // Background maps' tiles fetched before are drawn, with the yes or without: looking
+            // in the cache sends nothing.
+            map_tiles::install_cache();
             let opened = match path {
                 Some(path) => workspace_view::open_talk_window(path, recovery, cx),
                 None => workspace_view::open_start_window(recovery, cx),

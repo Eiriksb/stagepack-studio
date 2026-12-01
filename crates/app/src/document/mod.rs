@@ -177,4 +177,7 @@ pub struct Document {
     palette_longest_step: Duration,
     /// Where the talk's large files are copied to, and what it knows of them.
     large: large::LargeHome,
+    /// Whether its background maps may be fetched, as this window has been told: the window's,
+    /// never the talk's, and never saved.
+    tiles_answer: crate::map_tiles::TilesAnswer,
 }

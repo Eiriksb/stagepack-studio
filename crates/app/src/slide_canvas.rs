@@ -83,6 +83,8 @@ struct MapOver {
     runner: MapRunner,
     /// The frame last asked for, of what, and the view it was asked from.
     asked: Option<crate::map_view::FrameAsk>,
+    /// Whether the tiles of its background it lacks are fetched.
+    fetch: bool,
     /// The panel wanted, and the panel shown with where it is on the slide.
     panel_wanted: Option<(PanelAsk, (f32, f32))>,
     shown: Option<Shown>,
@@ -92,6 +94,9 @@ struct MapOver {
     frame_at: Option<(Rect, bool)>,
     panel: Option<(Shown, Rect)>,
 }
+
+/// How often a map that lacks tiles of its background looks to see if they've come.
+pub const MAP_TILES_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The live frame of a map drawn on a canvas, and its panel, if they show.
 pub type MapPictures = (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>);
@@ -196,6 +201,8 @@ pub struct SlideCanvas {
     maps_released: Rc<Cell<usize>>,
     /// Whether the maps last asked the window for another frame.
     maps_wanted: bool,
+    /// The look, a while from now, to see if tiles a map lacks have come.
+    tiles_look: Option<Task<()>>,
     /// The terminal recordings playing over their layers.
     replays: Vec<Replay>,
     /// Pictures of recordings no longer shown, which the next paint releases.
@@ -862,6 +869,12 @@ impl SlideCanvas {
                         over.state = map.state;
                         changed = true;
                     }
+                    if over.fetch != map.fetch {
+                        over.fetch = map.fetch;
+                        // Asked for again, so that what it lacks is fetched.
+                        over.asked = None;
+                        changed = true;
+                    }
                 }
                 None => {
                     let runner = MapRunner::new(map.map.clone());
@@ -872,6 +885,7 @@ impl SlideCanvas {
                         state: map.state,
                         runner,
                         asked: None,
+                        fetch: map.fetch,
                         panel_wanted: None,
                         shown: None,
                         shown_view: None,
@@ -949,6 +963,7 @@ impl SlideCanvas {
         };
         let now = cx.background_executor().now();
         let mut wanted = false;
+        let mut tiles_wanted = false;
         for over in &mut self.maps {
             if let Some((shown, view)) = over.runner.newest() {
                 self.maps_made += 1;
@@ -999,16 +1014,33 @@ impl SlideCanvas {
             let same = over.asked.as_ref().is_some_and(|asked| {
                 asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
             });
-            if !same {
-                over.runner.ask(&look, w, h);
-                over.asked = Some(crate::map_view::FrameAsk { view, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h });
+            // Tiles its frame lacked have come since: it's drawn again, once the frame asked for
+            // last is in.
+            let tiles_came = !over.runner.waiting() && over.runner.tiles_came();
+            if !same || tiles_came {
+                over.runner.ask(&look, w, h, over.fetch);
+                over.asked = Some(crate::map_view::FrameAsk { view, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h, fetch: over.fetch });
             }
+            tiles_wanted |= over.fetch && over.runner.lacks_tiles();
             let panel_coming = over.panel_wanted.is_some() && over.panel.is_none();
             wanted |= over.state.is_moving(now) || over.runner.waiting() || panel_coming;
         }
         self.maps_wanted = wanted;
         if wanted {
             window.request_animation_frame();
+        }
+        // While tiles are wanted, it looks every so often to see if they came: in a burst of
+        // them, a map is drawn again once a look at most.
+        if tiles_wanted && self.tiles_look.is_none() {
+            self.tiles_look = Some(cx.spawn(async move |canvas, cx| {
+                cx.background_executor().timer(MAP_TILES_LOOK).await;
+                canvas
+                    .update(cx, |canvas, cx| {
+                        canvas.tiles_look = None;
+                        cx.notify();
+                    })
+                    .ok();
+            }));
         }
     }
 

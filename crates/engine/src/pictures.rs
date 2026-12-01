@@ -520,8 +520,8 @@ pub struct MapStillJob {
 }
 
 /// A talk's tiles, opened from its files where they're first wanted: on the thread that draws a
-/// still, not the one laying its slide out.
-pub(crate) type MapTiles = Arc<std::sync::OnceLock<Arc<crate::TileSet>>>;
+/// still, or reads a map for the show, not the one laying its slide out.
+pub type MapTiles = Arc<std::sync::OnceLock<Arc<crate::TileSet>>>;
 
 impl MapStillJob {
     /// The still, read from the files it was given and drawn: for a thread other than the window's.
@@ -575,6 +575,42 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         ground.fill(tiny_skia::Color::from_rgba8(colour.r, colour.g, colour.b, 255));
         ground
     })
+}
+
+/// Where the map `on`, in a box `room` slide units large, starts: its tag's view, or, with none,
+/// a view fitting all its data, read from `files`.
+fn starting_view(on: &MapOn, files: &dyn TalkFiles, room: (f64, f64)) -> MapView {
+    let fitted = || {
+        let data = crate::read_map_data(files, &on.srcs);
+        crate::map_bounds(&data).map(|bounds| MapView::fitting(bounds, room.0, room.1))
+    };
+    on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 })
+}
+
+/// How large the box of the map `on` is, in slide units, as its still is drawn in it.
+fn map_room(on: &MapOn) -> (f64, f64) {
+    (f64::from(on.rect.w.max(1.0)), f64::from(on.rect.h.max(1.0)))
+}
+
+/// The tiles the still of the map `on` shows: of its starting view, at the size its still is
+/// drawn. Its data is read from `files` if its tag gives no view, so it's for a thread that can
+/// wait for them.
+pub fn map_still_tiles(on: &MapOn, files: &dyn TalkFiles) -> Vec<crate::TileId> {
+    let room = map_room(on);
+    let (w, h) = model_still_size(on.rect.w, on.rect.h);
+    crate::tiles_seen(starting_view(on, files, room), w, h, w as f32 / room.0 as f32)
+}
+
+/// Whether every tile of the starting view of the map `on`, seen at a pixel a slide unit, is in
+/// the talk's packed tiles in `files`: false if it has none, or they can't be read. Its data is
+/// read if its tag gives no view, so it's for a thread that can wait for them.
+pub fn map_background_packed(on: &MapOn, files: &dyn TalkFiles) -> bool {
+    let Ok(Some(packed)) = crate::PackedTiles::open_if_there(files, crate::MAP_TILES_FILE) else {
+        return false;
+    };
+    let room = map_room(on);
+    let view = starting_view(on, files, room);
+    crate::tiles_seen(view, room.0.round() as u32, room.1.round() as u32, 1.0).into_iter().all(|id| packed.covers(id))
 }
 
 /// The longest edge a model's still is drawn at: as large as a slide is shown, and no larger.

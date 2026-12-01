@@ -91,7 +91,8 @@ fn problem_line(problem: &Diagnostic) -> String {
 }
 
 /// What's wrong with slide `index` (from 0), in the order the window tells it: its parse error,
-/// what laying it out says of it (its parse error is the first), then what's wrong with each video, model, map, terminal and button on it.
+/// what laying it out says of it (its parse error is the first), then what's wrong with each video, model, map, terminal and button on it,
+/// a map's background that isn't packed after what's wrong with the map.
 /// Nothing is built. A slide that can't be laid out gives one sentence saying so.
 pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
     let deck = &mut talk.deck;
@@ -114,6 +115,11 @@ pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
             problems.extend(problem);
             if name == "Terminal" {
                 problems.extend(deck.terminal_run_problem(index, &range));
+            }
+            // A background the show would need the internet for. Only the talk's own tiles are
+            // looked at: nothing goes online.
+            if name == "Map" {
+                problems.extend(deck.map_background_unpacked(index, &range));
             }
         }
         // A problem a tag has is among the slide's notices too.

@@ -168,6 +168,9 @@ pub struct Presentation {
     /// The maps read for the show, the newest last, and the maps read or being read.
     maps_read: Vec<Arc<LoadedMap>>,
     maps_asked: Vec<MapOn>,
+    /// What the window of the talk has been told about fetching tiles, as the show last looked:
+    /// the show never asks, and without the yes uses the pack and the cache only.
+    tiles_answer: crate::map_tiles::TilesAnswer,
     /// Whether the press held has panned a map, so that letting go of it picks nothing.
     press_panned: bool,
     /// The tests' boxes, each on a slide by its place among the shown ones, and what reached them.
@@ -226,6 +229,7 @@ impl Presentation {
             maps: Vec::new(),
             maps_read: Vec::new(),
             maps_asked: Vec::new(),
+            tiles_answer: crate::map_tiles::TilesAnswer::Unasked,
             press_panned: false,
             #[cfg(feature = "test-hooks")]
             stand_ins: Vec::new(),
@@ -690,6 +694,7 @@ impl Presentation {
         let place = self.session.place();
         let now = cx.background_executor().now();
         let moment = self.moment_at(place, self.time_at(now));
+        self.tiles_answer = self.document.read(cx).tiles_answer();
         let maps: Vec<MapLayerRef> = self.document.update(cx, |document, _| {
             let slide = document.shown_slide(place.slide);
             document.maps_at(slide, moment)
@@ -735,11 +740,11 @@ impl Presentation {
         self.maps_asked.push(on.clone());
         let files = self.document.read(cx).files_for_export();
         let theme = self.document.read(cx).theme();
-        let fonts = self.document.update(cx, |document, _| document.fonts_seed());
+        let (fonts, tiles) = self.document.update(cx, |document, _| (document.fonts_seed(), document.map_tiles()));
         cx.spawn(async move |show, cx| {
             let reading = on.clone();
             let read = cx
-                .background_spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| LoadedMap::read(reading, &*files, theme, fonts))).ok() })
+                .background_spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| LoadedMap::read(reading, &*files, theme, fonts, Some(tiles)))).ok() })
                 .await;
             // One that couldn't be read stays asked, and shows its still.
             let Some(read) = read else { return };
@@ -765,7 +770,8 @@ impl Presentation {
             .iter()
             .filter_map(|here| {
                 let map = self.maps_read.iter().find(|read| read.on == here.on)?.clone();
-                Some(MapShown { source: here.source.clone(), layer: here.layer, map, state: here.state.clone()? })
+                let fetch = crate::map_view::fetches(&here.on, self.tiles_answer);
+                Some(MapShown { source: here.source.clone(), layer: here.layer, map, state: here.state.clone()?, fetch })
             })
             .collect()
     }

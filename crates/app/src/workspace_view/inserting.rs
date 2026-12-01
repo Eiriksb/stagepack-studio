@@ -516,10 +516,19 @@ impl WorkspaceView {
         if let Some(why) = not_added {
             return self.say(why.to_string(), cx);
         }
-        // Its Delete and its arrow keys are the slide's, as a picture's are once it's put on.
+        // Its Delete and its arrow keys are the slide's, as a picture's are once it's put on. It
+        // loads its background online: the yes is asked for now if the talk has no answer yet.
         let (window, view) = (self.window_handle, cx.weak_entity());
         cx.defer(move |cx| {
-            window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.keyboard_to_the_slide(window, cx)).ok()).ok();
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.keyboard_to_the_slide(window, cx);
+                        view.look_at_tiles(window, cx);
+                    })
+                    .ok()
+                })
+                .ok();
         });
     }
 
@@ -572,10 +581,19 @@ impl WorkspaceView {
         if let Some(why) = not_added {
             return self.say(why.to_string(), cx);
         }
-        // Its Delete and its arrow keys are the slide's, as a picture's are once it's put on.
+        // Its Delete and its arrow keys are the slide's, as a picture's are once it's put on. It
+        // loads its background online: the yes is asked for now if the talk has no answer yet.
         let (window, view) = (self.window_handle, cx.weak_entity());
         cx.defer(move |cx| {
-            window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.keyboard_to_the_slide(window, cx)).ok()).ok();
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.keyboard_to_the_slide(window, cx);
+                        view.look_at_tiles(window, cx);
+                    })
+                    .ok()
+                })
+                .ok();
         });
     }
 

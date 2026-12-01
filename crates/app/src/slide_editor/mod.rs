@@ -123,6 +123,9 @@ pub const MODEL_DONE_ID: &str = "model-done";
 /// The button in the middle of a map selected that has it drawn live, to be panned and zoomed by
 /// hand as in the show.
 pub const MAP_MOVE_ID: &str = "map-move";
+/// *Load background maps*, on a map whose background isn't loaded for want of the yes: it asks
+/// again.
+pub const MAP_LOAD_TILES_ID: &str = "map-load-tiles";
 /// While a map is moved: the buttons that write the view shown as its starting view, that add it
 /// to its views, and that go back to its still.
 pub const MAP_SET_VIEW_ID: &str = "map-set-view";
@@ -186,6 +189,8 @@ pub enum EditorEvent {
     Unsaid(SharedString),
     /// *Start* was pressed on the terminal selected, which runs a command.
     StartTerminal,
+    /// *Load background maps* was pressed on the map selected: the yes is asked for again.
+    LoadTiles,
 }
 
 /// What a right-click opened its menu on.
@@ -275,7 +280,7 @@ pub struct SlideEditor {
     map_pan: Option<mapping::MapPan>,
     /// What's wrong with the map selected, by where its tag is written and the talk's text then,
     /// once that's been found off the window's thread; and which is being found.
-    map_said: Option<(mapping::MapSaidKey, Option<String>)>,
+    map_said: Option<(mapping::MapSaidKey, mapping::MapSaid)>,
     map_said_asked: Option<mapping::MapSaidKey>,
 
     /// Where the caret and any composition were last drawn, so that the system's input method

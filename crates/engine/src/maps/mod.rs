@@ -88,6 +88,9 @@ pub fn map_style_unread(name: &str) -> String {
     format!("{name} can't be read as a map style, so its layer uses the theme's style.")
 }
 
+/// What `check` says of a map with a background whose starting view's tiles aren't all in the
+/// talk's packed tiles.
+pub const MAP_BACKGROUND_NOT_PACKED: &str = "This map's background isn't packed, so the show needs the internet for it. Pack for travel to take it along.";
 /// What a map written in the text flow says.
 pub const MAP_IN_TEXT: &str = "A map works only when it's placed on the slide. Drag it out of the text to place it.";
 /// What a map says when two of its files have the same name, and so their layers do.

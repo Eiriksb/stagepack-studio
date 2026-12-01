@@ -148,7 +148,8 @@ impl Laid {
     }
 }
 
-/// A number that differs when a layer's items sit or measure differently. A terminal recording's
+/// A number that differs when a layer's items sit or measure differently, or a picture in it is
+/// another. A terminal recording's
 /// screen of many items is told by the items it shares with what's kept of the recording, which
 /// are the same as long as its box is, and by the version of the file it was made from, `version`,
 /// as the items of a version since may lie where those of the one before did: a screen has too
@@ -173,7 +174,9 @@ fn drawing_fingerprint(spec: &LayerSpec, version: Option<&crate::pictures::FileV
                     line.glyphs.first().map(|glyph| glyph.x.to_bits()).hash(&mut hasher);
                 }
             }
-            DisplayItem::Picture { rect, .. } => (2u8, [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits)).hash(&mut hasher),
+            // Which picture, too: a map's still drawn again, as when tiles of its background have
+            // come, is another picture in the same place.
+            DisplayItem::Picture { rect, pixmap, .. } => (2u8, [rect.x, rect.y, rect.w, rect.h].map(f32::to_bits), Arc::as_ptr(pixmap) as usize).hash(&mut hasher),
         }
     }
     hasher.finish()
@@ -863,6 +866,24 @@ impl Deck {
     pub fn map_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
         let asked = self.map_problem_asked(index, source)?;
         asked.find(&*self.files)
+    }
+
+    /// [`crate::MAP_BACKGROUND_NOT_PACKED`], if the map at `source` on slide `index` is placed on
+    /// the slide, has a background, and its starting view's tiles aren't all in the talk's packed
+    /// tiles. Only the talk's files are read: nothing goes online. For a thread that can wait.
+    pub fn map_background_unpacked(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
+        if index >= self.slides.len() {
+            return None;
+        }
+        let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.map.clone()?;
+        let unpacked = on.basemap != crate::Basemap::None && !crate::map_background_packed(&on, &*self.files);
+        unpacked.then(|| crate::MAP_BACKGROUND_NOT_PACKED.to_string())
+    }
+
+    /// The talk's background maps' tiles, opened where they're first wanted: shared by its stills
+    /// and the maps read for the show, so that its tiles are held in memory once.
+    pub fn map_tiles(&mut self) -> crate::MapTiles {
+        self.pictures.map_tiles(&*self.files)
     }
 
     /// What [`Self::map_problem`] needs of the map at `source` on slide `index`, found without

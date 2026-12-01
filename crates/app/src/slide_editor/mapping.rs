@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 use super::selecting::{PlayingHere, talk_hash};
+use crate::map_tiles::{MAP_TILES_FROM_INTERNET, MAP_TILES_NOT_LOADED, MAP_TILES_NOT_ONLINE, MAP_TILES_UNREACHABLE, TilesAnswer};
 use crate::map_view::{LoadedMap, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box};
 use crate::model_view::inside_turned;
 use slides_engine::{MapOn, MapView};
@@ -33,6 +34,30 @@ pub(super) struct MapPan {
 /// by its hash.
 pub(super) type MapSaidKey = (Range<usize>, u64);
 
+/// What's found of the map selected, off the window's thread: what's wrong with it, if anything,
+/// and of its background, if it has one, whether it loads it online and whether its starting
+/// view's tiles are all packed.
+#[derive(Clone, Default)]
+pub(crate) struct MapSaid {
+    problem: Option<String>,
+    background: Option<(bool, bool)>,
+}
+
+/// The editor's note on a map with a background, `online` or not, `packed` or not, in a talk
+/// whose window has been told `answer`, while the source of tiles is `unreachable` or not: none
+/// for one whose starting view is all packed.
+fn tiles_note(online: bool, packed: bool, answer: TilesAnswer, unreachable: bool) -> Option<&'static str> {
+    if packed {
+        return None;
+    }
+    Some(match (online, answer) {
+        (false, _) => MAP_TILES_NOT_ONLINE,
+        (true, TilesAnswer::Allowed) if unreachable => MAP_TILES_UNREACHABLE,
+        (true, TilesAnswer::Allowed) => MAP_TILES_FROM_INTERNET,
+        (true, TilesAnswer::Unasked | TilesAnswer::NotNow) => MAP_TILES_NOT_LOADED,
+    })
+}
+
 impl SlideEditor {
     /// Has the map selected drawn live, to be panned and zoomed by hand, or goes back to its still
     /// while it's moved, as its buttons do. With no map selected, nothing happens.
@@ -52,15 +77,15 @@ impl SlideEditor {
         self.stop_recording(cx);
         self.stop_turning(cx);
         self.stop_trying(cx);
-        let (slide, talk, files, theme, fonts) = document.update(cx, |document, _| {
-            (document.current(), talk_hash(document.source()), document.files_for_export(), document.theme(), document.fonts_seed())
+        let (slide, talk, files, theme, fonts, tiles) = document.update(cx, |document, _| {
+            (document.current(), talk_hash(document.source()), document.files_for_export(), document.theme(), document.fonts_seed(), document.map_tiles())
         });
         let on = map.on.clone();
         self.moving = Some(MovingMap { here: PlayingHere { slide, source, talk }, layer: map.layer, on: on.clone(), map: None, state: None });
         // Read as the show reads it: off the window's thread.
         cx.spawn(async move |this, cx| {
             let reading = on.clone();
-            let read = cx.background_spawn(async move { catch_unwind(AssertUnwindSafe(|| LoadedMap::read(reading, &*files, theme, fonts))).ok() }).await;
+            let read = cx.background_spawn(async move { catch_unwind(AssertUnwindSafe(|| LoadedMap::read(reading, &*files, theme, fonts, Some(tiles)))).ok() }).await;
             this.update(cx, |this, cx| {
                 let Some(moving) = this.moving.as_mut().filter(|moving| moving.on == on && moving.map.is_none()) else { return };
                 // One that couldn't be read goes on showing its still.
@@ -99,7 +124,9 @@ impl SlideEditor {
     fn show_moving(&mut self, cx: &mut Context<Self>) {
         let Some(moving) = &self.moving else { return };
         let (Some(map), Some(state)) = (&moving.map, &moving.state) else { return };
-        let shown = MapShown { source: moving.here.source.clone(), layer: moving.layer, map: map.clone(), state: state.clone() };
+        let answer = self.document.as_ref().map_or(crate::map_tiles::TilesAnswer::Unasked, |document| document.read(cx).tiles_answer());
+        let fetch = crate::map_view::fetches(&moving.on, answer);
+        let shown = MapShown { source: moving.here.source.clone(), layer: moving.layer, map: map.clone(), state: state.clone(), fetch };
         self.canvas.update(cx, |canvas, cx| canvas.show_maps(vec![shown], cx));
         cx.notify();
     }
@@ -231,12 +258,39 @@ impl SlideEditor {
         }
     }
 
-    /// What's wrong with the map that's the one thing in `selection`, once that's been found.
-    pub(super) fn map_said_known(&self, selection: &selection::Selection, cx: &App) -> Option<String> {
+    /// What's found of the map that's the one thing in `selection`, once that's been found.
+    fn map_found(&self, selection: &selection::Selection, cx: &App) -> Option<&MapSaid> {
         let (key, said) = self.map_said.as_ref()?;
         let [Thing::Block(source)] = selection.things.as_slice() else { return None };
         let document = self.document.as_ref()?.read(cx);
-        (key.0 == *source && key.1 == talk_hash(document.source())).then(|| said.clone()).flatten()
+        (key.0 == *source && key.1 == talk_hash(document.source())).then_some(said)
+    }
+
+    /// What's wrong with the map that's the one thing in `selection`, once that's been found, and
+    /// the note on its background, if it has one that isn't all packed.
+    pub(super) fn map_said_known(&self, selection: &selection::Selection, cx: &App) -> Option<String> {
+        let said = self.map_found(selection, cx)?;
+        let answer = self.document.as_ref()?.read(cx).tiles_answer();
+        let note = said.background.and_then(|(online, packed)| tiles_note(online, packed, answer, crate::map_tiles::unreachable()));
+        let parts: Vec<&str> = said.problem.as_deref().into_iter().chain(note).collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// Whether the map selected offers *Load background maps*: its background loads online, isn't
+    /// all packed, and the talk hasn't the yes in this window.
+    pub(super) fn offers_load_tiles(&self, cx: &App) -> bool {
+        let Some(selection) = self.selection_here(cx) else { return false };
+        let Some(said) = self.map_found(&selection, cx) else { return false };
+        let answer = self.document.as_ref().map_or(TilesAnswer::Unasked, |document| document.read(cx).tiles_answer());
+        said.background.is_some_and(|(online, packed)| online && !packed) && answer != TilesAnswer::Allowed
+    }
+
+    /// Takes in what the window has been told about fetching tiles, or that the source of them can
+    /// or can't be reached: the map moved fetches what it lacks or not, and the note says so.
+    pub fn tiles_answered(&mut self, cx: &mut Context<Self>) {
+        self.show_moving(cx);
+        self.tell_selection(cx);
+        cx.notify();
     }
 
     /// Finds what's wrong with the map selected, if one is and that isn't known or being found
@@ -253,12 +307,22 @@ impl SlideEditor {
             return;
         }
         let Some(asked) = asked else {
-            self.map_said = Some((key, None));
+            self.map_said = Some((key, MapSaid::default()));
             return;
         };
         self.map_said_asked = Some(key.clone());
         cx.spawn(async move |this, cx| {
-            let said = cx.background_spawn(async move { catch_unwind(AssertUnwindSafe(|| asked.find(&*files))).ok().flatten() }).await;
+            let said = cx
+                .background_spawn(async move {
+                    let on = asked.on.clone();
+                    let problem = catch_unwind(AssertUnwindSafe(|| asked.find(&*files))).ok().flatten();
+                    let background = (on.basemap != slides_engine::Basemap::None).then(|| {
+                        let packed = catch_unwind(AssertUnwindSafe(|| slides_engine::map_background_packed(&on, &*files))).unwrap_or(false);
+                        (on.online, packed)
+                    });
+                    MapSaid { problem, background }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if this.map_said_asked.as_ref() == Some(&key) {
                     this.map_said_asked = None;
