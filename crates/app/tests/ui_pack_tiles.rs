@@ -511,20 +511,27 @@ fn a_failing_tile_stops_and_changes_nothing(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn cancel_mid_fetch_changes_nothing(cx: &mut TestAppContext) {
-    // One tile never comes until the test is over.
-    let around = around_with(|id, release| (id.z == 2).then(|| Reply::Held(release.clone(), Box::new(ok(Vec::new())))));
+    // One tile never comes until the test is over. How many times it's been asked for is counted.
+    let held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = held.clone();
+    let around = around_with(move |id, release| {
+        (id.z == 2).then(|| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Reply::Held(release.clone(), Box::new(ok(Vec::new())))
+        })
+    });
     let source = map_talk(BACKGROUND);
     for packed_talk in [false, true] {
         let typing = if packed_talk { open_packed_talk(cx, &around, &source, true) } else { open_talk(cx, &around, &source, true) };
         let folder = typing._folder.path().to_path_buf();
         let before = every_file(&folder);
         says_yes(cx, &typing);
-        let hits = around.hits();
+        let held_before = held.load(Ordering::SeqCst);
         dispatch(&typing, cx, PackDemo);
-        // Until the tile held back is being waited for: the second time, every other tile comes
-        // from the cache.
-        let fetching = |_: &Typing, _: &mut TestAppContext| around.hits() > hits && around.server.open.load(Ordering::SeqCst) >= 1;
-        assert!(until(&typing, cx, 10, fetching), "hits {}, status {:?}", around.hits() - hits, typing.status(cx));
+        // Until this pack's own request for the tile held back is being waited for: the second
+        // time, every other tile comes from the cache, and the first pack's request is still held.
+        let fetching = |_: &Typing, _: &mut TestAppContext| held.load(Ordering::SeqCst) > held_before;
+        assert!(until(&typing, cx, 10, fetching), "status {:?}", typing.status(cx));
         // A moment for the others to come in.
         idle(cx, &typing, 200);
         assert!(showing(&typing, cx, PROGRESS_ID));
@@ -708,4 +715,54 @@ fn pack_without_the_yes_asks_first_and_not_now_packs_nothing(cx: &mut TestAppCon
     assert!(!showing(&again, cx, MAP_TILES_ASK_ID), "not asked");
     let said = done(&again, cx);
     assert!(said.starts_with("Packed "), "{said}");
+}
+
+/// How many of this process's open files are `path`.
+fn handles_to(path: &Path) -> usize {
+    let Ok(path) = path.canonicalize() else { return 0 };
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| *target == path)
+        .count()
+}
+
+#[gpui_kit::test]
+fn nothing_of_the_window_holds_the_file_as_it_is_replaced(cx: &mut TestAppContext) {
+    let around = around();
+    let seen: Arc<Mutex<Vec<(PathBuf, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    stagepack_studio::demo::jobs::before_replacing_for_test(Some(Box::new(move |target: &Path| {
+        record.lock().unwrap().push((target.to_path_buf(), handles_to(target)));
+    })));
+    let source = map_talk(BACKGROUND);
+    // A folder talk whose packed maps its still is drawn from: its tiles hold the file open.
+    let typing = open_talk(cx, &around, &source, true);
+    let pmtiles = typing._folder.path().join(MAP_TILES_FILE);
+    assert!(until(&typing, cx, 30, |_, _| handles_to(&pmtiles) > 0), "the window reads the packed maps");
+    says_yes(cx, &typing);
+    assert!(pack(&typing, cx).starts_with("Packed "));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0], (pmtiles.clone(), 0), "nothing holds assets/basemap.pmtiles as it's replaced");
+    }
+    // Read again afterwards, from the new file.
+    assert!(until(&typing, cx, 30, |_, _| handles_to(&pmtiles) > 0), "the window reads the new packed maps");
+
+    // A packed talk: only the talk's own pack, which every reader of it shares, is open as it's
+    // written again, as when it's saved in place.
+    seen.lock().unwrap().clear();
+    let packed = open_packed_talk(cx, &around, &source, true);
+    says_yes(cx, &packed);
+    assert!(pack(&packed, cx).starts_with("Packed "));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, packed.file);
+        assert!(seen[0].1 <= 1, "{} handles to the talk's file as it's written again", seen[0].1);
+    }
+    // Its files can be opened again.
+    assert!(!packed.document(cx).read_with(cx, |document, _| document.saving_the_pack()));
+    stagepack_studio::demo::jobs::before_replacing_for_test(None);
 }

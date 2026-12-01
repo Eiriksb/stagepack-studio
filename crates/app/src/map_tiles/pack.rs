@@ -17,10 +17,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slides_engine::{
-    Basemap, Deck, FileSource, FolderFiles, MAP_ATTRIBUTION, MAP_MOST_TILE_ZOOM, MAP_TILES_FILE, MapOn, MapTiles, MapView, TalkFiles, TileId, TilesBox, open_packed,
-    repack_replacing_from, tile_gzipped, tile_zoom, tiles_box, write_pmtiles,
+    Basemap, Deck, FileSource, MAP_ATTRIBUTION, MAP_MOST_TILE_ZOOM, MAP_TILES_FILE, MapOn, MapView, TalkFiles, TileId, TilesBox, tile_gzipped, tile_zoom, tiles_box,
+    write_pmtiles,
 };
 
+use crate::demo::jobs::{PackHolders, repack_in_place};
 use crate::demo::recipe::{STOPPED, Scratch};
 use crate::net::NetFailure;
 use crate::workspace_view::Meter;
@@ -229,12 +230,13 @@ fn union_area(spans: &[Span]) -> u64 {
 /// how many bytes the file is. Stops within moments of the meter's stop, at more than 50 MB, or
 /// at a tile that can't be had, leaving the talk as it was.
 pub fn pack_tiles(tiles: &[TileId], into: PackPlace, meter: &Meter) -> Result<u64, String> {
-    pack_tiles_holding(tiles, into, meter, None)
+    pack_tiles_holding(tiles, into, meter, &PackHolders::default())
 }
 
-/// [`pack_tiles`], letting go of the talk's packed file held open by `held`, the talk's tiles,
-/// while the file is replaced, and opening it again after, so that what's drawn reads the new one.
-pub fn pack_tiles_holding(tiles: &[TileId], into: PackPlace, meter: &Meter, held: Option<&MapTiles>) -> Result<u64, String> {
+/// [`pack_tiles`], letting go of what holds the talk's file open in its window, `holders`, while
+/// the file is replaced, and opening the tiles' packed file again after, so that what's drawn
+/// reads the new one.
+pub fn pack_tiles_holding(tiles: &[TileId], into: PackPlace, meter: &Meter, holders: &PackHolders) -> Result<u64, String> {
     if tiles.len() > PACK_MOST_TILES {
         return Err(pack_too_many(tiles.len() as u64));
     }
@@ -245,41 +247,36 @@ pub fn pack_tiles_holding(tiles: &[TileId], into: PackPlace, meter: &Meter, held
     if meter.stop().load(Ordering::SeqCst) {
         return Err(STOPPED.to_string());
     }
-    let set = held.and_then(|held| held.get().cloned());
     match into {
         PackPlace::Folder(folder) => {
             let assets = folder.join("assets");
             check_no_links(&assets)?;
-            match std::fs::symlink_metadata(&assets) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&assets).map_err(|e| couldnt_write(&e.to_string()))?,
-                _ => {}
-            }
+            let made = match std::fs::symlink_metadata(&assets) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&assets).map_err(|e| couldnt_write(&e.to_string()))?;
+                    true
+                }
+                _ => false,
+            };
             // Looked at again right before anything is put there: the folder may have changed.
-            check_no_links(&assets)?;
-            if let Some(set) = &set {
-                set.let_go_of_pack();
+            let moved = check_no_links(&assets).and_then(|()| {
+                let target = assets.join("basemap.pmtiles");
+                holders
+                    .replacing_in_folder(&folder, &target, meter.stop(), || crate::demo::jobs::move_into(&part, &assets, "basemap.pmtiles"))
+                    .map_err(|e| couldnt_write(&e.to_string()))
+            });
+            if moved.is_err() && made {
+                // The folder made for it goes too: the talk is as it was.
+                let _ = std::fs::remove_dir(&assets);
             }
-            let moved = crate::demo::jobs::move_into(&part, &assets, "basemap.pmtiles");
-            if let Some(set) = &set {
-                set.reopen_pack(&FolderFiles::new(folder.clone()));
-            }
-            moved.map_err(|e| couldnt_write(&e.to_string()))?;
+            moved?;
         }
         PackPlace::Packed(sptx) => {
-            let failed = |e: slides_engine::PackError| format!("The background maps couldn't be put in the talk: {e}.");
-            let slides = open_packed(&sptx).and_then(|files| files.slides()).map_err(failed)?;
             let extra = vec![(MAP_TILES_FILE.to_string(), FileSource::At(part.clone()))];
             meter.say("putting them in the talk");
-            if let Some(set) = &set {
-                set.let_go_of_pack();
-            }
-            let repacked = repack_replacing_from(&sptx, &sptx, &slides, env!("CARGO_PKG_VERSION"), &[MAP_TILES_FILE], &extra, &|done, total| meter.tell(done, total), meter.stop());
-            if let Some(set) = &set
-                && let Ok(files) = open_packed(&sptx)
-            {
-                set.reopen_pack(&files);
-            }
-            repacked.map_err(|e| if meter.stop().load(Ordering::SeqCst) { STOPPED.to_string() } else { failed(e) })?;
+            repack_in_place(&sptx, &[MAP_TILES_FILE], &extra, holders, meter).map_err(|e| {
+                if meter.stop().load(Ordering::SeqCst) { STOPPED.to_string() } else { format!("The background maps couldn't be put in the talk: {e}.") }
+            })?;
         }
     }
     Ok(written)

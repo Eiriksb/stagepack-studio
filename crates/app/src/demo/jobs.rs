@@ -596,21 +596,102 @@ fn save_into(engine: &Engine, tag: &str, part: &Path, meter: &Meter) -> Result<u
     Ok(written)
 }
 
+/// What holds the talk's file open in its window, let go of right before *Pack for travel*
+/// replaces it, as a file held open can't be replaced on some systems, and on others keeps the
+/// disk space of what was replaced: the talk's readers, as a save in place lets go of them, and
+/// its background maps' tiles. The window reads the talk again afterwards, and ends the
+/// readers' wait with `Document::pack_save_ended`, whatever came of it.
+#[derive(Clone, Default)]
+pub struct PackHolders {
+    pub readers: Option<Arc<crate::large_files::Readers>>,
+    pub tiles: Option<slides_engine::MapTiles>,
+}
+
+impl PackHolders {
+    /// Lets go of what holds `file`: nothing of the talk is opened from now until the window ends
+    /// the wait, what's being opened is waited for, and the tiles' packed file is closed.
+    fn let_go(&self, stop: &AtomicBool) {
+        if let Some(readers) = &self.readers {
+            readers.begin_saving();
+            readers.wait_for_opens(stop);
+        }
+        if let Some(set) = self.tiles.as_ref().and_then(|tiles| tiles.get()) {
+            set.let_go_of_pack();
+        }
+    }
+
+    /// Opens the tiles' packed file again from `files`, the talk's files now.
+    fn read_again(&self, files: &dyn TalkFiles) {
+        if let Some(set) = self.tiles.as_ref().and_then(|tiles| tiles.get()) {
+            set.reopen_pack(files);
+        }
+    }
+
+    /// Replaces the file `target` of a talk in a folder by `replace`, having let go of what holds
+    /// it, and reads it again after, whatever came of it.
+    pub(crate) fn replacing_in_folder<T>(&self, folder: &Path, target: &Path, stop: &AtomicBool, replace: impl FnOnce() -> T) -> T {
+        self.let_go(stop);
+        #[cfg(feature = "test-hooks")]
+        before_replacing(target);
+        let done = replace();
+        self.read_again(&slides_engine::FolderFiles::new(folder.to_path_buf()));
+        done
+    }
+}
+
+/// Writes the packed talk `sptx` again in place, through the pack's own way of being written
+/// again, without its entries `replaced` and with `extra`: what holds it open in the window is
+/// let go of first, and the tiles read again after. Stopped or failed, `sptx` is as it was. Both
+/// the demo's image and the background maps are put into a packed talk this way.
+pub(crate) fn repack_in_place(sptx: &Path, replaced: &[&str], extra: &[slides_engine::NewFileFrom], holders: &PackHolders, meter: &Meter) -> Result<(), slides_engine::PackError> {
+    let slides = open_packed(sptx).and_then(|files| files.slides())?;
+    holders.let_go(meter.stop());
+    if meter.stop().load(Ordering::SeqCst) {
+        return Err(slides_engine::PackError::Stopped);
+    }
+    #[cfg(feature = "test-hooks")]
+    before_replacing(sptx);
+    let repacked = repack_replacing_from(sptx, sptx, &slides, APP_VERSION, replaced, extra, &|done, total| meter.tell(done, total), meter.stop());
+    if let Ok(files) = open_packed(sptx) {
+        holders.read_again(&files);
+    }
+    repacked
+}
+
+#[cfg(feature = "test-hooks")]
+type BeforeReplacing = Box<dyn Fn(&Path) + Send + Sync>;
+
+#[cfg(feature = "test-hooks")]
+static BEFORE_REPLACING: Mutex<Option<BeforeReplacing>> = Mutex::new(None);
+
+/// Has `look` called with the talk's file *Pack for travel* is about to replace, right before
+/// it does, once what held it has been let go of: for the tests of what still holds it.
+#[cfg(feature = "test-hooks")]
+pub fn before_replacing_for_test(look: Option<BeforeReplacing>) {
+    *BEFORE_REPLACING.lock().unwrap_or_else(|e| e.into_inner()) = look;
+}
+
+#[cfg(feature = "test-hooks")]
+fn before_replacing(target: &Path) {
+    if let Some(look) = &*BEFORE_REPLACING.lock().unwrap_or_else(|e| e.into_inner()) {
+        look(target);
+    }
+}
+
 /// Packs the recipe's image for travel into the packed talk `sptx`, as [`pack`] does into a
 /// folder: compressed into a scratch folder first, then written into the pack in place of the
 /// packed image it had, through the pack's own way of being written again, which leaves `sptx`
 /// as it was if it's stopped or fails. The talk's `slides.md` is the one in the pack.
-pub fn pack_into(engine: &Engine, recipe: &Recipe, loaded: Option<&str>, sptx: &Path, meter: &Meter) -> Result<Packed, String> {
+pub fn pack_into(engine: &Engine, recipe: &Recipe, loaded: Option<&str>, sptx: &Path, holders: &PackHolders, meter: &Meter) -> Result<Packed, String> {
     let scratch = Scratch::make().ok_or_else(|| "The demo image couldn't be written: there's no room for it.".to_string())?;
     let packed = pack(engine, recipe, loaded, scratch.path(), meter)?;
     let failed = |e: slides_engine::PackError| format!("The demo image couldn't be put in the talk: {e}.");
-    let slides = open_packed(sptx).and_then(|files| files.slides()).map_err(failed)?;
     let extra = vec![
         (DEMO_IMAGE.to_string(), FileSource::At(scratch.path().join(DEMO_IMAGE))),
         (IMAGE_JSON.to_string(), FileSource::At(scratch.path().join(IMAGE_JSON))),
     ];
     meter.say("putting it in the talk");
-    repack_replacing_from(sptx, sptx, &slides, APP_VERSION, &[DEMO_IMAGE, IMAGE_JSON], &extra, &|done, total| meter.tell(done, total), meter.stop())
+    repack_in_place(sptx, &[DEMO_IMAGE, IMAGE_JSON], &extra, holders, meter)
         .map_err(|e| if meter.stop().load(Ordering::SeqCst) { STOPPED.to_string() } else { failed(e) })?;
     Ok(packed)
 }

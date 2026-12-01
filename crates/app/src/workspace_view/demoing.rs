@@ -140,9 +140,9 @@ pub(crate) struct MapsPack {
     said: Option<String>,
     /// Whether a pack waits for the answer to the tiles question.
     waiting_yes: bool,
-    /// For the File menu: the hash of the talk's text last looked at, and whether it had a map
-    /// with a background.
-    seen: Option<(u64, bool)>,
+    /// For the File menu: the talk and the version of its text last looked at, and whether it
+    /// had a map with a background.
+    seen: Option<(EntityId, u64, bool)>,
 }
 
 impl WorkspaceView {
@@ -213,23 +213,18 @@ impl WorkspaceView {
     }
 
     /// Whether the talk has a map with a background on any slide: looked at again only once its
-    /// text has changed, and only if it says `basemap` at all.
+    /// text has changed, and then only if it says `basemap` at all.
     fn has_background_maps(&mut self, cx: &mut Context<Self>) -> bool {
-        use std::hash::{Hash as _, Hasher as _};
         let Some(document) = self.document.clone() else { return false };
-        if !document.read(cx).source().contains("basemap") {
-            return false;
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        document.read(cx).source().hash(&mut hasher);
-        let hash = hasher.finish();
-        if let Some((seen, has)) = self.maps_pack.seen
-            && seen == hash
+        let (talk, version) = (document.entity_id(), document.read(cx).text_version());
+        if let Some((seen, at, has)) = self.maps_pack.seen
+            && seen == talk
+            && at == version
         {
             return has;
         }
-        let has = document.update(cx, |document, _| !document.background_maps().is_empty());
-        self.maps_pack.seen = Some((hash, has));
+        let has = document.read(cx).source().contains("basemap") && document.update(cx, |document, _| !document.background_maps().is_empty());
+        self.maps_pack.seen = Some((talk, version, has));
         has
     }
 
@@ -239,6 +234,8 @@ impl WorkspaceView {
         let Some(document) = self.document.clone() else {
             return;
         };
+        // Nothing said by an earlier pack is said again.
+        self.maps_pack.said = None;
         if job == DemoJob::Pack && !document.update(cx, |document, _| document.background_maps()).is_empty() {
             return self.pack_maps(window, cx);
         }
@@ -293,7 +290,11 @@ impl WorkspaceView {
         if packed_at.is_some() && self.save_waits() {
             return self.say(SAVING_FIRST, cx);
         }
-        let (maps, files, tiles) = document.update(cx, |document, _| (document.background_maps(), document.files_for_export(), document.map_tiles()));
+        let (maps, files, tiles, readers) =
+            document.update(cx, |document, _| (document.background_maps(), document.files_for_export(), document.map_tiles(), document.readers()));
+        // A packed talk's readers are let go of, as a save in place does, right before it's
+        // written again; a folder talk's file of tiles is held by its tiles only.
+        let holders = jobs::PackHolders { readers: packed_at.is_some().then_some(readers), tiles: Some(tiles) };
         self.demo_busy = true;
         // From now until it's done, the packed talk stays where it is.
         self.packing_in_place = packed_at.is_some();
@@ -301,10 +302,12 @@ impl WorkspaceView {
         let running = meter.clone();
         let work = off_thread(move || -> Result<u64, String> {
             let needed = pack::needed(&maps, &*files);
+            // Nothing of the talk is held while it's written.
+            drop(files);
             if needed.count > PACK_MOST_TILES as u64 {
                 return Err(pack_too_many(needed.count));
             }
-            pack::pack_tiles_holding(&needed.tiles, into, &running, Some(&tiles))
+            pack::pack_tiles_holding(&needed.tiles, into, &running, &holders)
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = arrived(work, cx.background_executor().clone()).await.unwrap_or_else(|| Err(STOPPED.to_string()));
@@ -312,20 +315,23 @@ impl WorkspaceView {
                 this.end_progress(&meter, cx);
                 this.packing_in_place = false;
                 let stopped = meter.stop().load(std::sync::atomic::Ordering::SeqCst);
-                match done {
-                    Ok(bytes) => {
-                        // A packed talk is read again from its file, which now holds the maps, if
-                        // it's still the talk shown here.
-                        let still_there = matches!(document.read(cx).place(), TalkPlace::Packed(file) if Some(file) == packed_at.as_ref());
-                        if still_there
-                            && let Some(file) = &packed_at
-                            && let Ok(files) = slides_engine::open_packed(file)
-                        {
-                            document.update(cx, |document, cx| {
-                                document.pack_rewritten(Arc::new(files));
-                                cx.notify();
-                            });
+                // A packed talk is read again from its file, which now holds the maps, if it's
+                // still the talk shown here; then its files can be opened again, whatever came of it.
+                if let Some(file) = &packed_at {
+                    let still_there = matches!(document.read(cx).place(), TalkPlace::Packed(now) if now == file);
+                    let reopened = (done.is_ok() && still_there).then(|| slides_engine::open_packed(file).ok()).flatten();
+                    document.update(cx, |document, cx| {
+                        if let Some(files) = reopened {
+                            document.pack_rewritten(Arc::new(files));
                         }
+                        document.pack_save_ended();
+                        cx.notify();
+                    });
+                }
+                match done {
+                    // Packed, but Cancel came as it was put in place: the demo isn't started.
+                    Ok(bytes) if stopped => this.demo_finished(packed_maps(bytes), cx),
+                    Ok(bytes) => {
                         this.maps_pack.seen = None;
                         this.demo_busy = false;
                         this.maps_pack.said = Some(packed_maps(bytes));
@@ -466,6 +472,12 @@ impl WorkspaceView {
         };
         self.packing_in_place = packing_in_place;
         let packed_at = looked.sptx.clone();
+        // What holds the packed talk open here is let go of right before it's written again.
+        let holders = if packing_in_place {
+            document.update(cx, |document, _| jobs::PackHolders { readers: Some(document.readers()), tiles: Some(document.map_tiles()) })
+        } else {
+            jobs::PackHolders::default()
+        };
         let meter = self.start_progress(doing, true, cx);
         let running = meter.clone();
         let hex = looked.recipe.hex();
@@ -484,7 +496,7 @@ impl WorkspaceView {
                 (DemoJob::Prepare, _) => jobs::prepare(&engine, recipe, &running).map(|()| Done::Prepared),
                 (DemoJob::Pack, _) => match (&looked.sptx, &folder) {
                     (Some(sptx), _) => {
-                        jobs::pack_into(&engine, recipe, in_place.as_deref(), sptx, &running)?;
+                        jobs::pack_into(&engine, recipe, in_place.as_deref(), sptx, &holders, &running)?;
                         Ok(Done::PackedIn(slides_engine::open_packed(sptx).map_err(|e| e.to_string())))
                     }
                     (None, Some(folder)) => jobs::pack(&engine, recipe, in_place.as_deref(), folder, &running).map(|_| Done::Packed),
@@ -545,6 +557,14 @@ impl WorkspaceView {
                         }
                         this.demo_finished(why, cx);
                     }
+                }
+                // Read back, or as it was: the talk's files can be opened again, whatever came of
+                // it, as after a save in place.
+                if packing_in_place {
+                    document.update(cx, |document, cx| {
+                        document.pack_save_ended();
+                        cx.notify();
+                    });
                 }
             })
             .ok();
