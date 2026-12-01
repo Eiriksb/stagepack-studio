@@ -9,6 +9,7 @@
 pub mod ask;
 pub mod cache;
 pub mod fetcher;
+pub mod pack;
 pub mod permission;
 pub mod source;
 
@@ -88,6 +89,25 @@ fn with_fetcher<T>(work: impl FnOnce(&fetcher::Fetcher) -> T) -> Option<T> {
     #[cfg(not(feature = "test-hooks"))]
     {
         fetcher::Fetcher::global().map(work)
+    }
+}
+
+/// What fetches a tile for *Pack for travel*: the fetcher's [`fetcher::Fetcher::fetch_now`],
+/// sharing its four requests.
+pub(crate) type PackFetch = std::sync::Arc<dyn Fn(TileId, &std::sync::atomic::AtomicBool) -> Result<Vec<u8>, crate::net::NetFailure> + Send + Sync>;
+
+/// The app's fetcher, for a pack, which the person asked for: started if it isn't. None in a
+/// test's build unless the test has given one, or if the system has no cache folder.
+pub(crate) fn pack_fetch() -> Option<PackFetch> {
+    #[cfg(feature = "test-hooks")]
+    {
+        let fetcher = TEST_FETCHER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+        Some(std::sync::Arc::new(move |id, stop: &std::sync::atomic::AtomicBool| fetcher.fetch_now(id, stop)))
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let fetcher = fetcher::Fetcher::global()?;
+        Some(std::sync::Arc::new(move |id, stop: &std::sync::atomic::AtomicBool| fetcher.fetch_now(id, stop)))
     }
 }
 

@@ -20,8 +20,8 @@ pub use basemap::{BasemapStyle, Ground, MAP_ATTRIBUTION, basemap_name, basemap_s
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 pub use pool::set_map_draw_threads;
 pub use mvt::{TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile};
-pub use pmtiles::{MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves};
-pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_changed, tiles_seen};
+pub use pmtiles::{MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tile_gzipped, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves};
+pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen};
 pub use draw::{GroundLabel, LabelsPlaced, MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, map_labels_placed, panel_lines, panel_place};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;

@@ -609,6 +609,12 @@ fn starting_view(on: &MapOn, files: &dyn TalkFiles, room: (f64, f64)) -> MapView
     on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 })
 }
 
+/// The view the map `on` starts at, in its box: its tag's, or else one fitting its data, read
+/// from `files`, so it's for a thread that can wait for them.
+pub fn map_starting_view(on: &MapOn, files: &dyn TalkFiles) -> MapView {
+    starting_view(on, files, map_room(on))
+}
+
 /// How large the box of the map `on` is, in slide units, as its still is drawn in it.
 fn map_room(on: &MapOn) -> (f64, f64) {
     (f64::from(on.rect.w.max(1.0)), f64::from(on.rect.h.max(1.0)))

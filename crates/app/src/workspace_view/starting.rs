@@ -417,7 +417,7 @@ impl WorkspaceView {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(file_menu(None, false, false))
+                        .child(file_menu(None, false, false, false))
                         .child(export_menu(false, self.slidev_export_ready()))
                         .child(
                             div()

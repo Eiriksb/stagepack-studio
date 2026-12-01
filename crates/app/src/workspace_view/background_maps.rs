@@ -95,7 +95,7 @@ impl WorkspaceView {
     /// Whether the talk's folder is remembered as said yes to, read again from the file first if
     /// `again`, as another window may have written it: if it is, the talk has the yes in this
     /// window from now on.
-    fn allowed_by_folder(&mut self, again: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn allowed_by_folder(&mut self, again: bool, cx: &mut Context<Self>) -> bool {
         let Some(document) = self.document.clone() else { return false };
         if document.read(cx).tiles_answer() != TilesAnswer::Unasked {
             return false;
@@ -157,24 +157,28 @@ impl WorkspaceView {
     }
 
     /// Asks whether to load background maps, unless it's being asked: as *Load background maps*
-    /// does, or a map that loads its background first on screen. A question that can't be asked
-    /// now, as another dialog is open, is asked at a later look.
-    pub(super) fn ask_for_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = &self.document else { return };
+    /// does, *Pack for travel*, or a map that loads its background first on screen. Says whether
+    /// the question is showing: one that can't be asked now, as another dialog is open, is asked
+    /// at a later look.
+    pub(super) fn ask_for_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(document) = &self.document else { return false };
         if self.tiles.asking {
-            return;
+            return true;
         }
         let (view, asked_of) = (cx.weak_entity(), document.entity_id());
-        let asked = ask_tiles(window, cx, move |answer, _, cx| {
-            view.update(cx, |view, cx| view.tiles_answered(answer, asked_of, cx)).ok();
+        let asked = ask_tiles(window, cx, move |answer, window, cx| {
+            view.update(cx, |view, cx| view.tiles_answered(answer, asked_of, window, cx)).ok();
         });
         self.tiles.asking = asked;
+        asked
     }
 
     /// Takes in `answer`, asked of the talk whose document is `asked_of`: kept for it in this
-    /// window, and Allow remembered for its folder if it has one.
-    fn tiles_answered(&mut self, answer: TilesAnswer, asked_of: EntityId, cx: &mut Context<Self>) {
+    /// window, and Allow remembered for its folder if it has one. A *Pack for travel* waiting for
+    /// it goes on with Allow; with Not now, nothing is packed.
+    fn tiles_answered(&mut self, answer: TilesAnswer, asked_of: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.tiles.asking = false;
+        let pack_waiting = self.take_pack_waiting_yes();
         let Some(document) = self.document.clone().filter(|document| document.entity_id() == asked_of) else { return };
         document.update(cx, |document, _| document.set_tiles_answer(answer));
         if answer == TilesAnswer::Allowed
@@ -188,6 +192,9 @@ impl WorkspaceView {
         self.tiles.wanted_for.clear();
         self.slide_editor.update(cx, |editor, cx| editor.tiles_answered(cx));
         cx.notify();
+        if pack_waiting && answer == TilesAnswer::Allowed {
+            self.pack_maps_now(window, cx);
+        }
     }
 
     /// Wants, off the window's thread, the tiles the stills of `maps` on the slide shown lack:

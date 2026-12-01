@@ -905,6 +905,11 @@ impl Document {
         guarded(|| self.deck.tiles_arrived()).is_ok_and(|changed| !changed.is_empty())
     }
 
+    /// The maps with a background on every slide, each once: what *Pack for travel* packs.
+    pub fn background_maps(&mut self) -> Vec<slides_engine::MapOn> {
+        guarded(|| crate::map_tiles::pack::background_maps(&mut self.deck)).unwrap_or_default()
+    }
+
     /// The maps placed on the current slide, among the layers [`Self::editor_layers`] gives.
     pub fn maps_here(&mut self) -> Vec<slides_engine::MapLayerRef> {
         let current = self.current();

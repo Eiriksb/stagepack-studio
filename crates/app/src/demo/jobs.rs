@@ -507,7 +507,7 @@ fn fresh_name(folder: &Path, name: &str) -> PathBuf {
 /// Puts the file `from` in `folder` as `name`, in place of what is there. A rename takes the
 /// place of a link itself and never follows it. Across file systems the file is copied in beside
 /// it under a fresh name, a new file, then renamed into place.
-fn move_into(from: &Path, folder: &Path, name: &str) -> std::io::Result<()> {
+pub(crate) fn move_into(from: &Path, folder: &Path, name: &str) -> std::io::Result<()> {
     let target = folder.join(name);
     if std::fs::rename(from, &target).is_ok() {
         return Ok(());

@@ -607,6 +607,11 @@ impl Deck {
         (0..self.slides.len()).collect()
     }
 
+    /// The talk's files, as the deck reads them.
+    pub fn talk_files(&self) -> &dyn TalkFiles {
+        &*self.files
+    }
+
     /// Reads the talk's files from `files` from now on, as when the talk has been saved
     /// somewhere new. Every slide is laid out again when next asked for, as nothing drawn
     /// from the old files is kept.

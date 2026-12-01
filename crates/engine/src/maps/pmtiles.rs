@@ -308,6 +308,12 @@ fn read_attribution(bytes: &[u8], compression: u8) -> Option<String> {
     (!plain.is_empty()).then_some(plain)
 }
 
+/// A tile's bytes as a packed file stores them: gzipped, as they are if they came gzipped. A file
+/// whose tiles are all gzipped says so, and is read as such.
+pub fn tile_gzipped(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    if is_gzip(bytes) { Ok(bytes.to_vec()) } else { gzip(bytes) }
+}
+
 /// Writes `tiles` to `out` as a PMTiles file, version 3, with `attribution` in its metadata, and
 /// says how many bytes it wrote. The tiles are written clustered, in Hilbert order, the first of
 /// any tile given twice kept, and their bytes as given. The directories are gzipped, in leaf

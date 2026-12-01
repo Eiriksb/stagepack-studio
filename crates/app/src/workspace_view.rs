@@ -558,6 +558,8 @@ pub struct WorkspaceView {
     demo_when_yes: Option<demoing::WaitingDemo>,
     /// Whether *Pack for travel* is writing into the packed talk, when no save may.
     packing_in_place: bool,
+    /// What *Pack for travel* keeps of the talk's background maps.
+    maps_pack: demoing::MapsPack,
     /// The talk's containers that run, for the editor and the show, shared with what removes
     /// them when the window closes, and what's known of those starting.
     demos: Rc<RefCell<crate::demo::Demos>>,
@@ -723,7 +725,9 @@ impl WorkspaceView {
                 EditorEvent::Said(said) => this.say(said.clone(), cx),
                 EditorEvent::Unsaid(said) => this.unsay(said, cx),
                 EditorEvent::StartTerminal => this.start_selected_terminal(window, cx),
-                EditorEvent::LoadTiles => this.ask_for_tiles(window, cx),
+                EditorEvent::LoadTiles => {
+                    this.ask_for_tiles(window, cx);
+                }
             });
         let panels = Panels {
             notes: true,
@@ -902,6 +906,7 @@ impl WorkspaceView {
             demo_load_refused: None,
             demo_when_yes: None,
             packing_in_place: false,
+            maps_pack: Default::default(),
             demos,
             containers: containing::Containers::default(),
             documents: None,
@@ -1968,9 +1973,9 @@ fn talk_folder_of(place: &TalkPlace) -> Option<PathBuf> {
 }
 
 /// The File menu. `packed` says which form the open talk is in, and is `None` with no talk.
-/// `for_code_editor` says whether it offers to set a folder talk up for a code editor, and
-/// `has_recipe` whether the demo's items are on.
-fn file_menu(packed: Option<bool>, for_code_editor: bool, has_recipe: bool) -> impl IntoElement {
+/// `for_code_editor` says whether it offers to set a folder talk up for a code editor,
+/// `has_recipe` whether the demo's items are on, and `pack_on` whether *Pack for travel* is.
+fn file_menu(packed: Option<bool>, for_code_editor: bool, has_recipe: bool, pack_on: bool) -> impl IntoElement {
     Button::new(FILE_MENU_ID)
         .ghost()
         .small()
@@ -1985,7 +1990,7 @@ fn file_menu(packed: Option<bool>, for_code_editor: bool, has_recipe: bool) -> i
                 .separator()
                 .menu_with_disabled("Save", Box::new(Save), no_talk)
                 .menu_with_disabled("Save As…", Box::new(SaveAs), no_talk)
-                .when(!no_talk, |menu| demoing::demo_items(menu, has_recipe))
+                .when(!no_talk, |menu| demoing::demo_items(menu, has_recipe, pack_on))
                 .separator()
                 .menu("Add-ons…", Box::new(ShowAddOns))
                 .when(for_code_editor && packed == Some(false), |menu| {
@@ -2153,6 +2158,7 @@ impl Render for WorkspaceView {
         if let Some(start) = self.start_screen().cloned() {
             return self.render_start(start, cx).into_any_element();
         }
+        let pack_on = self.pack_on(cx);
         let build_bar = self.build_bar(cx);
         let demo_bar = self.demo_bar(cx);
         // The bars that need an answer.
@@ -2362,7 +2368,7 @@ impl Render for WorkspaceView {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(file_menu(packed, self.bundle.is_some() && self.talk_folder.is_some(), self.has_demo_recipe()))
+                        .child(file_menu(packed, self.bundle.is_some() && self.talk_folder.is_some(), self.has_demo_recipe(), pack_on))
                         .child(export_menu(packed.is_some(), self.slidev_export_ready()))
                         .child(
                             div()

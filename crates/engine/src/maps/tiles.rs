@@ -123,13 +123,48 @@ pub fn tile_zoom(zoom: f64, scale: f32) -> u8 {
 /// The tiles a box `w` by `h` pixels showing `view`, drawn at `scale` pixels per slide unit,
 /// reaches, of [`tile_zoom`]: each once, their columns taken round the world, rows north first.
 pub fn tiles_seen(view: MapView, w: u32, h: u32, scale: f32) -> Vec<TileId> {
+    tiles_box(view, f64::from(w), f64::from(h), scale).tiles().collect()
+}
+
+/// The tiles of one zoom a box reaches, as columns and rows: its columns from `west` to `east`,
+/// counted on past the world's edge and never more than the world has, its rows from `north` to
+/// `south`, held within the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TilesBox {
+    pub z: u8,
+    pub west: i64,
+    pub east: i64,
+    pub north: i64,
+    pub south: i64,
+}
+
+impl TilesBox {
+    /// How many tiles it holds, worked out, never listed.
+    pub fn count(&self) -> u64 {
+        let across = (i128::from(self.east) - i128::from(self.west) + 1).max(0);
+        let down = (i128::from(self.south) - i128::from(self.north) + 1).max(0);
+        u64::try_from(across * down).unwrap_or(u64::MAX)
+    }
+
+    /// Its tiles, their columns taken round the world, rows north first: made one at a time, so
+    /// that a box of very many is never held as a list.
+    pub fn tiles(self) -> impl Iterator<Item = TileId> {
+        let side = 1i64 << self.z;
+        (self.north..=self.south).flat_map(move |y| (self.west..=self.east).map(move |x| TileId { z: self.z, x: x.rem_euclid(side) as u32, y: y as u32 }))
+    }
+}
+
+/// The box of tiles of [`tile_zoom`] a box `w` by `h` pixels showing `view`, drawn at `scale`
+/// pixels per slide unit, reaches: what [`tiles_seen`] lists.
+pub fn tiles_box(view: MapView, w: f64, h: f64, scale: f32) -> TilesBox {
     let view = view.cleaned();
     let z = tile_zoom(view.zoom, scale);
     let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
     let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
     let k = view.zoom.exp2() * scale;
     let (sin, cos) = view.turn.to_radians().sin_cos();
-    let (half_w, half_h) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let size = |length: f64| if length.is_finite() { length.max(0.0) } else { 0.0 };
+    let (half_w, half_h) = (size(w) / 2.0, size(h) / 2.0);
     let corners = [(-half_w, -half_h), (half_w, -half_h), (-half_w, half_h), (half_w, half_h)]
         .map(|(u, v)| (middle.0 + (u * cos - v * sin) / k, middle.1 + (u * sin + v * cos) / k));
     let side = 1i64 << z;
@@ -139,16 +174,10 @@ pub fn tiles_seen(view: MapView, w: u32, h: u32, scale: f32) -> Vec<TileId> {
     let (north, south) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(tile(c.1)), hi.max(tile(c.1))));
     // A box wider than the world reaches each column once.
     let west = west as i64;
-    let east = (east as i64).min(west + side - 1);
+    let east = (east as i64).min(west.saturating_add(side - 1));
     let north = (north as i64).clamp(0, side - 1);
     let south = (south as i64).clamp(0, side - 1);
-    let mut seen = Vec::new();
-    for y in north..=south {
-        for x in west..=east {
-            seen.push(TileId { z, x: x.rem_euclid(side) as u32, y: y as u32 });
-        }
-    }
-    seen
+    TilesBox { z, west, east, north, south }
 }
 
 /// Where the app keeps the tiles it has fetched: what [`TileSet::get`] looks in after the talk's
@@ -193,7 +222,8 @@ pub enum Got {
 /// A talk's tiles: its packed file, the app's cache, and the tiles decoded from either, held in
 /// memory up to [`MAP_TILE_MEMORY`], the least recently used dropped first.
 pub struct TileSet {
-    packed: Option<PackedTiles>,
+    /// Let go of while the file is replaced, and opened again after.
+    packed: RwLock<Option<PackedTiles>>,
     memory: Mutex<Memory>,
 }
 
@@ -205,7 +235,21 @@ impl TileSet {
             Ok(packed) => (packed, Vec::new()),
             Err(why) => (None, vec![why]),
         };
-        (Arc::new(TileSet { packed, memory: Mutex::new(Memory::default()) }), notices)
+        (Arc::new(TileSet { packed: RwLock::new(packed), memory: Mutex::new(Memory::default()) }), notices)
+    }
+
+    /// Closes the talk's packed file, so that it can be replaced, as on Windows a file held open
+    /// can't be: until [`Self::reopen_pack`], tiles come from memory and the cache only.
+    pub fn let_go_of_pack(&self) {
+        *self.packed.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Opens the talk's packed file again, from `files`, the talk's files now: what's drawn from
+    /// now on reads the new one. Tiles that couldn't be found before are looked for again.
+    pub fn reopen_pack(&self, files: &dyn TalkFiles) {
+        let packed = PackedTiles::open_if_there(files, MAP_TILES_FILE).ok().flatten();
+        *self.packed.write().unwrap_or_else(PoisonError::into_inner) = packed;
+        note_tiles_arrived();
     }
 
     /// The tile `id`, its column taken round the world: from memory, else decoded from the
@@ -220,7 +264,8 @@ impl TileSet {
         if let Some(got) = self.memory().get(id, changed) {
             return got;
         }
-        let bytes = self.packed.as_ref().and_then(|packed| packed.tile(id)).or_else(|| tile_cache().and_then(|cache| cache.cached(id)));
+        let packed = self.packed.read().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|packed| packed.tile(id));
+        let bytes = packed.or_else(|| tile_cache().and_then(|cache| cache.cached(id)));
         let Some(bytes) = bytes else {
             return Got::Missing;
         };
@@ -232,7 +277,7 @@ impl TileSet {
 
     /// The packed file's attribution, if it has one.
     pub fn attribution(&self) -> Option<String> {
-        self.packed.as_ref().and_then(PackedTiles::attribution)
+        self.packed.read().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(PackedTiles::attribution)
     }
 
     /// How many bytes of decoded tiles are held now.

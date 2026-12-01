@@ -1477,8 +1477,9 @@ pub fn repack_with_slides_from(
 
 /// Copies a packed talk as [`repack_with_slides_from`] does, but without its entries named in
 /// `replaced`, so that `extra` can hold new files of those names. This is how a talk's packed
-/// demo image, `demo/image.tar.zst` and `demo/image.json`, is written again into a pack that has
-/// one. Nothing else is ever replaced.
+/// demo image, `demo/image.tar.zst` and `demo/image.json`, and its packed background maps,
+/// `assets/basemap.pmtiles`, are written again into a pack that has them. Nothing else is ever
+/// replaced.
 #[allow(clippy::too_many_arguments)]
 pub fn repack_replacing_from(
     packed: &Path,

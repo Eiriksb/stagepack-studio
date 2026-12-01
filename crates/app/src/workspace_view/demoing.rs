@@ -12,6 +12,8 @@ use futures::channel::oneshot;
 use crate::demo::engine;
 use crate::demo::jobs::{self, Looked, NO_RECIPE, NOT_ALLOWED, NOT_PREPARED, PACKED, PREPARED};
 use crate::demo::recipe::{ImageFile, OUT_OF_DATE, STOPPED};
+use crate::map_tiles::TilesAnswer;
+use crate::map_tiles::pack::{self, PACK_MOST_TILES, PACK_SAVE_FIRST, PACKING_MAPS, PackPlace, pack_too_many, packed_maps};
 
 pub const DEMO_BAR_ID: &str = "demo-bar";
 /// The bar's sentence, as its label.
@@ -114,20 +116,33 @@ pub(super) async fn arrived<T>(mut receiver: oneshot::Receiver<T>, executor: Bac
     }
 }
 
-/// An item of the File menu for the demo, off and saying why without a recipe.
-fn demo_item(id: &'static str, words: &'static str, has_recipe: bool) -> impl IntoElement {
-    let label: SharedString = if has_recipe { words.into() } else { format!("{words} ({NO_RECIPE})").into() };
-    div().id(id).test_support().aria_label(label).child(words).when(!has_recipe, |item| {
+/// An item of the File menu for the demo, off and saying why when it is.
+fn demo_item(id: &'static str, words: &'static str, on: bool) -> impl IntoElement {
+    let label: SharedString = if on { words.into() } else { format!("{words} ({NO_RECIPE})").into() };
+    div().id(id).test_support().aria_label(label).child(words).when(!on, |item| {
         item.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(NO_RECIPE).build(window, cx))
     })
 }
 
-/// Adds the demo's items to the File menu.
-pub(super) fn demo_items(menu: gpui_kit::component::menu::PopupMenu, has_recipe: bool) -> gpui_kit::component::menu::PopupMenu {
+/// Adds the demo's items to the File menu: *Pack for travel* is on with a recipe or a map with a
+/// background, as `pack_on` says; the others with a recipe.
+pub(super) fn demo_items(menu: gpui_kit::component::menu::PopupMenu, has_recipe: bool, pack_on: bool) -> gpui_kit::component::menu::PopupMenu {
     menu.separator()
         .menu_element_with_disabled(Box::new(PrepareDemo), !has_recipe, move |_, _| demo_item(PREPARE_DEMO_ITEM_ID, "Prepare demo", has_recipe))
-        .menu_element_with_disabled(Box::new(PackDemo), !has_recipe, move |_, _| demo_item(PACK_DEMO_ITEM_ID, "Pack for travel", has_recipe))
+        .menu_element_with_disabled(Box::new(PackDemo), !pack_on, move |_, _| demo_item(PACK_DEMO_ITEM_ID, "Pack for travel", pack_on))
         .menu_element_with_disabled(Box::new(ResetDemo), !has_recipe, move |_, _| demo_item(RESET_DEMO_ITEM_ID, "Reset demo", has_recipe))
+}
+
+/// What *Pack for travel* keeps of the talk's background maps.
+#[derive(Default)]
+pub(crate) struct MapsPack {
+    /// What packing the maps said, to be said before what packing the demo says.
+    said: Option<String>,
+    /// Whether a pack waits for the answer to the tiles question.
+    waiting_yes: bool,
+    /// For the File menu: the hash of the talk's text last looked at, and whether it had a map
+    /// with a background.
+    seen: Option<(u64, bool)>,
 }
 
 impl WorkspaceView {
@@ -173,30 +188,174 @@ impl WorkspaceView {
         self.packing_in_place
     }
 
-    /// Ends the demo's job, saying `said`.
+    /// Ends the demo's job, saying `said`, after what packing the maps said if they were.
     fn demo_finished(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.demo_busy = false;
         self.packing_in_place = false;
-        self.say(said, cx);
+        self.say_after_maps(said, cx);
         self.refresh_demo(cx);
     }
 
-    /// *Prepare demo* or *Pack for travel*: looks at the recipe in the background (and for a
-    /// prepare, takes the sha256 of a packed image that is the recipe's, to be loaded in place of
-    /// a build), then has the yes, then does the work.
+    /// Says `said`, after what packing the maps said if they were: that alone, if the talk has no
+    /// recipe.
+    fn say_after_maps(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let said: SharedString = said.into();
+        match self.maps_pack.said.take() {
+            Some(maps) if said.as_ref() == NO_RECIPE => self.say(maps, cx),
+            Some(maps) => self.say(format!("{maps} {said}"), cx),
+            None => self.say(said, cx),
+        }
+    }
+
+    /// Whether *Pack for travel* is on: the talk has a recipe, or a map with a background.
+    pub(super) fn pack_on(&mut self, cx: &mut Context<Self>) -> bool {
+        self.has_demo_recipe() || self.has_background_maps(cx)
+    }
+
+    /// Whether the talk has a map with a background on any slide: looked at again only once its
+    /// text has changed, and only if it says `basemap` at all.
+    fn has_background_maps(&mut self, cx: &mut Context<Self>) -> bool {
+        use std::hash::{Hash as _, Hasher as _};
+        let Some(document) = self.document.clone() else { return false };
+        if !document.read(cx).source().contains("basemap") {
+            return false;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        document.read(cx).source().hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some((seen, has)) = self.maps_pack.seen
+            && seen == hash
+        {
+            return has;
+        }
+        let has = document.update(cx, |document, _| !document.background_maps().is_empty());
+        self.maps_pack.seen = Some((hash, has));
+        has
+    }
+
+    /// *Prepare demo* or *Pack for travel*. A pack of a talk with a map with a background packs
+    /// the maps first, with the yes to fetch tiles, and then the demo, if it has one.
     pub(super) fn demo_job(&mut self, job: DemoJob, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;
         };
-        if self.demo_seen == DemoSeen::None {
-            return self.say(NO_RECIPE, cx);
+        if job == DemoJob::Pack && !document.update(cx, |document, _| document.background_maps()).is_empty() {
+            return self.pack_maps(window, cx);
+        }
+        self.demo_job_now(job, window, cx);
+    }
+
+    /// *Pack for travel* of a talk with a map with a background: with the yes to fetch tiles, or
+    /// once it's given. An untitled talk is to be saved first.
+    fn pack_maps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        if matches!(document.read(cx).place(), TalkPlace::Untitled(_)) {
+            return self.say(PACK_SAVE_FIRST, cx);
         }
         if self.demo_busy {
             return self.say(DEMO_BUSY, cx);
         }
+        if matches!(document.read(cx).place(), TalkPlace::Packed(_)) && self.save_waits() {
+            return self.say(SAVING_FIRST, cx);
+        }
+        if document.read(cx).tiles_answer() == TilesAnswer::Allowed || self.allowed_by_folder(true, cx) {
+            return self.pack_maps_now(window, cx);
+        }
+        self.maps_pack.waiting_yes = true;
+        if !self.ask_for_tiles(window, cx) {
+            self.maps_pack.waiting_yes = false;
+            self.say(ANSWER_FIRST, cx);
+        }
+    }
+
+    /// Whether a pack waits for the answer to the tiles question: it no longer does.
+    pub(super) fn take_pack_waiting_yes(&mut self) -> bool {
+        std::mem::take(&mut self.maps_pack.waiting_yes)
+    }
+
+    /// Packs the talk's background maps, with the yes: the tiles are counted, fetched and written
+    /// into the talk in the background, with the progress and a Cancel on the status line. Done,
+    /// the demo is packed next.
+    pub(super) fn pack_maps_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else { return };
+        let into = match document.read(cx).place() {
+            TalkPlace::Folder(folder) => PackPlace::Folder(folder.clone()),
+            TalkPlace::Packed(file) => PackPlace::Packed(file.clone()),
+            TalkPlace::Untitled(_) => return self.say(PACK_SAVE_FIRST, cx),
+        };
+        if self.demo_busy {
+            return self.say(DEMO_BUSY, cx);
+        }
+        let packed_at = match &into {
+            PackPlace::Packed(file) => Some(file.clone()),
+            PackPlace::Folder(_) => None,
+        };
+        if packed_at.is_some() && self.save_waits() {
+            return self.say(SAVING_FIRST, cx);
+        }
+        let (maps, files, tiles) = document.update(cx, |document, _| (document.background_maps(), document.files_for_export(), document.map_tiles()));
+        self.demo_busy = true;
+        // From now until it's done, the packed talk stays where it is.
+        self.packing_in_place = packed_at.is_some();
+        let meter = self.start_progress(PACKING_MAPS, true, cx);
+        let running = meter.clone();
+        let work = off_thread(move || -> Result<u64, String> {
+            let needed = pack::needed(&maps, &*files);
+            if needed.count > PACK_MOST_TILES as u64 {
+                return Err(pack_too_many(needed.count));
+            }
+            pack::pack_tiles_holding(&needed.tiles, into, &running, Some(&tiles))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = arrived(work, cx.background_executor().clone()).await.unwrap_or_else(|| Err(STOPPED.to_string()));
+            this.update_in(cx, |this, window, cx| {
+                this.end_progress(&meter, cx);
+                this.packing_in_place = false;
+                let stopped = meter.stop().load(std::sync::atomic::Ordering::SeqCst);
+                match done {
+                    Ok(bytes) => {
+                        // A packed talk is read again from its file, which now holds the maps, if
+                        // it's still the talk shown here.
+                        let still_there = matches!(document.read(cx).place(), TalkPlace::Packed(file) if Some(file) == packed_at.as_ref());
+                        if still_there
+                            && let Some(file) = &packed_at
+                            && let Ok(files) = slides_engine::open_packed(file)
+                        {
+                            document.update(cx, |document, cx| {
+                                document.pack_rewritten(Arc::new(files));
+                                cx.notify();
+                            });
+                        }
+                        this.maps_pack.seen = None;
+                        this.demo_busy = false;
+                        this.maps_pack.said = Some(packed_maps(bytes));
+                        this.demo_job_now(DemoJob::Pack, window, cx);
+                    }
+                    Err(_) if stopped => this.demo_finished(STOPPED, cx),
+                    Err(why) => this.demo_finished(why, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// *Prepare demo* or *Pack for travel* of the demo: looks at the recipe in the background (and
+    /// for a prepare, takes the sha256 of a packed image that is the recipe's, to be loaded in
+    /// place of a build), then has the yes, then does the work.
+    fn demo_job_now(&mut self, job: DemoJob, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        if self.demo_seen == DemoSeen::None {
+            return self.say_after_maps(NO_RECIPE, cx);
+        }
+        if self.demo_busy {
+            return self.say_after_maps(DEMO_BUSY, cx);
+        }
         let place = document.read(cx).place().clone();
         if job == DemoJob::Pack && matches!(place, TalkPlace::Packed(_)) && self.save_waits() {
-            return self.say(SAVING_FIRST, cx);
+            return self.say_after_maps(SAVING_FIRST, cx);
         }
         self.demo_busy = true;
         // From now until it's done, the packed talk stays where it was looked at.
@@ -258,14 +417,17 @@ impl WorkspaceView {
         };
         match self.demo_decision(&looked.recipe, &before, in_place.as_deref(), cx) {
             Decision::Run => self.demo_run(job, looked, before, in_place, cx),
-            // Don't run: nothing is done, and nothing more said. Told no to the load, Prepare demo
-            // offers the build from now on.
+            // Don't run: nothing is done, and nothing more said than what packing the maps said.
+            // Told no to the load, Prepare demo offers the build from now on.
             _ => {
                 if let Before::Load { archive, .. } = &before {
                     self.demo_load_refused = Some((looked.recipe.hex(), archive.clone()));
                 }
                 self.demo_busy = false;
                 self.packing_in_place = false;
+                if let Some(maps) = self.maps_pack.said.take() {
+                    self.say(maps, cx);
+                }
                 cx.notify();
             }
         }
