@@ -22,6 +22,11 @@ const MOST_VERTICES: usize = 200_000;
 const MOST_FIELD_BYTES: usize = MOST_UNZIPPED;
 /// What each key, value and field is charged, beyond its text, against [`MOST_FIELD_BYTES`].
 const FIELD_COST: usize = 32;
+/// What a feature, and each of its lines, rings and polygons, is counted as holding in memory
+/// beyond its points and fields: its struct and its lists' headers.
+const PART_COST: usize = 64;
+/// The most numbers a feature's tags may have: two for each field the fields' budget allows.
+const MOST_TAGS: usize = MOST_FIELD_BYTES / FIELD_COST * 2;
 /// What a point held in memory is counted as: its two numbers.
 const VERTEX_BYTES: usize = 16;
 
@@ -79,18 +84,21 @@ pub enum TileUnread {
 }
 
 impl VectorTile {
-    /// What it's counted as holding in memory: its points at 16 bytes each, and its fields'
-    /// names and text.
+    /// What it's counted as holding in memory: its points at 16 bytes each; its fields' names
+    /// and text, and [`FIELD_COST`] more for each field; and [`PART_COST`] for each feature and
+    /// each of its lines, rings and polygons, for what holding them takes.
     pub fn held_bytes(&self) -> usize {
         let mut bytes = 0usize;
         for feature in self.layers.iter().flat_map(|layer| &layer.features) {
-            let vertices = match &feature.shape {
-                TileShape::Points(points) => points.len(),
-                TileShape::Lines(lines) => lines.iter().map(Vec::len).sum(),
-                TileShape::Polygons(polygons) => polygons.iter().flatten().map(Vec::len).sum(),
+            let (vertices, parts) = match &feature.shape {
+                TileShape::Points(points) => (points.len(), 0),
+                TileShape::Lines(lines) => (lines.iter().map(Vec::len).sum(), lines.len()),
+                TileShape::Polygons(polygons) => {
+                    (polygons.iter().flatten().map(Vec::len).sum(), polygons.len() + polygons.iter().map(Vec::len).sum::<usize>())
+                }
             };
-            bytes += vertices * VERTEX_BYTES;
-            bytes += feature.fields.iter().map(|(name, value)| name.len() + text_len(value)).sum::<usize>();
+            bytes += vertices * VERTEX_BYTES + (1 + parts) * PART_COST;
+            bytes += feature.fields.iter().map(|(name, value)| name.len() + text_len(value) + FIELD_COST).sum::<usize>();
         }
         bytes
     }
@@ -253,7 +261,7 @@ fn read_feature(bytes: &[u8], keys: &[String], values: &[TileValue], place: &Pla
     let mut feature = Proto::new(bytes);
     while let Some((number, wire)) = feature.field()? {
         match (number, wire) {
-            (2, wire) => packed_into(wire, &mut tags, usize::MAX)?,
+            (2, wire) => packed_into(wire, &mut tags, MOST_TAGS)?,
             (3, Wire::Varint(n)) => kind = n,
             // Each point takes at least two numbers and its command a share of one more: a
             // geometry of more than four for each point a tile may have is more than it may.
@@ -281,7 +289,7 @@ fn read_feature(bytes: &[u8], keys: &[String], values: &[TileValue], place: &Pla
     let Some(shape) = shape else {
         return Ok(None);
     };
-    let mut fields = Vec::with_capacity(tags.len() / 2);
+    let mut fields = Vec::new();
     for &[key, value] in tags.as_chunks::<2>().0 {
         let key = keys.get(key as usize).ok_or(TileUnread::NotATile)?;
         let value = values.get(value as usize).ok_or(TileUnread::NotATile)?;

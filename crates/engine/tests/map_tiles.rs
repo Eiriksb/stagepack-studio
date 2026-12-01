@@ -270,10 +270,18 @@ fn a_tile_reads_its_layers_features_and_fields() {
     assert_eq!(read.layers.len(), 1, "the layer of extent 0 is left out");
     assert_eq!(read.layers[0].features.len(), 1);
 
-    // Held in memory: its points at 16 bytes each, and its fields' text.
+    // Held in memory: its points at 16 bytes each, its fields' text and 32 bytes for each field,
+    // and 64 bytes for the feature.
     let bergen_only = layer("place", None, &[Feat { kind: 1, geometry: multipoint(&[(1, 2), (3, 4)]), fields: vec![("name", Val::Text("Bergen")), ("n", Val::Sint(1))] }]);
     let read = read_tile(&tile(&[bergen_only]), id(0, 0, 0)).unwrap();
-    assert_eq!(read.held_bytes(), 2 * 16 + "name".len() + "Bergen".len() + "n".len());
+    assert_eq!(read.held_bytes(), 2 * 16 + "name".len() + "Bergen".len() + "n".len() + 2 * 32 + 64);
+
+    // A tile of many empty fields counts at least 32 bytes for each, and each line and ring.
+    let fields: Vec<(&'static str, Val)> = (0..1000).map(|_| ("k", Val::Text(""))).collect();
+    let many = layer("f", None, &[Feat { kind: 1, geometry: multipoint(&[(1, 1)]), fields }]);
+    assert!(read_tile(&tile(&[many]), id(0, 0, 0)).unwrap().held_bytes() >= 1000 * 32);
+    let rings = layer("a", None, &[feat(3, commands(&[vec![(0, 0), (10, 0), (10, 10)], vec![(20, 0), (30, 0), (30, 10)]], true))]);
+    assert_eq!(read_tile(&tile(&[rings]), id(0, 0, 0)).unwrap().held_bytes(), 6 * 16 + (1 + 2 + 2) * 64, "a feature, two polygons, two rings");
 
     // Tags pointing past the keys or values, or of an odd count, are no tile's.
     let mut bad = Vec::new();
@@ -410,6 +418,19 @@ fn a_tile_past_200000_vertices_is_refused() {
         bytes_field(&mut body, 4, &[]);
     }
     assert!(body.len() < 2 << 20);
+    assert_eq!(read_tile(&tile(&[body]), at), Err(TileUnread::TooMuch));
+
+    // Nor a feature of more tags than the fields' budget allows, refused as they're read.
+    let mut body = Vec::new();
+    bytes_field(&mut body, 1, b"t");
+    let mut feature = Vec::new();
+    bytes_field(&mut feature, 2, &vec![0u8; 600_000]);
+    key(&mut feature, 3, 0);
+    varint(&mut feature, 1);
+    bytes_field(&mut feature, 4, &packed(&multipoint(&[(1, 1)])));
+    bytes_field(&mut body, 2, &feature);
+    bytes_field(&mut body, 3, b"k");
+    bytes_field(&mut body, 4, &value(&Val::Bool(true)));
     assert_eq!(read_tile(&tile(&[body]), at), Err(TileUnread::TooMuch));
 }
 
@@ -808,7 +829,7 @@ fn decoded_tiles_stay_within_96_mb_across_1000_tiles() {
         most = most.max(tiles.held_bytes());
     }
     assert!(most <= MAP_TILE_MEMORY, "{most}");
-    let one = 12_500 * 16 + "name".len() + "long".len();
+    let one = 12_500 * 16 + "name".len() + "long".len() + 32 + 2 * 64;
     assert!(tiles.held_bytes() > MAP_TILE_MEMORY - one, "full, not emptied: {}", tiles.held_bytes());
 
     // The newest are kept, and the oldest dropped.
