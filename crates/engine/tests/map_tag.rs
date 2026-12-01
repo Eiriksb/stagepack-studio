@@ -118,7 +118,7 @@ fn a_bad_center_is_a_notice_and_the_map_fits_its_data() {
 }
 
 #[test]
-fn tilt_above_zero_and_a_basemap_each_say_their_later_version_notice() {
+fn tilt_above_zero_says_its_later_version_notice_and_a_basemap_none() {
     let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" tilt=\"45\" x=\"0\" y=\"0\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
     assert_eq!(map_on(&mut deck).start.unwrap().tilt, 45.0, "tilt is kept for later");
     assert_eq!(notices(&mut deck), [MAP_TILT_LATER]);
@@ -128,7 +128,7 @@ fn tilt_above_zero_and_a_basemap_each_say_their_later_version_notice() {
         let on = map_on(&mut deck);
         assert_ne!(on.basemap, Basemap::None);
         assert!(on.online);
-        assert_eq!(notices(&mut deck), [MAP_BASEMAP_LATER], "{basemap}");
+        assert!(notices(&mut deck).is_empty(), "{basemap}: {:?}", notices(&mut deck));
     }
 
     // A value neither choice has is a notice, and the default is used.

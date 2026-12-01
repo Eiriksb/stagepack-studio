@@ -13,6 +13,7 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, P
 use zeno::{Command, Mask, Scratch, Vector};
 use toolkit::{Color, Theme};
 
+use super::basemap::{self, Ground, GroundLabelsKept, basemap_style};
 use super::{Bounds, Feature, LonLat, MAP_WORLD, MapData, MapStyle, MapView, Shape, from_world, to_world, unwrap_ring};
 use crate::builtins::mixed;
 use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text};
@@ -20,7 +21,7 @@ use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, 
 /// How large a map's labels are, in slide units.
 pub const MAP_LABEL_SIZE: f32 = 22.0;
 /// How far a label's halo reaches past its letters, in slide units.
-const LABEL_HALO: f32 = 3.0;
+pub(super) const LABEL_HALO: f32 = 3.0;
 /// The most labels drawn in a frame.
 const MOST_LABELS: usize = 300;
 /// The most labels tried in a frame, placed or not: a frame of crowded labels stops there.
@@ -48,7 +49,7 @@ const PANEL_MOST_CHARS: usize = 80;
 const PANEL_NAME_MOST_CHARS: usize = 40;
 
 /// A place in world units at zoom 0.
-type World = (f64, f64);
+pub(super) type World = (f64, f64);
 
 /// A feature's shape in world units.
 enum Parts {
@@ -89,6 +90,8 @@ struct LabelsKept {
 pub struct Projected {
     layers: Vec<Vec<Placed>>,
     labels: Mutex<LabelsKept>,
+    /// The background's labels shaped and drawn so far, and its attribution.
+    pub(super) ground_labels: Mutex<GroundLabelsKept>,
 }
 
 impl Projected {
@@ -106,7 +109,7 @@ impl Projected {
                 layer.features.iter().map(|feature| place(feature, field)).collect()
             })
             .collect();
-        Projected { layers, labels: Mutex::new(LabelsKept::default()) }
+        Projected { layers, labels: Mutex::new(LabelsKept::default()), ground_labels: Mutex::new(GroundLabelsKept::default()) }
     }
 
     /// How many features each layer has.
@@ -283,13 +286,15 @@ fn contains<P: Copy + Into<(f64, f64)>>(rings: &[Vec<P>], at: (f64, f64)) -> boo
 }
 
 /// How a view of a map is looked at in a frame: where from, which layers are hidden, which
-/// features, as (layer, feature), are highlighted, and how many pixels a slide unit is.
+/// features, as (layer, feature), are highlighted, how many pixels a slide unit is, and the
+/// background map under the data, if it has one.
 #[derive(Clone, Copy, Debug)]
 pub struct MapLook<'a> {
     pub view: MapView,
     pub hidden: &'a [bool],
     pub highlight: &'a [(usize, usize)],
     pub scale: f32,
+    pub ground: Option<Ground<'a>>,
 }
 
 impl MapLook<'_> {
@@ -299,18 +304,18 @@ impl MapLook<'_> {
 }
 
 /// A view mapped into a box in pixels: [`MapView::to_box`], at a scale, worked out once a frame.
-struct Frame {
-    view: MapView,
+pub(super) struct Frame {
+    pub(super) view: MapView,
     middle: World,
     /// Pixels a world unit.
-    k: f64,
+    pub(super) k: f64,
     sin: f64,
     cos: f64,
-    half: (f64, f64),
+    pub(super) half: (f64, f64),
 }
 
 impl Frame {
-    fn new(view: MapView, scale: f32, w: u32, h: u32) -> Frame {
+    pub(super) fn new(view: MapView, scale: f32, w: u32, h: u32) -> Frame {
         let view = view.cleaned();
         let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
         let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
@@ -320,13 +325,13 @@ impl Frame {
 
     /// How far a feature whose first vertex is at world x `reference` is moved: to the copy of
     /// the world nearest the view's middle, as [`MapView::nearest_copy`] says.
-    fn shift(&self, reference: f64) -> f64 {
+    pub(super) fn shift(&self, reference: f64) -> f64 {
         self.view.nearest_copy(reference)
     }
 
     /// Where `vertex`, moved `shift` east, lies in the box, in pixels: kept in f64, as at zoom 20
     /// a far vertex is a billion pixels away, until it's clipped to the box.
-    fn to_pixel(&self, (x, y): World, shift: f64) -> (f64, f64) {
+    pub(super) fn to_pixel(&self, (x, y): World, shift: f64) -> (f64, f64) {
         let (dx, dy) = ((x + shift - self.middle.0) * self.k, (y - self.middle.1) * self.k);
         (self.half.0 + dx * self.cos + dy * self.sin, self.half.1 - dx * self.sin + dy * self.cos)
     }
@@ -354,18 +359,18 @@ pub fn map_ground(theme: &Theme) -> Color {
     mixed(theme.background, theme.text, GROUND_TOWARD_TEXT)
 }
 
-fn paint(colour: Color, opacity: f32) -> Paint<'static> {
+pub(super) fn paint(colour: Color, opacity: f32) -> Paint<'static> {
     let alpha = (f32::from(colour.a) * opacity.clamp(0.0, 1.0)).round() as u8;
     Paint { shader: Shader::SolidColor(tiny_skia::Color::from_rgba8(colour.r, colour.g, colour.b, alpha)), anti_alias: true, ..Paint::default() }
 }
 
-fn round_stroke(width: f32) -> Stroke {
+pub(super) fn round_stroke(width: f32) -> Stroke {
     Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() }
 }
 
 /// Builds a frame's paths in pixels: each part's vertices mapped, those nearer the last kept
 /// than [`LEAST_STEP`] left out, and clipped to the box with room to spare.
-struct Paths<'f> {
+pub(super) struct Paths<'f> {
     frame: &'f Frame,
     /// The box and its room, in pixels: left, top, right, bottom.
     clip: [f64; 4],
@@ -373,9 +378,21 @@ struct Paths<'f> {
     clipped: Vec<(f64, f64)>,
     /// Room for clipping a ring, kept from one ring to the next.
     from: Vec<(f64, f64)>,
+    /// How far a vertex left out may be from what's drawn, in pixels.
+    astray: f64,
 }
 
-impl Paths<'_> {
+impl<'f> Paths<'f> {
+    /// Paths mapped into `frame`, clipped to `clip`, in pixels: left, top, right, bottom.
+    pub(super) fn new(frame: &'f Frame, clip: [f64; 4]) -> Paths<'f> {
+        Paths { frame, clip, mapped: Vec::new(), clipped: Vec::new(), from: Vec::new(), astray: MOST_ASTRAY }
+    }
+
+    /// These paths, a vertex left out where it's at most `astray` pixels from what's drawn.
+    pub(super) fn astray(self, astray: f64) -> Paths<'f> {
+        Paths { astray, ..self }
+    }
+
     /// `part` moved `shift` east and mapped into pixels, into `self.mapped`.
     fn map(&mut self, part: &[World], shift: f64, ring: bool) {
         self.mapped.clear();
@@ -393,7 +410,7 @@ impl Paths<'_> {
                 self.mapped.push(end);
             }
         }
-        simplify(&mut self.mapped);
+        simplify(&mut self.mapped, self.astray);
     }
 
     fn inside(&self, (x, y): (f64, f64)) -> bool {
@@ -401,7 +418,7 @@ impl Paths<'_> {
     }
 
     /// Adds the ring `part`, moved `shift` east, to `path`, clipped to the box.
-    fn ring(&mut self, path: &mut Outline, part: &[World], shift: f64) {
+    pub(super) fn ring(&mut self, path: &mut Outline, part: &[World], shift: f64) {
         self.map(part, shift, true);
         let ring: &[(f64, f64)] = if self.mapped.iter().all(|at| self.inside(*at)) {
             &self.mapped
@@ -419,7 +436,7 @@ impl Paths<'_> {
 
     /// Adds the line `part`, moved `shift` east, to `path`, clipped to the box: in pieces where
     /// it leaves the box and comes back.
-    fn line(&mut self, path: &mut PathBuilder, part: &[World], shift: f64) {
+    pub(super) fn line(&mut self, path: &mut impl LineSink, part: &[World], shift: f64) {
         self.map(part, shift, false);
         if self.mapped.len() < 2 {
             if let Some(&(x, y)) = self.mapped.first().filter(|at| self.inside(**at)) {
@@ -451,6 +468,22 @@ impl Paths<'_> {
     }
 }
 
+/// What a line is drawn into, in pixels: a path, or pieces of one.
+pub(super) trait LineSink {
+    fn move_to(&mut self, x: f32, y: f32);
+    fn line_to(&mut self, x: f32, y: f32);
+}
+
+impl LineSink for PathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        PathBuilder::move_to(self, x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        PathBuilder::line_to(self, x, y);
+    }
+}
+
 /// How far from where it is a vertex may be drawn, in pixels, as a frame leaves out those it can.
 const MOST_ASTRAY: f64 = 0.25;
 /// The most vertices in a row left out of a frame.
@@ -460,12 +493,12 @@ const MOST_SKIPPED: usize = 32;
 /// [`MOST_ASTRAY`] of the straight line the vertices kept either side of them make: so that what
 /// is drawn is never further than that from the whole, and a line many pixels long of vertices a
 /// pixel apart is drawn as a few. Its first and last stay.
-fn simplify(points: &mut Vec<(f64, f64)>) {
+fn simplify(points: &mut Vec<(f64, f64)>, astray: f64) {
     let n = points.len();
     if n < 3 {
         return;
     }
-    let most = MOST_ASTRAY * MOST_ASTRAY;
+    let most = astray * astray;
     let (mut anchor, mut kept, mut start) = (points[0], 1, 1);
     for end in 2..n {
         let to = points[end];
@@ -492,7 +525,7 @@ fn squared_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// `ring` clipped to the box `clip`, into `out`: Sutherland and Hodgman, an edge at a time.
-fn clip_ring(ring: &[(f64, f64)], clip: [f64; 4], out: &mut Vec<(f64, f64)>, from: &mut Vec<(f64, f64)>) {
+pub(super) fn clip_ring(ring: &[(f64, f64)], clip: [f64; 4], out: &mut Vec<(f64, f64)>, from: &mut Vec<(f64, f64)>) {
     out.clear();
     out.extend_from_slice(ring);
     // Each edge as: which coordinate, the edge's value, and whether inside is above it.
@@ -517,7 +550,7 @@ fn clip_ring(ring: &[(f64, f64)], clip: [f64; 4], out: &mut Vec<(f64, f64)>, fro
 }
 
 /// The part of the segment `a` to `b` inside the box `clip`, if any: Liang and Barsky.
-fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Option<((f64, f64), (f64, f64))> {
+pub(super) fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Option<((f64, f64), (f64, f64))> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     for (p, q) in [(-dx, a.0 - clip[0]), (dx, clip[2] - a.0), (-dy, a.1 - clip[1]), (dy, clip[3] - a.1)] {
@@ -542,9 +575,11 @@ fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Option<((f64, f
 }
 
 /// Draws the map `projected` styled `styles`, one a layer, as `look` looks at it, into a pixmap
-/// `w` by `h` pixels: its ground, then each layer not hidden, earlier files first, its polygons
-/// filled even-odd and outlined, then its lines, then its points; then the highlighted features
-/// in the accent; then the labels.
+/// `w` by `h` pixels: its ground, or its background map and the background's labels if `look`
+/// gives one; then each layer not hidden, earlier files first, its polygons filled even-odd and
+/// outlined, then its lines, then its points; then the highlighted features in the accent; then
+/// the labels; then, over a background map, its attribution. The data's labels are placed first,
+/// and the background's kept clear of them.
 ///
 /// Each feature's vertices are mapped, thinned, clipped and stroked once, its features shared out
 /// among the threads of the pool; then the frame is filled in bands of its rows, again shared out,
@@ -580,23 +615,51 @@ pub fn draw_map_holding(projected: &Projected, styles: &[MapStyle], look: &MapLo
     };
     let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let frame = Frame::new(look.view, scale, pixmap.width(), pixmap.height());
-    // The labels are placed and drawn on this thread, which has the fonts, while the pool's
-    // threads make the shapes' marks.
-    let mut labels = Vec::new();
     let size = (pixmap.width(), pixmap.height());
-    let marks = shape_marks(projected, styles, look, theme, &frame, scale, (&masks, &points), || {
-        labels = placed_labels(projected, styles, look, theme, fonts, &frame, size)
+    let data_labels = |fonts: &mut Fonts, placed: Vec<PlacedLabel>| -> Vec<Mark<'static>> {
+        placed
             .into_iter()
             .filter_map(|(shaped, (x, y, _, _), key)| label_picture(projected, &shaped, key, theme, fonts, scale, (x, y)))
             .map(|(picture, x, y)| Mark::stamp(picture, x, y))
-            .collect();
+            .collect()
+    };
+    let Some((ground, style)) = look.ground.and_then(|ground| Some((ground, basemap_style(ground.basemap, theme)?))) else {
+        // The labels are placed and drawn on this thread, which has the fonts, while the pool's
+        // threads make the shapes' marks.
+        let mut labels = Vec::new();
+        let marks = shape_marks(projected, styles, look, theme, &frame, scale, (&masks, &points), || {
+            let placed = placed_labels(projected, styles, look, theme, fonts, &frame, size);
+            labels = data_labels(fonts, placed);
+        });
+        fill_bands(&mut pixmap, map_ground(theme), &[&marks, &labels]);
+        return (pixmap, (masks.peak.load(Ordering::SeqCst), points.peak.load(Ordering::SeqCst)));
+    };
+    // The data's marks are made on the pool while this thread has the background's made there
+    // too, placing the data's labels meanwhile; then it places the background's labels clear of
+    // the data's, and of the attribution's place.
+    let (mut tiles, mut labels, mut ground_labels, mut attribution) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let marks = shape_marks(projected, styles, look, theme, &frame, scale, (&masks, &points), || {
+        let mut collisions = Collisions::new(size.0, size.1);
+        let mut placed = Vec::new();
+        let made = basemap::tile_marks(ground, &style, &frame, size, scale, &masks, || {
+            placed = placed_labels_in(projected, styles, look, theme, fonts, &frame, size, &mut collisions);
+        });
+        labels = data_labels(fonts, placed);
+        let mut kept = projected.ground_labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), &style, theme, fonts, &mut kept, scale, size);
+        if let Some((_, clear)) = &credit {
+            collisions.add(*clear);
+        }
+        ground_labels = basemap::ground_labels(made.labels, &style, theme, fonts, &mut kept, &mut collisions, scale, size).into_iter().map(|(mark, _)| mark).collect();
+        attribution.extend(credit.map(|(mark, _)| mark));
+        tiles = made.marks;
     });
-    fill_bands(&mut pixmap, map_ground(theme), &marks, &labels);
+    fill_bands(&mut pixmap, style.land, &[&tiles, &ground_labels, &marks, &labels, &attribution]);
     (pixmap, (masks.peak.load(Ordering::SeqCst), points.peak.load(Ordering::SeqCst)))
 }
 
 /// The bytes of masks, or of points' places, a frame may hold, holds, and has held at most.
-struct MaskBudget {
+pub(super) struct MaskBudget {
     most: usize,
     held: AtomicUsize,
     peak: AtomicUsize,
@@ -608,7 +671,7 @@ impl MaskBudget {
     }
 
     /// Takes `bytes` of it, if there's room.
-    fn take(&self, bytes: usize) -> bool {
+    pub(super) fn take(&self, bytes: usize) -> bool {
         let held = self.held.fetch_add(bytes, Ordering::SeqCst) + bytes;
         if held > self.most {
             self.held.fetch_sub(bytes, Ordering::SeqCst);
@@ -669,7 +732,7 @@ fn label_picture(projected: &Projected, shaped: &ShapedText, key: LabelKey, them
 }
 
 /// Something a frame draws, in pixels, and the rows it reaches from and to.
-struct Mark<'p> {
+pub(super) struct Mark<'p> {
     what: Marked<'p>,
     top: f32,
     bottom: f32,
@@ -685,6 +748,9 @@ enum Marked<'p> {
     /// How much of each pixel a shape covers, `width` a row, with its corner here, and where each
     /// row covers anything, filled with a colour, premultiplied.
     Mask { coverage: Vec<u8>, width: u32, spans: Vec<(u32, u32)>, colour: [u8; 4], x: i64, y: i64 },
+    /// Rows of coverage, each only where it covers anything: where it starts and ends across and
+    /// where its bytes start, the first row's corner here, filled with a colour, premultiplied.
+    Rows { coverage: Vec<u8>, rows: Vec<(u32, u32, u32)>, colour: [u8; 4], x: i64, y: i64 },
     /// Dots stamped from `dots`' pictures at the places `run` of `places`, which a task of
     /// [`shape_marks`] holds for all its runs: `None` only until it's done.
     Dots { dots: Arc<Dots>, places: Option<Arc<Vec<DotAt>>>, run: std::ops::Range<usize> },
@@ -694,14 +760,15 @@ enum Marked<'p> {
 }
 
 impl<'p> Mark<'p> {
-    fn fill(path: Path, paint: Paint<'static>, rule: FillRule) -> Mark<'p> {
+
+    pub(super) fn fill(path: Path, paint: Paint<'static>, rule: FillRule) -> Mark<'p> {
         let bounds = path.bounds();
         Mark { top: bounds.top(), bottom: bounds.bottom(), what: Marked::Fill { path, paint, rule } }
     }
 
     /// `path` stroked with `paint` as `stroke` says: made into the outline of its sides here,
     /// once, or kept to be drawn as a hairline.
-    fn stroke(path: &Path, paint: Paint<'static>, stroke: Stroke) -> Option<Mark<'p>> {
+    pub(super) fn stroke(path: &Path, paint: Paint<'static>, stroke: Stroke) -> Option<Mark<'p>> {
         if stroke.width <= 1.0 {
             let bounds = path.bounds();
             let reach = stroke.width;
@@ -710,9 +777,21 @@ impl<'p> Mark<'p> {
         Some(Mark::fill(path.stroke(&stroke, 1.0)?, paint, FillRule::Winding))
     }
 
-    fn stamp(picture: Arc<Pixmap>, x: i64, y: i64) -> Mark<'p> {
+    pub(super) fn stamp(picture: Arc<Pixmap>, x: i64, y: i64) -> Mark<'p> {
         Mark { top: y as f32, bottom: (y + i64::from(picture.height())) as f32, what: Marked::Stamp { picture, x, y } }
     }
+
+    /// Rows of coverage `coverage`, each where it starts and ends across and where its bytes
+    /// start, the first row's corner at `at`, filled with `colour`.
+    pub(super) fn rows(coverage: Vec<u8>, rows: Vec<(u32, u32, u32)>, colour: Color, (x, y): (i64, i64)) -> Mark<'p> {
+        let alpha = u32::from(colour.a);
+        let premultiplied = |channel: u8| ((u32::from(channel) * alpha + 127) / 255) as u8;
+        let colour = [premultiplied(colour.r), premultiplied(colour.g), premultiplied(colour.b), colour.a];
+        let height = rows.len() as i64;
+        Mark { top: y as f32, bottom: (y + height) as f32, what: Marked::Rows { coverage, rows, colour, x, y } }
+    }
+
+
 
     /// Lays it over the band of rows from `top` held by `band`.
     fn draw(&self, band: &mut PixmapMut, top: u32) {
@@ -722,6 +801,7 @@ impl<'p> Mark<'p> {
             Marked::Stroke { path, paint, stroke } => band.stroke_path(path, paint, stroke, moved, None),
             Marked::Stamp { picture, x, y } => stamp(band, picture, *x, *y - i64::from(top)),
             Marked::Mask { coverage, width, spans, colour, x, y } => blend_mask(band, coverage, *width, spans, *colour, (*x, *y - i64::from(top))),
+            Marked::Rows { coverage, rows, colour, x, y } => blend_rows(band, coverage, rows, *colour, (*x, *y - i64::from(top))),
             Marked::Dots { dots, places, run } => {
                 for &at in places.as_ref().and_then(|places| places.get(run.clone())).unwrap_or_default() {
                     dots.lay(band, at, top);
@@ -742,7 +822,7 @@ impl<'p> Mark<'p> {
     /// polygon's fill or outline, which is quicker so than laid by tiny-skia. `None` where it
     /// covers nothing.
     /// Past `budget`, it's kept as its path, which tiny-skia lays in each band it reaches.
-    fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch, budget: &MaskBudget) -> Option<Mark<'p>> {
+    pub(super) fn shape(path: &[Command], style: zeno::Style, colour: Color, opacity: f32, scratch: &mut Scratch, budget: &MaskBudget) -> Option<Mark<'p>> {
         if path.is_empty() {
             return None;
         }
@@ -809,19 +889,19 @@ impl<'p> Mark<'p> {
 }
 
 /// A path in pixels, as the rasteriser of polygons takes it.
-type Outline = Vec<Command>;
+pub(super) type Outline = Vec<Command>;
 
 fn vector((x, y): (f64, f64)) -> Vector {
     Vector::new(x as f32, y as f32)
 }
 
 /// A polygon's fill, even-odd.
-fn even_odd() -> zeno::Style<'static> {
+pub(super) fn even_odd() -> zeno::Style<'static> {
     zeno::Style::Fill(zeno::Fill::EvenOdd)
 }
 
 /// A polygon's outline, `width` pixels wide, its corners round.
-fn round_outline(width: f32) -> zeno::Style<'static> {
+pub(super) fn round_outline(width: f32) -> zeno::Style<'static> {
     let mut stroke = zeno::Stroke::new(width);
     stroke.join(zeno::Join::Round).cap(zeno::Cap::Round);
     zeno::Style::Stroke(stroke)
@@ -849,23 +929,59 @@ fn blend_mask(pixmap: &mut PixmapMut, coverage: &[u8], width: u32, spans: &[(u32
         let from = ((row - y) * mw + (left - x)) as usize;
         let target = row as usize * row_bytes + left as usize * 4;
         let count = (right - left) as usize;
-        for (dst, &cover) in to[target..target + count * 4].as_chunks_mut::<4>().0.iter_mut().zip(&coverage[from..from + count]) {
-            if cover == 0 {
-                continue;
-            }
-            let cover = u32::from(cover);
-            // The colour at this pixel's coverage, then over what's there.
-            let mut src = [0u32; 4];
-            for channel in 0..4 {
-                let scaled = source[channel] * cover + 128;
-                src[channel] = (scaled + (scaled >> 8)) >> 8;
-            }
-            let keep = 255 - src[3];
-            for channel in 0..4 {
-                let kept = u32::from(dst[channel]) * keep + 128;
-                dst[channel] = (src[channel] + ((kept + (kept >> 8)) >> 8)) as u8;
-            }
+        blend_row(&mut to[target..target + count * 4], &coverage[from..from + count], colour, source);
+    }
+}
+
+/// Lays the coverage `coverage` over the pixels `pixels`, filled with `colour`, premultiplied,
+/// whose channels are `source`: source over.
+fn blend_row(pixels: &mut [u8], coverage: &[u8], colour: [u8; 4], source: [u32; 4]) {
+    for (dst, &cover) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
+        if cover == 0 {
+            continue;
         }
+        // Wholly covered by an opaque colour, it's the colour, as the blend below would make it.
+        if cover == 255 && colour[3] == 255 {
+            *dst = colour;
+            continue;
+        }
+        let cover = u32::from(cover);
+        // The colour at this pixel's coverage, then over what's there.
+        let mut src = [0u32; 4];
+        for channel in 0..4 {
+            let scaled = source[channel] * cover + 128;
+            src[channel] = (scaled + (scaled >> 8)) >> 8;
+        }
+        let keep = 255 - src[3];
+        for channel in 0..4 {
+            let kept = u32::from(dst[channel]) * keep + 128;
+            dst[channel] = (src[channel] + ((kept + (kept >> 8)) >> 8)) as u8;
+        }
+    }
+}
+
+/// Lays the rows `rows` of coverage, each where it starts and ends across and where its bytes
+/// start in `coverage`, with the first row's corner at `at`, over `pixmap`, filled with
+/// `colour`, premultiplied.
+fn blend_rows(pixmap: &mut PixmapMut, coverage: &[u8], rows: &[(u32, u32, u32)], colour: [u8; 4], (x, y): (i64, i64)) {
+    let (w, h) = (i64::from(pixmap.width()), i64::from(pixmap.height()));
+    let (top, bottom) = (y.max(0), (y + rows.len() as i64).min(h));
+    if top >= bottom || colour[3] == 0 {
+        return;
+    }
+    let row_bytes = (w * 4) as usize;
+    let to = pixmap.data_mut();
+    let source = colour.map(u32::from);
+    for row in top..bottom {
+        let (first, past, start) = rows[(row - y) as usize];
+        let (left, right) = ((x + i64::from(first)).max(0), (x + i64::from(past)).min(w));
+        if left >= right {
+            continue;
+        }
+        let from = start as usize + (left - x - i64::from(first)) as usize;
+        let target = row as usize * row_bytes + left as usize * 4;
+        let count = (right - left) as usize;
+        blend_row(&mut to[target..target + count * 4], &coverage[from..from + count], colour, source);
     }
 }
 
@@ -900,7 +1016,7 @@ fn shape_marks<'p>(projected: &'p Projected, styles: &[MapStyle], look: &MapLook
     super::pool::each_after(tasks.len(), meanwhile, &|task| {
         let (at, range) = &tasks[task];
         let (style, layer) = (&styles[*at], &projected.layers[*at]);
-        let mut paths = Paths { frame, clip, mapped: Vec::new(), clipped: Vec::new(), from: Vec::new() };
+        let mut paths = Paths::new(frame, clip);
         let mut marks = Vec::new();
         let line = paint(style.line, 1.0);
         let outline = round_stroke(style.width * scale);
@@ -976,7 +1092,7 @@ fn shape_marks<'p>(projected: &'p Projected, styles: &[MapStyle], look: &MapLook
     made.into_iter().for_each(|made| marks.extend(made));
 
     // The highlighted features, over the rest, in the order given.
-    let mut paths = Paths { frame, clip, mapped: Vec::new(), clipped: Vec::new(), from: Vec::new() };
+    let mut paths = Paths::new(frame, clip);
     let mut scratch = Scratch::new();
     let accent = theme.accent;
     let mut done = HashSet::new();
@@ -1025,9 +1141,9 @@ fn shape_marks<'p>(projected: &'p Projected, styles: &[MapStyle], look: &MapLook
 /// How many bands of rows each thread fills, as they're shared out.
 const BANDS_A_THREAD: u32 = 2;
 
-/// Fills `pixmap` with `ground`, then lays `marks` and then `labels` over it: in bands of its
-/// rows, shared out among the threads of the pool, each band laying what reaches into it.
-fn fill_bands(pixmap: &mut Pixmap, ground: Color, marks: &[Mark], labels: &[Mark]) {
+/// Fills `pixmap` with `ground`, then lays each of `layers` of marks over it in turn: in bands of
+/// its rows, shared out among the threads of the pool, each band laying what reaches into it.
+fn fill_bands(pixmap: &mut Pixmap, ground: Color, layers: &[&[Mark]]) {
     let (w, h) = (pixmap.width(), pixmap.height());
     let bands = (super::pool::threads() as u32 * BANDS_A_THREAD).clamp(1, h.max(1));
     let rows = h.div_ceil(bands).max(1);
@@ -1041,7 +1157,7 @@ fn fill_bands(pixmap: &mut Pixmap, ground: Color, marks: &[Mark], labels: &[Mark
         let Some(mut band) = PixmapMut::from_bytes(chunk, w, band_rows) else { return };
         band.fill(ground);
         let (from, to) = (top as f32, (top + band_rows) as f32);
-        for mark in marks.iter().chain(labels) {
+        for mark in layers.iter().flat_map(|marks| marks.iter()) {
             if mark.bottom >= from && mark.top <= to {
                 mark.draw(&mut band, top);
             }
@@ -1190,10 +1306,15 @@ fn add_dots(path: &mut PathBuilder, frame: &Frame, points: &[World], shift: f64,
 /// height. Earlier layers' and features' labels come first, a later one that would overlap one
 /// before it, halo and all, is left out, and there are at most 300.
 fn placed_labels(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, frame: &Frame, (w, h): (u32, u32)) -> Vec<PlacedLabel> {
+    placed_labels_in(projected, styles, look, theme, fonts, frame, (w, h), &mut Collisions::new(w, h))
+}
+
+/// [`placed_labels`], each kept clear of those in `collisions`, and added to them.
+#[allow(clippy::too_many_arguments)]
+fn placed_labels_in(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, frame: &Frame, (w, h): (u32, u32), collisions: &mut Collisions) -> Vec<PlacedLabel> {
     let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let halo = LABEL_HALO * scale;
     let mut placed: Vec<PlacedLabel> = Vec::new();
-    let mut grid = LabelGrid::new(w, h);
     let mut tried = 0;
     let mut kept = projected.labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Shaped and drawn in another font or colour, they're shaped and drawn again.
@@ -1234,16 +1355,9 @@ fn placed_labels(projected: &Projected, styles: &[MapStyle], look: &MapLook, the
             if x + lw < 0.0 || y + lh < 0.0 || x > w as f32 || y > h as f32 {
                 continue;
             }
-            // Only those placed in the cells it covers can overlap it.
-            let cells = grid.cells((x - halo, y - halo, x + lw + halo, y + lh + halo));
-            let clear = cells.clone().all(|cell| {
-                grid.held[cell].iter().all(|&at| {
-                    let (_, (bx, by, bw, bh), _) = &placed[at];
-                    x - halo >= bx + bw + halo || bx - halo >= x + lw + halo || y - halo >= by + bh + halo || by - halo >= y + lh + halo
-                })
-            });
-            if clear {
-                cells.for_each(|cell| grid.held[cell].push(placed.len()));
+            let reach = [x - halo, y - halo, x + lw + halo, y + lh + halo];
+            if collisions.clear(reach) {
+                collisions.add(reach);
                 placed.push((shaped.clone(), (x, y, lw, lh), Box::from(text)));
             }
         }
@@ -1253,6 +1367,38 @@ fn placed_labels(projected: &Projected, styles: &[MapStyle], look: &MapLook, the
 
 /// A label placed in a frame: shaped, its box in pixels (`x`, `y`, width and height), and its text.
 type PlacedLabel = (ShapedText, (f32, f32, f32, f32), LabelKey);
+
+/// What the labels placed in a frame keep clear: each one's box with its halo, in pixels, left,
+/// top, right and bottom, found by the cells of a grid it covers.
+pub(super) struct Collisions {
+    grid: LabelGrid,
+    reaches: Vec<[f32; 4]>,
+}
+
+impl Collisions {
+    pub(super) fn new(w: u32, h: u32) -> Collisions {
+        Collisions { grid: LabelGrid::new(w, h), reaches: Vec::new() }
+    }
+
+    /// Whether `reach` overlaps none of those kept clear: only those in the cells it covers can.
+    pub(super) fn clear(&self, reach: [f32; 4]) -> bool {
+        self.grid.cells((reach[0], reach[1], reach[2], reach[3])).all(|cell| {
+            self.grid.held[cell].iter().all(|&at| {
+                let other = &self.reaches[at];
+                reach[0] >= other[2] || other[0] >= reach[2] || reach[1] >= other[3] || other[1] >= reach[3]
+            })
+        })
+    }
+
+    /// Keeps `reach` clear from now on.
+    pub(super) fn add(&mut self, reach: [f32; 4]) {
+        let at = self.reaches.len();
+        for cell in self.grid.cells((reach[0], reach[1], reach[2], reach[3])) {
+            self.grid.held[cell].push(at);
+        }
+        self.reaches.push(reach);
+    }
+}
 
 /// The labels placed in a frame, by the cells of a grid over it that each covers: a label partly
 /// outside the frame is in the cells at its edge.
@@ -1284,6 +1430,42 @@ impl LabelGrid {
 pub fn label_boxes(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, w: u32, h: u32) -> Vec<(f32, f32, f32, f32)> {
     let frame = Frame::new(look.view, look.scale, w, h);
     placed_labels(projected, styles, look, theme, fonts, &frame, (w, h)).into_iter().map(|(_, at, _)| at).collect()
+}
+
+/// A label of a background map placed in a frame, in pixels: its text, its middle, its turn in
+/// degrees clockwise, and what it keeps clear, its halo and all, left, top, right and bottom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundLabel {
+    pub text: String,
+    pub middle: (f32, f32),
+    pub turn: f32,
+    pub reach: [f32; 4],
+}
+
+/// The labels placed in a frame, as [`map_labels_placed`] gives them.
+pub type LabelsPlaced = (Vec<(f32, f32, f32, f32)>, Vec<GroundLabel>, Option<[f32; 4]>);
+
+/// Where [`draw_map`] puts the labels of a frame `w` by `h` pixels that `look` looks at, as it
+/// places them: the data's boxes, as [`label_boxes`] gives them; then the background's, if it has
+/// one; and what the attribution keeps clear, if it's drawn. For the tests of where they go.
+#[doc(hidden)]
+pub fn map_labels_placed(projected: &Projected, styles: &[MapStyle], look: &MapLook, theme: &Theme, fonts: &mut Fonts, w: u32, h: u32) -> LabelsPlaced {
+    let scale = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
+    let frame = Frame::new(look.view, scale, w.max(1), h.max(1));
+    let size = (w.max(1), h.max(1));
+    let mut collisions = Collisions::new(size.0, size.1);
+    let data = placed_labels_in(projected, styles, look, theme, fonts, &frame, size, &mut collisions).into_iter().map(|(_, at, _)| at).collect();
+    let Some((ground, style)) = look.ground.and_then(|ground| Some((ground, basemap_style(ground.basemap, theme)?))) else {
+        return (data, Vec::new(), None);
+    };
+    let wanted = basemap::tiles_drawn(ground.tiles, &frame, size, scale).iter().flat_map(|tile| basemap::tile_labels(tile, &frame)).collect();
+    let mut kept = projected.ground_labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), &style, theme, fonts, &mut kept, scale, size).map(|(_, clear)| clear);
+    if let Some(clear) = credit {
+        collisions.add(clear);
+    }
+    let labels = basemap::ground_labels(wanted, &style, theme, fonts, &mut kept, &mut collisions, scale, size).into_iter().map(|(_, label)| label).collect();
+    (data, labels, credit)
 }
 
 /// The topmost feature at `at`, in pixels of a box `w` by `h` that `look` is drawn in, as

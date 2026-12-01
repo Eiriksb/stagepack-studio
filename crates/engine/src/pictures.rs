@@ -109,6 +109,11 @@ pub struct PictureCache {
     draw_model: Option<DrawModel>,
     /// The stills of the talk's maps, each drawn at its starting view and size.
     map_stills: HashMap<MapKey, CachedMapStill>,
+    /// The talk's background maps' tiles, once a map with a background has asked for them,
+    /// opened by the first still that draws them, and what its packed file was then.
+    map_tiles: Option<(MapTiles, Option<FileVersion>)>,
+    /// What [`crate::tiles_changed`] was when the deck was last told tiles had arrived.
+    tiles_told: u64,
     /// The last screens of the talk's terminal recordings, by the recording's path in the talk,
     /// counted among the pictures' bytes.
     terminal_stills: HashMap<String, CachedTerminal>,
@@ -129,6 +134,8 @@ impl Default for PictureCache {
             model_stills: HashMap::new(),
             draw_model: None,
             map_stills: HashMap::new(),
+            map_tiles: None,
+            tiles_told: 0,
             terminal_stills: HashMap::new(),
             layout_began: 0,
         }
@@ -477,12 +484,14 @@ impl MapStill {
 }
 
 /// Which still of a map: what its tag gives and the theme, as text, the box it's drawn in, in
-/// slide units' bits, and the size it's drawn at, in pixels.
+/// slide units' bits, the size it's drawn at, in pixels, and for a map with a background, what
+/// [`crate::tiles_changed`] was when it was asked for, so that it's drawn again when tiles arrive.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MapKey {
     text: String,
     room: (u32, u32),
     size: (u32, u32),
+    tiles: Option<u64>,
 }
 
 struct CachedMapStill {
@@ -506,7 +515,13 @@ pub struct MapStillJob {
     versions: Vec<Option<FileVersion>>,
     fonts: crate::FontsSeed,
     files: Option<Arc<dyn TalkFiles + Send + Sync>>,
+    /// The talk's tiles, for a map with a background.
+    tiles: Option<MapTiles>,
 }
+
+/// A talk's tiles, opened from its files where they're first wanted: on the thread that draws a
+/// still, not the one laying its slide out.
+pub(crate) type MapTiles = Arc<std::sync::OnceLock<Arc<crate::TileSet>>>;
 
 impl MapStillJob {
     /// The still, read from the files it was given and drawn: for a thread other than the window's.
@@ -519,12 +534,17 @@ impl MapStillJob {
     }
 }
 
-/// The paths in the talk a map's still is drawn from: each data file, and the style file beside it.
+/// The paths in the talk a map's still is drawn from: each data file, and the style file beside
+/// it, and for a map with a background, the talk's packed tiles.
 fn map_paths(on: &MapOn) -> Vec<String> {
-    on.srcs.iter().take(crate::MAP_MOST_FILES).filter_map(|src| crate::packed::normalise(src)).flat_map(|path| {
+    let mut paths: Vec<String> = on.srcs.iter().take(crate::MAP_MOST_FILES).filter_map(|src| crate::packed::normalise(src)).flat_map(|path| {
         let style = crate::maps::style_path(&path);
         std::iter::once(path).chain(style)
-    }).collect()
+    }).collect();
+    if on.basemap != crate::Basemap::None {
+        paths.push(crate::MAP_TILES_FILE.to_string());
+    }
+    paths
 }
 
 /// What each of `paths` is now, found without reading them.
@@ -544,7 +564,9 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         let fitted = || crate::map_bounds(&data).map(|bounds| MapView::fitting(bounds, room.0, room.1));
         let view = job.on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
         let projected = crate::Projected::new(&data, &styles);
-        let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32 };
+        let tiles = job.tiles.as_ref().map(|tiles| tiles.get_or_init(|| crate::TileSet::for_talk(files).0).clone());
+        let ground = tiles.as_deref().map(|tiles| crate::Ground { basemap: job.on.basemap, tiles });
+        let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32, ground };
         crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h)
     }));
     drawn.unwrap_or_else(|_| {
@@ -670,6 +692,7 @@ impl PictureCache {
         self.stills.retain(|path, cached| large_file_version(path, files) == cached.version);
         self.model_stills.retain(|key, cached| large_file_version(&key.path, files) == cached.version);
         self.map_stills.retain(|_, cached| map_versions(&cached.paths, files) == cached.versions);
+        self.map_tiles = None;
         self.terminal_stills.retain(|path, cached| FileVersion::of_file(path, files) == cached.version);
         self.bytes = self.stills.values().map(|cached| cached.still.bytes()).sum::<usize>()
             + self.model_stills.values().map(|cached| cached.still.bytes()).sum::<usize>()
@@ -876,18 +899,20 @@ impl PictureCache {
     /// and a still of it drawn before at another size shows meanwhile; if the files can't be read
     /// on another thread, it isn't drawn at all. Otherwise it's read and drawn here.
     pub(crate) fn map_still(&mut self, on: &MapOn, room: (f32, f32), size: (u32, u32), theme: &Theme, fonts: &mut crate::Fonts, files: &dyn TalkFiles) -> MapStill {
-        let text = format!("map {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, theme);
+        let text = format!("map {:?} {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, on.basemap, theme);
         self.stills_asked.push(text.clone());
         self.asked_for += 1;
         let asked_for = self.asked_for;
-        let key = MapKey { text, room: (room.0.to_bits(), room.1.to_bits()), size };
+        let background = on.basemap != crate::Basemap::None;
+        let key = MapKey { text, room: (room.0.to_bits(), room.1.to_bits()), size, tiles: background.then(crate::tiles_changed) };
         if let Some(cached) = self.map_stills.get_mut(&key) {
             cached.last_used = asked_for;
             return cached.still.clone();
         }
         let paths = map_paths(on);
         let versions = map_versions(&paths, files);
-        let job = MapStillJob { key: key.clone(), on: on.clone(), room, theme: theme.clone(), versions: versions.clone(), fonts: fonts.seed(), files: None };
+        let tiles = background.then(|| self.map_tiles(files));
+        let job = MapStillJob { key: key.clone(), on: on.clone(), room, theme: theme.clone(), versions: versions.clone(), fonts: fonts.seed(), files: None, tiles };
         let still = match (&mut self.aside, files.shared()) {
             (Some(aside), Some(shared)) => {
                 // One of the same map still being drawn at another size isn't wanted now, as when
@@ -929,6 +954,28 @@ impl PictureCache {
         self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });
         self.let_go_of_unused();
         still
+    }
+
+    /// The talk's background maps' tiles, from `files`: opened where they're first drawn, and
+    /// again once its files are replaced or its packed tiles change.
+    pub(crate) fn map_tiles(&mut self, files: &dyn TalkFiles) -> MapTiles {
+        let (tiles, _) = self.map_tiles.get_or_insert_with(|| (MapTiles::default(), large_file_version(crate::MAP_TILES_FILE, files)));
+        tiles.clone()
+    }
+
+    /// The keys, as the slides that show them name them, of the map stills drawn with a
+    /// background before the tiles that have arrived since: none if none have arrived since this
+    /// was last asked.
+    pub(crate) fn map_stills_before_tiles(&mut self) -> Vec<String> {
+        let now = crate::tiles_changed();
+        if now == self.tiles_told {
+            return Vec::new();
+        }
+        self.tiles_told = now;
+        let mut texts: Vec<String> = self.map_stills.keys().filter(|key| key.tiles.is_some_and(|tiles| tiles != now)).map(|key| key.text.clone()).collect();
+        texts.sort();
+        texts.dedup();
+        texts
     }
 
     /// Why the model at `path`, seen from `view` and drawn `size` pixels, can't be drawn, if its
@@ -1046,6 +1093,9 @@ impl PictureCache {
     /// Forgets every still whose video's file is no longer what it was, as when files are added:
     /// one that couldn't be read may be there now.
     pub(crate) fn drop_replaced_stills(&mut self, files: &dyn TalkFiles) {
+        if self.map_tiles.as_ref().is_some_and(|(_, version)| large_file_version(crate::MAP_TILES_FILE, files) != *version) {
+            self.map_tiles = None;
+        }
         let held = &mut self.bytes;
         self.terminal_stills.retain(|path, cached| {
             let same = FileVersion::of_file(path, files) == cached.version;

@@ -778,10 +778,27 @@ impl Deck {
         let Some(made) = self.pictures.take_still(made) else {
             return Vec::new();
         };
+        self.stills_changed(&[made])
+    }
+
+    /// Says that tiles of background maps have arrived, and returns the slides showing a map's
+    /// still drawn with a background before them, which are laid out again when next asked for,
+    /// so that its still is drawn again.
+    pub fn tiles_arrived(&mut self) -> Vec<usize> {
+        let before = self.pictures.map_stills_before_tiles();
+        if before.is_empty() {
+            return Vec::new();
+        }
+        self.stills_changed(&before)
+    }
+
+    /// Lays out again, when next asked for, the slides showing any of the stills `made`, and
+    /// returns them.
+    fn stills_changed(&mut self, made: &[String]) -> Vec<usize> {
         let mut changed = Vec::new();
         for (index, slide) in self.slides.iter_mut().enumerate() {
             let at_moment = slide.at_moment.as_ref().map(|(_, laid)| laid);
-            let shows = slide.laid.iter().chain(at_moment).chain(&slide.placed).any(|laid| laid.stills.contains(&made));
+            let shows = slide.laid.iter().chain(at_moment).chain(&slide.placed).any(|laid| made.iter().any(|made| laid.stills.contains(made)));
             if !shows {
                 continue;
             }

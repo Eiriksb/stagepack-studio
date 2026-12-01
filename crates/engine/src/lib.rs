@@ -36,7 +36,7 @@ pub use highlight::*;
 pub use layouts::*;
 pub use maps::{
     Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FIELDS, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES,
-    MAP_BASEMAP_LATER, MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_TILT_LATER, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
+    MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_TILT_LATER, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
     MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon,
     MAP_LABEL_SIZE, MAP_LINE_WIDTH, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MAP_POINT_SIZE, MapLook, MapStyle, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, layer_styles, map_ground, map_style_unread, panel_lines, panel_place,
     MAP_BUTTON_NEEDS_VALUE, MAP_BUTTON_NO_ACTION, MapProblemAsked, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, read_map_action,
@@ -44,6 +44,7 @@ pub use maps::{
     TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile,
     MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves,
     Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_changed, tiles_seen,
+    BasemapStyle, Ground, GroundLabel, LabelsPlaced, MAP_ATTRIBUTION, basemap_name, basemap_style, map_attribution, map_labels_placed,
 };
 pub use native::*;
 pub use packed::*;

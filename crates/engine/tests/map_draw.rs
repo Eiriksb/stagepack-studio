@@ -96,7 +96,7 @@ fn ground(theme: &Theme) -> Color {
 }
 
 fn look(view: MapView) -> MapLook<'static> {
-    MapLook { view, hidden: &[], highlight: &[], scale: 1.0 }
+    MapLook { view, hidden: &[], highlight: &[], scale: 1.0, ground: None }
 }
 
 /// The map of `files`' `srcs` with the tag's `style`, styled for `theme`, and a view fitting its
@@ -641,7 +641,7 @@ fn look_map(theme: &Theme, styled: bool, highlight: &[(usize, usize)], scale: f3
     let map = drawn(&files, &LOOK_SRCS, label, theme, 960.0, 540.0);
     assert!(map.notices.is_empty() && map.data.notices.is_empty(), "{:?} {:?}", map.notices, map.data.notices);
     let (w, h) = ((960.0 * scale) as u32, (540.0 * scale) as u32);
-    let look = MapLook { view: map.view, hidden: &[], highlight, scale };
+    let look = MapLook { view: map.view, hidden: &[], highlight, scale, ground: None };
     let mut fonts = Fonts::bundled_only();
     (draw_map(&map.projected, &map.styles, &look, theme, &mut fonts, w, h), map)
 }
@@ -733,7 +733,7 @@ fn a_very_long_label_is_cut_and_bounded() {
     assert!(w <= 80.0 * MAP_LABEL_SIZE, "{w}");
     assert!(h <= 2.0 * MAP_LABEL_SIZE, "{h}");
     // Drawn large, its picture is held to its most, and the frame is drawn.
-    let large = MapLook { view, hidden: &[], highlight: &[], scale: 8.0 };
+    let large = MapLook { view, hidden: &[], highlight: &[], scale: 8.0, ground: None };
     let pixmap = draw_map(&projected, &styles, &large, &theme, &mut fonts, 1920, 1080);
     assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
 }
@@ -754,14 +754,14 @@ fn many_view_covering_polygons_stay_within_the_mask_budget() {
     let mut fonts = Fonts::bundled_only();
 
     // At 1080p each polygon's fill and outline would be a mask as large as the frame.
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0 };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: None };
     let (_, peak) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (1920, 1080), MAP_MASK_BUDGET);
     assert!(peak > 0, "masks were made");
     assert!(peak <= MAP_MASK_BUDGET, "{peak} bytes of masks held at once");
 
     // What's laid past the budget looks as the masks would, within the goldens' sub-pixel
     // difference: drawn small, with no budget and with one.
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5 };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5, ground: None };
     let (unbounded, _) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (480, 270), usize::MAX);
     let (bounded, peak) = draw_map_within(&projected, &styles, &look, &theme, &mut fonts, (480, 270), 4 << 20);
     assert!(peak <= 4 << 20, "{peak}");
@@ -832,7 +832,7 @@ fn a_million_points_stay_within_the_point_budget() {
     let theme = Theme::default();
     let mut fonts = Fonts::bundled_only();
     let (projected, styles, view) = scattered_points(1_000_000, &theme);
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0 };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: None };
     let (pixmap, (_, peak)) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (1920, 1080), (MAP_MASK_BUDGET, MAP_POINT_BUDGET));
     assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
     assert!(peak > 0, "the points' places were held");
@@ -841,7 +841,7 @@ fn a_million_points_stay_within_the_point_budget() {
 
     // Past the budget, points are drawn just as within it.
     let (projected, styles, view) = scattered_points(20_000, &theme);
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5 };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 0.5, ground: None };
     let (unbounded, _) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (480, 270), (MAP_MASK_BUDGET, usize::MAX));
     let (bounded, (_, peak)) = draw_map_holding(&projected, &styles, &look, &theme, &mut fonts, (480, 270), (MAP_MASK_BUDGET, 64 << 10));
     assert!(peak <= 64 << 10, "{peak}");

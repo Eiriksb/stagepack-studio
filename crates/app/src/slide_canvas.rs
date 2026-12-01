@@ -995,7 +995,7 @@ impl SlideCanvas {
                 let moved = crate::map_view::moved_frame(on.rect, drawn, view)?;
                 Some((moved, moved != on.rect))
             });
-            let look = MapLook { view, hidden: &over.state.hidden, highlight: &over.state.highlight, scale: frame_scale };
+            let look = MapLook { view, hidden: &over.state.hidden, highlight: &over.state.highlight, scale: frame_scale, ground: None };
             let same = over.asked.as_ref().is_some_and(|asked| {
                 asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
             });

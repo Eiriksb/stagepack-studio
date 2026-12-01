@@ -6,6 +6,7 @@ use toolkit::Color;
 
 use crate::{Basemap, MapOn, Rect, StyleAttrs};
 
+mod basemap;
 mod data;
 mod draw;
 mod mvt;
@@ -15,12 +16,13 @@ mod style;
 mod tiles;
 mod view;
 
+pub use basemap::{BasemapStyle, Ground, MAP_ATTRIBUTION, basemap_name, basemap_style, map_attribution};
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 pub use pool::set_map_draw_threads;
 pub use mvt::{TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile};
 pub use pmtiles::{MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves};
 pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_changed, tiles_seen};
-pub use draw::{MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, panel_lines, panel_place};
+pub use draw::{GroundLabel, LabelsPlaced, MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, map_labels_placed, panel_lines, panel_place};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;
 pub use view::{MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_WORLD, MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon};
@@ -96,8 +98,6 @@ pub const MAP_VIEWS_UNREAD: &str = "Some of this map's views can't be read, or t
 pub const MAP_VIEW_UNREAD: &str = "This map's center, zoom, tilt or turn can't be read, so it starts by showing all its data.";
 /// What a map tilted above 0 says: it's drawn flat for now.
 pub const MAP_TILT_LATER: &str = "Tilted maps come in a later version, so this map is drawn flat.";
-/// What a map with a background map says: it has a plain background for now.
-pub const MAP_BASEMAP_LATER: &str = "Background maps come in a later version, so this map shows a plain background.";
 
 /// What a button on a map says when it asks for something a map doesn't do.
 pub const MAP_BUTTON_NO_ACTION: &str = "A map can highlight, fly-to, show, hide or toggle, so this button does nothing.";
@@ -200,7 +200,7 @@ fn number_within(written: &str, low: f64, high: f64) -> Option<f64> {
 
 /// The map the placed tag `tag` shows, where its layer is placed, and what it says of what it
 /// gives, in order: two files of one name, views it leaves out, a starting view it can't read,
-/// a tilt and a background map it can't show yet, and choices it doesn't have. Its files aren't
+/// a tilt it can't show yet, and choices it doesn't have. Its files aren't
 /// read here.
 pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32) -> (MapOn, Vec<String>) {
     let mut said = Vec::new();
@@ -271,9 +271,6 @@ pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32) -> (MapOn, Vec<St
             Basemap::None
         }
     };
-    if basemap != Basemap::None {
-        said.push(MAP_BASEMAP_LATER.to_string());
-    }
     let online = match tag.attr("online").map(|value| (value, value.trim().to_ascii_lowercase())) {
         None => false,
         Some((_, value)) if value == "true" || value.is_empty() => true,

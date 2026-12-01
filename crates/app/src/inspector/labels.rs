@@ -49,7 +49,7 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         "Map",
         &[
             ("src", "Data files", "The data the map shows, 1 to 16 files in the talk's `assets` folder set apart by semicolons: `.geojson`, `.gpx`, or `.csv` with `lat` and `lon` columns. Each file is a layer, named after the file."),
-            ("basemap", "Background map", "The background map: `streets`, `light`, `dark` or `none`. Background maps come in a later version, so for now every map has a plain background."),
+            ("basemap", "Background map", "The background map drawn under the data: `streets`, `light`, `dark` or `none`."),
             ("online", "Load online", "Lets the map load its background map from the internet. It does nothing yet."),
             ("fill", "Fill", "The colour inside every layer's shapes, as `#rrggbb`. A layer's `.style.json` can give its own."),
             ("line", "Line", "The colour of every layer's lines and outlines, as `#rrggbb`."),

@@ -45,6 +45,7 @@ release_tests() {
   # Tests marked "timing; run in release": a whole file's, or single ones.
   echo "stagepack-studio edit_speed *"
   echo "stagepack-studio map_timing *"
+  echo "stagepack-studio basemap_timing *"
   echo "slides-engine text_geometry big_tables_are_read_and_laid_out_quickly"
   echo "slides-video decode decoding_1080p_takes"
 }
