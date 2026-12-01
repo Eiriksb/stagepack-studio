@@ -739,3 +739,71 @@ fn a_40_mb_geojson_is_added_by_insert_and_by_paste() {
     assert!(other.has_file(&path));
     assert_eq!(files_of(&other).len(&path), Some(big.len() as u64));
 }
+
+/// A packed file of background maps of two tiles, written to `at`.
+fn a_pmtiles(at: &Path) {
+    let mut tiles = vec![(slides_engine::TileId { z: 0, x: 0, y: 0 }, vec![1, 2, 3]), (slides_engine::TileId { z: 1, x: 1, y: 0 }, vec![4, 5])].into_iter();
+    let mut bytes = Vec::new();
+    slides_engine::write_pmtiles(&mut tiles, "Bergen", &mut bytes).unwrap();
+    std::fs::write(at, bytes).unwrap();
+}
+
+/// `document` given a working copy in `root` to keep its large files in, as a window does.
+fn keeping_large_files(document: &mut Document, root: &Path) {
+    document.keep_large_files_in(stagepack_studio::recovery::Recovery::new(root.to_path_buf()).for_another_window());
+}
+
+#[test]
+fn a_pmtiles_is_added_as_map_tiles() {
+    assert_eq!(FileKind::MapTiles.folder(), "assets");
+    assert_eq!(FileKind::MapTiles.extensions(), ["pmtiles"]);
+    assert!(FileKind::MapTiles.is_large(), "copied in as a file, never read whole");
+    assert_eq!(FileKind::MapTiles.max_bytes(), slides_engine::MAP_MOST_TILES_FILE);
+    assert_eq!(FileKind::MapTiles.noun(), "background map file");
+    assert_eq!(NotAdded::NotMapTiles.to_string(), "This file isn't packed background maps.");
+    assert!(slides_engine::is_large_kind("assets/basemap.pmtiles"), "a pack stores it as it is");
+
+    let (dir, _folder, mut doc) = talk();
+    keeping_large_files(&mut doc, &dir.path().join("recovery"));
+    let from = dir.path().join("Bergen Harbour.pmtiles");
+    a_pmtiles(&from);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let path = doc.add_large_file(FileKind::MapTiles, "Bergen Harbour.pmtiles", &from, &|_, _| {}, &never).unwrap();
+    assert_eq!(path, "assets/bergen-harbour.pmtiles");
+    let packed = slides_engine::PackedTiles::open(&*files_of(&doc), &path).unwrap();
+    assert_eq!(packed.tile(slides_engine::TileId { z: 1, x: 1, y: 0 }), Some(vec![4, 5]));
+
+    // A file named so that doesn't start as one is refused before a byte of it is copied.
+    for (name, bytes) in [("notes.pmtiles", b"Dear all, this is only a letter.\n".to_vec()), ("empty.pmtiles", Vec::new()), ("old.pmtiles", {
+        let mut old = std::fs::read(&from).unwrap();
+        old[7] = 2;
+        old
+    })] {
+        let at = dir.path().join(name);
+        std::fs::write(&at, bytes).unwrap();
+        let copied = std::cell::Cell::new(0);
+        let refused = doc.add_large_file(FileKind::MapTiles, name, &at, &|done, _| copied.set(done), &never);
+        assert_eq!(refused, Err(NotAdded::NotMapTiles), "{name}");
+        assert_eq!(copied.get(), 0, "{name}: nothing was copied");
+    }
+    // Its bytes aren't added as a small file's are.
+    assert_eq!(doc.add_file(FileKind::MapTiles, "bergen.pmtiles", std::fs::read(&from).unwrap()), Err(NotAdded::NotThatKind));
+}
+
+#[test]
+fn a_pmtiles_over_512_mb_is_not_added() {
+    assert_eq!(NotAdded::MapTilesTooLarge.to_string(), "That background map file is larger than 512 MB, so it wasn't added.");
+    assert_eq!(NotAdded::too_large(FileKind::MapTiles), NotAdded::MapTilesTooLarge);
+    let (dir, _folder, mut doc) = talk();
+    let recovery = dir.path().join("recovery");
+    keeping_large_files(&mut doc, &recovery);
+    let huge = dir.path().join("huge.pmtiles");
+    a_pmtiles(&huge);
+    std::fs::OpenOptions::new().write(true).open(&huge).unwrap().set_len(slides_engine::MAP_MOST_TILES_FILE + 1).unwrap();
+    let copied = std::cell::Cell::new(0);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let refused = doc.add_large_file(FileKind::MapTiles, "huge.pmtiles", &huge, &|done, _| copied.set(done), &never);
+    assert_eq!(refused, Err(NotAdded::MapTilesTooLarge));
+    assert_eq!(copied.get(), 0, "refused before anything is copied");
+    assert!(!recovery.exists() || names_under(&recovery).iter().all(|name| !name.ends_with(".pmtiles")));
+}

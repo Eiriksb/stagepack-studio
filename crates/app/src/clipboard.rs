@@ -497,7 +497,7 @@ fn pasted_file(file: JsonFile) -> Option<PastedFile> {
         }
         FileKind::ComponentBuild => bytes.starts_with(WASM_MAGIC),
         // Carried by where it lies, never as bytes.
-        FileKind::Video | FileKind::Model => false,
+        FileKind::Video | FileKind::Model | FileKind::MapTiles => false,
     };
     let built_from = file
         .built_from

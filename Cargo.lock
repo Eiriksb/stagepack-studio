@@ -7304,6 +7304,7 @@ name = "slides-engine"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "flate2",
  "image",
  "libc",
  "proptest",

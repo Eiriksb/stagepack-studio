@@ -1,4 +1,5 @@
-//! Maps of a talk's own data: GeoJSON, GPX and CSV files in its `assets/` folder.
+//! Maps of a talk's own data: GeoJSON, GPX and CSV files in its `assets/` folder, over a
+//! background map of vector tiles.
 
 use slides_format::Tag;
 use toolkit::Color;
@@ -7,12 +8,18 @@ use crate::{Basemap, MapOn, Rect, StyleAttrs};
 
 mod data;
 mod draw;
+mod mvt;
+mod pmtiles;
 mod pool;
 mod style;
+mod tiles;
 mod view;
 
 pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MapData, MapLayer, Shape, most_geojson_objects_held, read_map_data};
 pub use pool::set_map_draw_threads;
+pub use mvt::{TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile};
+pub use pmtiles::{MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves};
+pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_changed, tiles_seen};
 pub use draw::{MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, panel_lines, panel_place};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
 pub(crate) use style::style_path;

@@ -51,13 +51,16 @@ pub enum FileKind {
     /// A map's GeoJSON or GPX file, held as a chart's data is, though it may be larger. A map's
     /// CSV is [`FileKind::Data`].
     MapData,
+    /// Packed background maps, a PMTiles file, which can be large: it's copied in as a file, as
+    /// a video is.
+    MapTiles,
 }
 
 impl FileKind {
     /// The talk's folder the file goes in.
     pub fn folder(self) -> &'static str {
         match self {
-            FileKind::Picture | FileKind::Data | FileKind::Video | FileKind::Model | FileKind::Recording | FileKind::MapData => "assets",
+            FileKind::Picture | FileKind::Data | FileKind::Video | FileKind::Model | FileKind::Recording | FileKind::MapData | FileKind::MapTiles => "assets",
             FileKind::ComponentSource => "components",
             FileKind::ComponentBuild => "build",
         }
@@ -74,6 +77,7 @@ impl FileKind {
             FileKind::Model => &["glb", "ply"],
             FileKind::Recording => &["cast"],
             FileKind::MapData => &["geojson", "gpx"],
+            FileKind::MapTiles => &["pmtiles"],
         }
     }
 
@@ -83,7 +87,7 @@ impl FileKind {
 
     /// Whether a file of this kind can be large, and so is copied in as a file, never read whole.
     pub fn is_large(self) -> bool {
-        matches!(self, FileKind::Video | FileKind::Model)
+        matches!(self, FileKind::Video | FileKind::Model | FileKind::MapTiles)
     }
 
     /// The largest file of this kind that can be added to a talk: for a kind that can be large,
@@ -94,6 +98,7 @@ impl FileKind {
             FileKind::Video => MAX_VIDEO_BYTES,
             FileKind::Model => MAX_MODEL_BYTES,
             FileKind::MapData => slides_engine::MAP_MOST_BYTES,
+            FileKind::MapTiles => slides_engine::MAP_MOST_TILES_FILE,
             _ => MAX_ADDED_BYTES as u64,
         }
     }
@@ -108,11 +113,12 @@ impl FileKind {
             FileKind::Model => "model",
             FileKind::Recording => "terminal recording",
             FileKind::MapData => "map file",
+            FileKind::MapTiles => "background map file",
         }
     }
 
     /// Every kind, in the order a path's kind is looked for.
-    pub(crate) const ALL: [FileKind; 8] = [
+    pub(crate) const ALL: [FileKind; 9] = [
         FileKind::Picture,
         FileKind::Data,
         FileKind::ComponentSource,
@@ -121,6 +127,7 @@ impl FileKind {
         FileKind::Model,
         FileKind::Recording,
         FileKind::MapData,
+        FileKind::MapTiles,
     ];
 }
 
@@ -202,6 +209,10 @@ pub enum NotAdded {
     NotMapData,
     /// Map data over [`slides_engine::MAP_MOST_BYTES`].
     MapDataTooLarge,
+    /// A file named as packed background maps whose header doesn't say it's one.
+    NotMapTiles,
+    /// Packed background maps over [`slides_engine::MAP_MOST_TILES_FILE`].
+    MapTilesTooLarge,
     /// The disk hasn't room for it, as was seen before anything was copied.
     NoRoom,
     /// The disk filled up while it was copied.
@@ -230,6 +241,8 @@ impl std::fmt::Display for NotAdded {
             NotAdded::NotARecording => "This file isn't a terminal recording.",
             NotAdded::NotMapData => "This file isn't map data.",
             NotAdded::MapDataTooLarge => "That map file is larger than 64 MB, so it wasn't added.",
+            NotAdded::NotMapTiles => "This file isn't packed background maps.",
+            NotAdded::MapTilesTooLarge => "That background map file is larger than 512 MB, so it wasn't added.",
             NotAdded::NoRoom => "There isn't room on the disk for that file, so it wasn't added.",
             NotAdded::RanOutOfRoom => "The disk filled up while that file was copied, so it wasn't added.",
             NotAdded::Changed => "That file changed or went while it was copied, so it wasn't added.",
@@ -246,6 +259,7 @@ impl NotAdded {
             FileKind::Model => NotAdded::ModelTooLarge,
             FileKind::Video => NotAdded::VideoTooLarge,
             FileKind::MapData => NotAdded::MapDataTooLarge,
+            FileKind::MapTiles => NotAdded::MapTilesTooLarge,
             // Not kinds that can be large: only asked of those that can.
             FileKind::Picture | FileKind::Data | FileKind::ComponentSource | FileKind::ComponentBuild | FileKind::Recording => {
                 NotAdded::TooLarge
@@ -368,7 +382,7 @@ fn checked(kind: FileKind, suggested: &str, bytes: Vec<u8>) -> Result<(Vec<u8>, 
         // The engine finds the component's tag in its source: one it can't is no component.
         FileKind::ComponentSource => std::str::from_utf8(&bytes).ok().and_then(slides_components::component_tag).is_some(),
         FileKind::ComponentBuild => bytes.starts_with(WASM_MAGIC),
-        FileKind::Picture | FileKind::Video | FileKind::Model => unreachable!("a picture and a large file are checked above"),
+        FileKind::Picture | FileKind::Video | FileKind::Model | FileKind::MapTiles => unreachable!("a picture and a large file are checked above"),
     };
     if !fits || (kind.is_component() && component_stem(suggested).is_none()) {
         return Err(NotAdded::NotThatKind);

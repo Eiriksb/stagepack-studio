@@ -33,11 +33,11 @@ pub const DEMO_OVER_FILES: &str = "The demo folder has over 1,000 files.";
 pub const DEMO_HOLDS_A_LINK: &str = "The demo folder holds a link, which isn't allowed. Copy the file in instead.";
 
 /// The endings of the kinds of file that can be large, in `assets/`.
-const LARGE_KINDS: [&str; 5] = ["mp4", "m4v", "mov", "glb", "ply"];
+const LARGE_KINDS: [&str; 6] = ["mp4", "m4v", "mov", "glb", "ply", "pmtiles"];
 
-/// Whether `path` is a file of a kind that can be large, a video or a model, which is opened
-/// rather than read and stored in a pack as it is: told by its ending, in `assets/`, or by being
-/// the demo's packed image, `demo/image.tar.zst`.
+/// Whether `path` is a file of a kind that can be large, a video, a model or packed background
+/// maps, which is opened rather than read and stored in a pack as it is: told by its ending, in
+/// `assets/`, or by being the demo's packed image, `demo/image.tar.zst`.
 pub fn is_large_kind(path: &str) -> bool {
     let Some(path) = crate::packed::normalise(path) else {
         return false;

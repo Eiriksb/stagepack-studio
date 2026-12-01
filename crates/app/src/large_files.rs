@@ -260,18 +260,27 @@ fn open_regular(path: &Path) -> Option<std::fs::File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
-/// Whether the file `source` names, to be the talk's file at `path`, starts as a 3D model of the
-/// kind its extension says. Only its first few bytes are read. A file that can't be opened, or a
-/// compressed one in a pack, isn't judged here: the copy finds it changed, or the model's reader
-/// refuses it.
-pub(crate) fn starts_as_model(source: &LargeSource, path: &str) -> bool {
-    let Some((_, ext)) = path.rsplit_once('.') else { return false };
-    let mut head = [0u8; crate::added_files::MODEL_HEAD_BYTES];
+/// Whether the file `source` names, to be the talk's file of `kind` at `path`, starts as a file
+/// of that kind does: a 3D model of the kind its extension says, or packed background maps by
+/// their header. Other kinds aren't judged here. Only its first bytes are read. A file that can't
+/// be opened, or a compressed one in a pack, isn't judged here either: the copy finds it changed,
+/// or the kind's reader refuses it.
+pub(crate) fn starts_as_its_kind(kind: FileKind, source: &LargeSource, path: &str) -> bool {
+    let head_len = match kind {
+        FileKind::Model => crate::added_files::MODEL_HEAD_BYTES,
+        FileKind::MapTiles => slides_engine::PMTILES_HEAD_BYTES,
+        _ => return true,
+    };
+    let fits = |head: &[u8]| match kind {
+        FileKind::MapTiles => slides_engine::pmtiles_head_fits(head),
+        _ => crate::added_files::model_head_fits(path.rsplit_once('.').map_or("", |(_, ext)| ext), head),
+    };
+    let mut head = vec![0u8; head_len];
     let read = match source {
         LargeSource::File(from) => open_regular(from).map(|file| read_head(file, &mut head)),
         LargeSource::InPack { pack, entry } => open_packed(pack).ok().and_then(|files| files.open(entry)).map(|from| read_head(from, &mut head)),
     };
-    read.is_none_or(|got| crate::added_files::model_head_fits(ext, &head[..got]))
+    read.is_none_or(|got| fits(&head[..got]))
 }
 
 /// Reads up to the length of `head` from the start of `from`, and says how much there was.
@@ -849,11 +858,17 @@ impl Seek for HeldReader {
     }
 }
 
-/// The most the pack's `entry` is unpacked to: a 3D model's limit for a model, and for a video
-/// what the pack itself holds a large file to.
+/// The most the pack's `entry` is unpacked to: a 3D model's limit for a model, packed background
+/// maps' for those, and for a video what the pack itself holds a large file to.
 fn most_unpacked(entry: &str) -> u64 {
     let ext = entry.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
-    if FileKind::Model.extensions().contains(&ext.as_str()) { MAX_MODEL_BYTES } else { u64::MAX }
+    if FileKind::Model.extensions().contains(&ext.as_str()) {
+        MAX_MODEL_BYTES
+    } else if FileKind::MapTiles.extensions().contains(&ext.as_str()) {
+        FileKind::MapTiles.max_bytes()
+    } else {
+        u64::MAX
+    }
 }
 
 /// What's written through it, `left` bytes at most: one more is refused, and what's being

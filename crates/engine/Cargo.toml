@@ -33,6 +33,9 @@ quick-xml = "=0.41.0"
 # Rasterising a map's polygons quickly, once a frame, into masks the bands lay. Already built
 # for cosmic-text (through swash), at the version it uses.
 zeno = "=0.3.3"
+# Unzipping vector tiles and the directories of packed background maps, and zipping them when
+# they're packed. Already built for zip (and resvg), with the same features.
+flate2 = "=1.1.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

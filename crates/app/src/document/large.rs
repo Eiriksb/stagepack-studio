@@ -381,9 +381,10 @@ impl LargeCopy {
         let hashing = !candidates.is_empty();
         let total = if hashing { looked.len.saturating_mul(2) } else { looked.len };
         let outcome = (|| {
-            // A model that doesn't start as one does is refused before a byte of it is copied.
-            if kind == FileKind::Model && !large_files::starts_as_model(&source, &path) {
-                return Err(NotAdded::NotAModel);
+            // A model, or packed background maps, that doesn't start as one does is refused
+            // before a byte of it is copied.
+            if !large_files::starts_as_its_kind(kind, &source, &path) {
+                return Err(if kind == FileKind::MapTiles { NotAdded::NotMapTiles } else { NotAdded::NotAModel });
             }
             if hashing {
                 let hash = large_files::hash_source(&source, looked, &Told { progress, before: 0, total }, stop)?;
