@@ -291,13 +291,24 @@ fn fetch_now_looks_in_the_cache_first_and_shares_the_4() {
     fetcher.want(&(0..4).map(|x| TileId { z: 6, x, y: 1 }).collect::<Vec<_>>());
     until("the four held requests", || tiles_asked(&server).len() == 4);
     let asked = server.hits.load(Ordering::SeqCst);
+    let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let now = scope.spawn(|| fetcher.fetch_now(TileId { z: 7, x: 3, y: 3 }, &no_stop()));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(server.hits.load(Ordering::SeqCst), asked, "it waits for one of the four");
-        // A stop is seen while it waits.
-        let stop = AtomicBool::new(true);
-        assert_eq!(fetcher.fetch_now(TileId { z: 7, x: 4, y: 3 }, &stop), Err(NetFailure::Cancelled));
+        // A stop set while another waits is seen within a tick.
+        let stopped = scope.spawn(|| {
+            let result = fetcher.fetch_now(TileId { z: 7, x: 4, y: 3 }, &stop);
+            (result, Instant::now())
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!stopped.is_finished(), "it waits for one of the four");
+        let stopped_at = Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        let (result, ended) = stopped.join().unwrap();
+        assert_eq!(result, Err(NetFailure::Cancelled));
+        assert!(ended.saturating_duration_since(stopped_at) < Duration::from_millis(500), "{:?}", ended - stopped_at);
+        assert_eq!(server.hits.load(Ordering::SeqCst), asked, "the stopped one asked nothing");
         gate.store(true, Ordering::SeqCst);
         assert_eq!(now.join().unwrap().unwrap(), format!("{:?}", TileId { z: 7, x: 3, y: 3 }).into_bytes());
     });
@@ -567,7 +578,7 @@ fn three_failures_in_a_row_say_unreachable_until_one_works() {
     let failing: Vec<TileId> = (0..3).map(|x| TileId { z: 9, x, y: 4 }).collect();
     let server = source_server({
         let failing = failing.clone();
-        move |id, _| failing.contains(&id).then(|| Reply::Fixed(503, Vec::new(), b"busy".to_vec()))
+        move |id, _| failing.contains(&id).then_some(Reply::Close)
     });
     let (_folder, cache) = scratch_cache();
     let fetcher = Fetcher::in_cache(cache.clone());
@@ -597,4 +608,43 @@ fn three_failures_in_a_row_say_unreachable_until_one_works() {
     }
     assert!(gone.unreachable());
     drop(server);
+}
+
+#[test]
+fn answers_that_are_not_tiles_do_not_say_unreachable() {
+    let _one = one_at_a_time();
+    let closing: Vec<TileId> = (0..3).map(|x| TileId { z: 9, x, y: 6 }).collect();
+    let missing: Vec<TileId> = (0..3).map(|x| TileId { z: 9, x, y: 5 }).collect();
+    let server = source_server({
+        let (closing, missing) = (closing.clone(), missing.clone());
+        move |id, _| {
+            if closing.contains(&id) {
+                Some(Reply::Close)
+            } else if missing.contains(&id) {
+                Some(Reply::Fixed(404, Vec::new(), b"Not Found".to_vec()))
+            } else {
+                None
+            }
+        }
+    });
+    let (_folder, cache) = scratch_cache();
+    let fetcher = Fetcher::in_cache(cache.clone());
+    // Three 404s in a row: the source answered each time.
+    for id in &missing {
+        fetcher.want(&[*id]);
+        fetcher.wait_idle_for_tests();
+    }
+    assert!(!fetcher.unreachable());
+    assert_eq!(tiles_asked(&server).len(), 3);
+    // Two with no answer, then a 404: the answer ends the run.
+    for id in &closing[..2] {
+        fetcher.want(&[*id]);
+        fetcher.wait_idle_for_tests();
+    }
+    assert!(!fetcher.unreachable());
+    assert_eq!(fetcher.fetch_now(TileId { z: 9, x: 7, y: 5 }, &no_stop()), Err(NetFailure::Status(404)));
+    fetcher.want(&closing[2..]);
+    fetcher.wait_idle_for_tests();
+    assert_eq!(tiles_asked(&server).len(), 3 + 3 + 1);
+    assert!(!fetcher.unreachable(), "only one without an answer since the last answer");
 }

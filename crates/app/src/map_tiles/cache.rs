@@ -39,6 +39,9 @@ struct State {
     misses: HashSet<TileId>,
     /// The bytes of tiles here, of every version, once they've been counted.
     held: Option<u64>,
+    /// How many tiles have been put: a miss found while one was put isn't remembered, since the
+    /// tile may have landed after it was looked for.
+    puts: u64,
 }
 
 impl DiskCache {
@@ -112,6 +115,7 @@ impl DiskCache {
             if state.version.as_deref() == Some(version.as_str()) {
                 state.misses.remove(&id);
             }
+            state.puts += 1;
             match &mut state.held {
                 Some(held) => {
                     *held = (*held + bytes.len() as u64).saturating_sub(was);
@@ -183,6 +187,19 @@ impl DiskCache {
         self.state().held = Some(total);
     }
 
+    /// Remembers the tile `id` of `version` as missing, found so when [`State::puts`] was
+    /// `puts`: unless a tile has been put since, or the version has changed.
+    fn missed(&self, id: TileId, version: &str, puts: u64) {
+        let mut state = self.state();
+        if state.version.as_deref() != Some(version) || state.puts != puts {
+            return;
+        }
+        if state.misses.len() >= MOST_MISSES {
+            state.misses.clear();
+        }
+        state.misses.insert(id);
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -194,23 +211,17 @@ impl TileCache for DiskCache {
     /// as used now.
     fn cached(&self, id: TileId) -> Option<Vec<u8>> {
         let id = id.wrapped();
-        let version = {
+        let (version, puts) = {
             let state = self.state();
             let version = state.version.clone()?;
             if state.misses.contains(&id) {
                 return None;
             }
-            version
+            (version, state.puts)
         };
         let at = self.file_of(&version, id)?;
         let Some(bytes) = read_capped(&at, MAP_MOST_TILE_BYTES) else {
-            let mut state = self.state();
-            if state.version.as_deref() == Some(version.as_str()) {
-                if state.misses.len() >= MOST_MISSES {
-                    state.misses.clear();
-                }
-                state.misses.insert(id);
-            }
+            self.missed(id, &version, puts);
             return None;
         };
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&at) {
@@ -256,4 +267,39 @@ fn make_private_folder(folder: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cache_in(folder: &Path) -> DiskCache {
+        let cache = DiskCache::in_folder(folder.join("map-tiles"), 1 << 20);
+        cache.keep_source(&TileSource { template: "https://tiles.openfreemap.org/planet/v1/{z}/{x}/{y}.pbf".into(), version: "v1".into() }).unwrap();
+        cache
+    }
+
+    #[test]
+    fn a_miss_found_while_the_tile_was_put_is_not_remembered() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = cache_in(folder.path());
+        let id = TileId { z: 3, x: 1, y: 2 };
+        // A frame looks, finds no file, and before it remembers the miss, the tile is put.
+        let looked_at = cache.state().puts;
+        cache.put(id, b"tile").unwrap();
+        cache.missed(id, "v1", looked_at);
+        assert_eq!(cache.cached(id).as_deref(), Some(&b"tile"[..]));
+
+        // A miss with no put between is remembered: the file is no longer looked at.
+        let other = TileId { z: 3, x: 2, y: 2 };
+        assert_eq!(cache.cached(other), None);
+        assert!(cache.state().misses.contains(&other));
+        let file = folder.path().join("map-tiles/v1/3/2/2.mvt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"written by another").unwrap();
+        assert_eq!(cache.cached(other), None);
+        // Until it's put.
+        cache.put(other, b"put").unwrap();
+        assert_eq!(cache.cached(other).as_deref(), Some(&b"put"[..]));
+    }
 }

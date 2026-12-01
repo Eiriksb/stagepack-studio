@@ -28,6 +28,8 @@ pub enum Reply {
     Held(Arc<AtomicBool>, Box<Reply>),
     /// Nothing for `.0`, then `.1`.
     Late(Duration, Box<Reply>),
+    /// The connection closed with no answer at all.
+    Close,
 }
 
 pub fn ok(body: impl Into<Vec<u8>>) -> Reply {
@@ -45,7 +47,9 @@ pub struct Server {
     pub hits: Arc<AtomicUsize>,
     /// The head of each request, as it was sent.
     pub heads: Arc<Mutex<Vec<Vec<String>>>>,
-    /// How many requests are being answered now, and the most there were at once.
+    /// How many requests are being answered now, and the most there were at once. A request is
+    /// counted from when it's taken until just before the last byte of its answer is sent, so
+    /// that a client can never have the whole answer while it's still counted.
     pub open: Arc<AtomicUsize>,
     pub most_open: Arc<AtomicUsize>,
 }
@@ -67,8 +71,14 @@ impl Server {
                 std::thread::spawn(move || {
                     let now = opened.fetch_add(1, Ordering::SeqCst) + 1;
                     most.fetch_max(now, Ordering::SeqCst);
-                    answer(stream, &*reply, &counted, &kept);
-                    opened.fetch_sub(1, Ordering::SeqCst);
+                    let answered = AtomicBool::new(false);
+                    let done = || {
+                        if !answered.swap(true, Ordering::SeqCst) {
+                            opened.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    };
+                    answer(stream, &*reply, &counted, &kept, &done);
+                    done();
                 });
             }
         });
@@ -92,7 +102,8 @@ impl Server {
     }
 }
 
-fn answer(stream: TcpStream, reply: &dyn Fn(&str) -> Reply, hits: &AtomicUsize, heads: &Mutex<Vec<Vec<String>>>) {
+/// Answers the request on `stream`, calling `done` just before the last byte of the answer.
+fn answer(stream: TcpStream, reply: &dyn Fn(&str) -> Reply, hits: &AtomicUsize, heads: &Mutex<Vec<Vec<String>>>, done: &dyn Fn()) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut head = Vec::new();
     loop {
@@ -109,10 +120,10 @@ fn answer(stream: TcpStream, reply: &dyn Fn(&str) -> Reply, hits: &AtomicUsize, 
     hits.fetch_add(1, Ordering::SeqCst);
     let path = head.first().and_then(|line| line.split(' ').nth(1)).unwrap_or("/").to_string();
     heads.lock().unwrap().push(head);
-    send(stream, reply(&path));
+    send(stream, reply(&path), done);
 }
 
-fn send(stream: TcpStream, reply: Reply) {
+fn send(stream: TcpStream, reply: Reply, done: &dyn Fn()) {
     let mut out = stream;
     match reply {
         Reply::Fixed(status, headers, body) => {
@@ -121,8 +132,13 @@ fn send(stream: TcpStream, reply: Reply) {
                 text.push_str(&format!("{name}: {value}\r\n"));
             }
             text.push_str("\r\n");
-            let _ = out.write_all(text.as_bytes());
-            let _ = out.write_all(&body);
+            let mut all = text.into_bytes();
+            all.extend_from_slice(&body);
+            let last = all.pop();
+            let _ = out.write_all(&all);
+            let _ = out.flush();
+            done();
+            let _ = out.write_all(&last.into_iter().collect::<Vec<u8>>());
         }
         Reply::Endless => {
             let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n");
@@ -152,12 +168,13 @@ fn send(stream: TcpStream, reply: Reply) {
             while !gate.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            send(out, *then);
+            send(out, *then, done);
         }
         Reply::Late(wait, then) => {
             std::thread::sleep(wait);
-            send(out, *then);
+            send(out, *then, done);
         }
+        Reply::Close => drop(out),
     }
 }
 

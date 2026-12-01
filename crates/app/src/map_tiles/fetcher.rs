@@ -45,7 +45,8 @@ struct Shared {
     /// The source, once had.
     source: Mutex<Option<TileSource>>,
     failures_in_row: AtomicUsize,
-    started: OnceLock<()>,
+    /// How many of the four threads have started.
+    workers: Mutex<usize>,
     closed: AtomicBool,
 }
 
@@ -89,7 +90,7 @@ impl Fetcher {
                 freed: Condvar::new(),
                 source: Mutex::new(None),
                 failures_in_row: AtomicUsize::new(0),
-                started: OnceLock::new(),
+                workers: Mutex::new(0),
                 closed: AtomicBool::new(false),
             }),
         }
@@ -140,7 +141,8 @@ impl Fetcher {
         fetched
     }
 
-    /// Whether the source has failed 3 times in a row, and not worked since.
+    /// Whether the source couldn't be reached 3 times in a row (no answer, or too slow), and has
+    /// answered since.
     pub fn unreachable(&self) -> bool {
         self.shared.failures_in_row.load(Ordering::SeqCst) >= FAILURES_UNREACHABLE
     }
@@ -161,14 +163,20 @@ impl Fetcher {
         self.shared.queue().waiting.iter().copied().collect()
     }
 
-    /// Starts the four threads, the first time.
+    /// Starts the four threads, or those of them that couldn't be started before: a thread the
+    /// system wouldn't start is said, and tried again at the next [`Self::want`].
     fn start(&self) {
-        self.shared.started.get_or_init(|| {
-            for n in 0..MAP_MOST_REQUESTS {
-                let shared = self.shared.clone();
-                let _ = std::thread::Builder::new().name(format!("map-tiles-{n}")).spawn(move || shared.work());
+        let mut workers = self.shared.workers.lock().unwrap_or_else(PoisonError::into_inner);
+        while *workers < MAP_MOST_REQUESTS {
+            let shared = self.shared.clone();
+            match std::thread::Builder::new().name(format!("map-tiles-{}", *workers)).spawn(move || shared.work()) {
+                Ok(_) => *workers += 1,
+                Err(error) => {
+                    eprintln!("background map tiles: a fetching thread couldn't be started ({error}); {} of {MAP_MOST_REQUESTS} running", *workers);
+                    break;
+                }
             }
-        });
+        }
     }
 }
 
@@ -261,14 +269,18 @@ impl Shared {
         }
     }
 
-    /// Counts `fetched` towards the failures in a row, or ends them.
+    /// Counts `fetched` towards the failures in a row to reach the source, or ends them. Only no
+    /// answer, or one too slow, says the source can't be reached. Any answer says it can, whatever
+    /// it was: a status that isn't 200, a tile too large, or a refusal, which follows an answer
+    /// sending the app on to another host (an address refused before asking is never the
+    /// source's, whose template was checked).
     fn counted(&self, fetched: &Result<Vec<u8>, NetFailure>) {
         match fetched {
-            Ok(_) => self.failures_in_row.store(0, Ordering::SeqCst),
-            Err(NetFailure::Cancelled) => {}
-            Err(_) => {
+            Err(NetFailure::Unreachable | NetFailure::TooSlow) => {
                 self.failures_in_row.fetch_add(1, Ordering::SeqCst);
             }
+            Err(NetFailure::Cancelled) => {}
+            Ok(_) | Err(NetFailure::Status(_) | NetFailure::TooLarge | NetFailure::Refused) => self.failures_in_row.store(0, Ordering::SeqCst),
         }
     }
 
