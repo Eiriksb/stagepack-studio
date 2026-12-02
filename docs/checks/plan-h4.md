@@ -78,3 +78,19 @@ These are the runs of the last task's commit, on 2026-12-02 for the whole suite 
 - Before the release run: run `scripts/cargo-safe.sh test -p xtask --test linux` once on `main`, to confirm that the same 13 *bundle/bin/rustc is missing* failures appear there too, so that they're this machine's and not this branch's.
 
 ## The final review
+
+The final review of the whole branch (b819fc1..64e7cf5) found nothing Critical, two Important problems and seven smaller ones. Five were fixed in one wave (commit 895e6ac), and a scoped re-review found them all addressed and nothing new above a minor:
+
+- **The map's note kept saying "Pack for travel" after a pack.** The note was kept by the talk's text, and packing changes no text. Now it is also kept by how often the talk's files changed, and it is found again when a pack ends or the question is answered.
+- **Every background still was drawn again whenever any tile arrived.** Now a still drawn with all its tiles is kept as it is; only a still that lacked a tile is drawn again when tiles come. A new pack still redraws it, by the file's version.
+- **A live map's packed tiles stopped after a Save in place of a packed talk.** A save now lets go of the live maps' packs and opens them again after it, on every outcome.
+- **A failing TileJSON was asked again for every tile.** Now it waits 60 s and uses the kept source meanwhile.
+- **Dead code**, `TileSource::get`, which would have used the real cache folder, is gone.
+
+Left for later, each small:
+
+- A connection per tile request, with no keep-alive: a 3,000-tile pack makes 3,000 TLS starts.
+- A talk that mentions `basemap` looks at its tiles 10 times a second while it's open, even with nothing to fetch.
+- A complete still could stay stale if a packed talk's `basemap.pmtiles` were rewritten to exactly the same length with other tiles.
+- A show's map read before a *Pack for travel* of a packed talk, then a *Save*, can keep the old pack open (the Windows hand check covers it).
+- The editor's own stills-only tile set isn't let go of during a save in place; it holds the old pack until the new files replace it.
