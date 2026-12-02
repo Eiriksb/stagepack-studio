@@ -53,7 +53,7 @@ These are the runs of the last task's commit, on 2026-12-02 for the whole suite 
 - `scripts/cargo-safe.sh test -p stagepack-studio --features test-hooks --test export --test ai_tool`: export 28 passed, 0 failed, 1 ignored (`cut_the_examples_background`, which writes the example's tiles); ai_tool 34 passed, 0 failed. The two new export tests, `an_export_of_an_online_map_sends_nothing_and_keeps_its_attribution` and `an_export_draws_the_packed_background`, passed the first time they ran: the engine already drew the background and the attribution into a still, and the export never used the fetcher. To show that they can fail, they were run once with the pack taken away and the attribution check turned round, and both failed. The guide's *Maps* example, and `fixtures/map` with its tiles (`the_map_example_checks_clean_with_its_background_packed`), check clean, and say the background isn't packed once the tiles are taken away.
 - `scripts/test-all.sh --quick` (clippy, workspace, components, packaging; the release timing step and the slow packaging tests skipped):
   - clippy: it failed on a duplicated `allow(dead_code)` in the new export test, which was fixed; `scripts/cargo-safe.sh clippy --workspace --all-targets -- -D warnings` then finished clean.
-  - workspace, first pass: 3,354 passed, 14 failed, 72 ignored. 13 of the 14 are `-p xtask --test linux` (install and uninstall), all saying *bundle/bin/rustc is missing* in the package they build; they fail the same way when run alone (2 passed, 13 failed), and nothing in this plan touches xtask, so this looks like the machine's toolchain set-up and not this plan. It needs a look before the release run. The 14th, `a_session_shows_what_the_program_prints` (`live_terminal`), took 30 s under load, and passed when rerun alone (1 passed, 43 s).
+  - workspace, first pass: 3,354 passed, 14 failed, 72 ignored. 13 of the 14 are `-p xtask --test linux` (install and uninstall), all saying *bundle/bin/rustc is missing* in the package they build; they fail the same way when run alone (2 passed, 13 failed), and nothing in this plan touches xtask, and this plan doesn't touch xtask (`git diff --stat d7a5630..HEAD -- crates/xtask` is empty), so they come from this machine's toolchain bundle and not from this branch. It stays an item to look at before the release run. The 14th, `a_session_shows_what_the_program_prints` (`live_terminal`), took 30 s under load, and passed when rerun alone (1 passed, 43 s).
   - components: 3 `slidev_round` tests failed the first time and passed on the rerun alone (load flakes).
   - packaging: the same 13 `xtask` failures.
   - So the summary said *SOME STEPS FAILED*.
@@ -72,6 +72,7 @@ These are the runs of the last task's commit, on 2026-12-02 for the whole suite 
 
 - One `assets/basemap.pmtiles` is made for all of a talk's maps, where the spec names a file for each map. It is the owner's to overrule at review.
 - `tilt` above 0 is still drawn flat, with a notice. H5 adds 3D.
+- The example's `assets/basemap.pmtiles` (4.9 MB, 38 tiles) shouldn't grow.
 - The example's tiles are at zooms 0 to 14 over a small area, so the example's farther views fall back on larger tiles, blurrier, until a real *Pack for travel*.
 
 ## The final review

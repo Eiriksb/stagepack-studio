@@ -737,15 +737,23 @@ fn varies_in(still: &slides_engine::Pixmap, area: (u32, u32, u32, u32)) -> bool 
 /// The tests here share the engine's tile cache and the source's test hook.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A loopback source that counts what it's asked, a scratch cache for tiles, and the app told to
-/// use both. Nothing goes further than this machine.
+/// A loopback source that counts what it's asked, with its tile template pointing back at itself,
+/// so that a tile asked for anywhere reaches it; a scratch cache for tiles; and the app's fetcher
+/// told to use both, as it is in a window whose talk has said yes. Nothing goes further than this
+/// machine.
 fn loopback_source() -> (server::Server, Arc<stagepack_studio::map_tiles::cache::DiskCache>, tempfile::TempDir) {
-    let server = server::Server::start(|path| {
-        if path == "/planet" {
-            return server::ok(r#"{"tilejson":"3.0.0","tiles":["http://127.0.0.1:1/planet/v1/{z}/{x}/{y}.pbf"],"minzoom":0,"maxzoom":14}"#);
+    let base: Arc<std::sync::OnceLock<String>> = Arc::new(std::sync::OnceLock::new());
+    let server = server::Server::start({
+        let base = base.clone();
+        move |path| {
+            if path == "/planet" {
+                let template = format!("{}/planet/v1/{{z}}/{{x}}/{{y}}.pbf", base.get().unwrap());
+                return server::ok(serde_json::to_vec(&serde_json::json!({ "tilejson": "3.0.0", "tiles": [template], "minzoom": 0, "maxzoom": 14 })).unwrap());
+            }
+            server::Reply::Fixed(404, Vec::new(), b"not here".to_vec())
         }
-        server::Reply::Fixed(404, Vec::new(), b"not here".to_vec())
     });
+    base.set(server.base.clone()).unwrap();
     stagepack_studio::map_tiles::source::set_tile_source_for_test(&server.url("/planet"));
     let scratch = tempfile::tempdir().unwrap();
     let cache = Arc::new(stagepack_studio::map_tiles::cache::DiskCache::in_folder(scratch.path().join("map-tiles"), 64 << 20));
@@ -753,28 +761,36 @@ fn loopback_source() -> (server::Server, Arc<stagepack_studio::map_tiles::cache:
     (server, cache, scratch)
 }
 
+/// Whether `still`'s pixels in `area` (x, y, w, h) are the same as `other`'s.
+fn same_in(still: &slides_engine::Pixmap, other: &slides_engine::Pixmap, area: (u32, u32, u32, u32)) -> bool {
+    let (x0, y0, w, h) = area;
+    (y0..y0 + h).all(|y| (x0..x0 + w).all(|x| still.pixel(x, y) == other.pixel(x, y)))
+}
+
 #[test]
 fn an_export_of_an_online_map_sends_nothing_and_keeps_its_attribution() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (server, _cache, _scratch) = loopback_source();
-    // The map has no tiles anywhere: nothing packed, nothing cached, and a source it could ask.
+    // The map has no tiles anywhere: nothing packed, nothing cached. Its source is the counting
+    // server, and the app's fetcher is there to ask it, as in a window whose talk said yes.
     let source = format!("# Map\n\n{ONLINE_MAP}");
     let (_folder, input) = with_background(&source, false);
     let still = map_still(&input);
     let (w, h) = (still.width(), still.height());
-    // The attribution sits bottom-right, on the ground, whether or not there are tiles.
-    assert!(varies_in(&still, (w - 300, h - 24, 294, 18)), "the attribution is drawn");
-    assert!(!varies_in(&still, (4, h - 24, 200, 18)), "and only there: the ground is bare to its left");
+    // The attribution sits bottom-right, and differs from the same map with no background there.
+    let strip = (w - 300, h - 24, 294, 18);
+    let (_folder, none_input) = with_background(&source.replace("basemap=\"light\" ", ""), false);
+    let bare = map_still(&none_input);
+    assert!(!same_in(&still, &bare, strip), "the attribution is drawn, with no tiles");
+    assert!(varies_in(&still, strip), "as text on its box");
+    assert!(!varies_in(&bare, strip), "a map with no background has none");
     for kind in [ExportKind::Pdf, ExportKind::PowerPoint] {
         let (_folder, input) = with_background(&source, false);
         let (_dir, out) = target(&format!("talk.{}", kind.extension()));
         run_export(input, kind, &out).unwrap();
     }
+    stagepack_studio::map_tiles::wait_tiles_idle_for_test();
     assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "an export never asks the source for anything");
-    // The same map with no background has no attribution.
-    let (_folder, input) = with_background(&source.replace("basemap=\"light\" ", ""), false);
-    let bare = map_still(&input);
-    assert!(!varies_in(&bare, (w - 300, h - 24, 294, 18)), "a map with no background has none");
 }
 
 #[test]
@@ -785,8 +801,16 @@ fn an_export_draws_the_packed_background() {
     let (_folder, input) = with_background(&source, true);
     let still = map_still(&input);
     let (w, h) = (still.width(), still.height());
-    // The harbour's water, roads and buildings are in the still's middle, not a flat ground.
-    assert!(varies_in(&still, (w / 4, h / 4, w / 2, h / 2)), "the background is drawn");
+    // The same map with no tiles: the ground, the data and the attribution.
+    let (_folder, unpacked_input) = with_background(&source, false);
+    let unpacked = map_still(&unpacked_input);
+    assert_eq!((unpacked.width(), unpacked.height()), (w, h));
+    // The ground to the left of the data's square (which is by the middle), clear of the
+    // attribution at the bottom right: water, roads and buildings are there only if packed.
+    let ground = (8, 8, w / 4, h - 40);
+    assert!(!varies_in(&unpacked, ground), "with no tiles the ground is flat");
+    assert!(varies_in(&still, ground), "the packed tiles draw water, roads or buildings");
+    assert!(!same_in(&still, &unpacked, ground), "and so differs from the unpacked map");
     let rgb = || still.pixels().iter().flat_map(|pixel| {
         let pixel = pixel.demultiply();
         [pixel.red(), pixel.green(), pixel.blue()]
@@ -804,6 +828,7 @@ fn an_export_draws_the_packed_background() {
     assert_eq!(pictures.len(), 1);
     let pptx_rgb = pictures[0].pixels().flat_map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]);
     assert!(same_colours(pptx_rgb, rgb()), "PowerPoint's picture is the packed background");
+    stagepack_studio::map_tiles::wait_tiles_idle_for_test();
     assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "and nothing was fetched");
 }
 
