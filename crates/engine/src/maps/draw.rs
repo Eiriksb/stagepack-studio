@@ -52,6 +52,7 @@ const PANEL_NAME_MOST_CHARS: usize = 40;
 pub(super) type World = (f64, f64);
 
 /// A feature's shape in world units.
+#[derive(Clone)]
 pub(super) enum Parts {
     Points(Vec<World>),
     Lines(Vec<Vec<World>>),
@@ -61,6 +62,7 @@ pub(super) enum Parts {
 /// A feature projected once: its shape, made continuous across ±180, the world x of its first
 /// vertex, which the whole of it is moved by, its world bounds, where its label goes, and the
 /// text of its label, if its layer's style names a field it has: none of its other fields.
+#[derive(Clone)]
 pub(super) struct Placed {
     pub(super) parts: Parts,
     pub(super) reference: f64,
@@ -109,6 +111,21 @@ impl Projected {
                 layer.features.iter().map(|feature| place(feature, field)).collect()
             })
             .collect();
+        Projected { layers, labels: Mutex::new(LabelsKept::default()), ground_labels: Mutex::new(GroundLabelsKept::default()) }
+    }
+
+    /// The same features with those of `left_out`, as (layer, feature), shapeless and unlabelled,
+    /// each in its place, so that the rest keep their numbers: what a tilted map's ground is drawn
+    /// from, its raised shapes standing on it instead.
+    pub fn without(&self, left_out: &[(usize, usize)]) -> Projected {
+        let mut layers = self.layers.clone();
+        for &(layer, feature) in left_out {
+            if let Some(placed) = layers.get_mut(layer).and_then(|layer| layer.get_mut(feature)) {
+                placed.parts = Parts::Polygons(Vec::new());
+                placed.label = None;
+                placed.label_at = None;
+            }
+        }
         Projected { layers, labels: Mutex::new(LabelsKept::default()), ground_labels: Mutex::new(GroundLabelsKept::default()) }
     }
 

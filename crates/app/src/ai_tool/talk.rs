@@ -68,6 +68,7 @@ fn made(source: String, files: Arc<dyn TalkFiles + Send + Sync>, fonts: Vec<Arc<
     let mut deck = Deck::open(Box::new(files.clone()), fonts_with(fonts), source);
     // Drawn here and now, on this thread, as each slide is laid out.
     deck.draw_models_with(Arc::new(crate::model_view::draw_still));
+    deck.draw_scenes_with(Arc::new(crate::model_view::draw_scene_still));
     OpenTalk { deck, files, place }
 }
 

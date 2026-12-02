@@ -91,6 +91,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
     let mut deck = Deck::open(Box::new(files.clone()), fonts_with(talk_fonts), source);
     // Drawn here and now, on this thread, as each slide is laid out.
     deck.draw_models_with(Arc::new(crate::model_view::draw_still));
+    deck.draw_scenes_with(Arc::new(crate::model_view::draw_scene_still));
     match kind {
         ExportKind::PowerPoint => {
             let PptxOutput { bytes, mut notices } = write_pptx(&mut deck, &files)?;
@@ -456,6 +457,7 @@ fn make_slidev(
     let ExportInput { source, files, talk_fonts } = input;
     let mut deck = Deck::open(Box::new(files.clone()), fonts_with(talk_fonts), source.clone());
     deck.draw_models_with(Arc::new(crate::model_view::draw_still));
+    deck.draw_scenes_with(Arc::new(crate::model_view::draw_scene_still));
     let (baked, frozen) = crate::addons::bake::bake_within(&mut deck, crate::addons::bake::MOST_STEPPED_BYTES, crate::addons::bake::MOST_STEPPED_FILES);
     let title = deck.title().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| {
         let stem = out.file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());

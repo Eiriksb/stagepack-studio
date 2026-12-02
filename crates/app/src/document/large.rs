@@ -608,6 +608,7 @@ impl Document {
         self.deck.make_stills_aside(wanted, measure);
         // A model's still is drawn by the app's drawer, on what makes the stills.
         self.deck.draw_models_with(Arc::new(crate::model_view::draw_still));
+        self.deck.draw_scenes_with(Arc::new(crate::model_view::draw_scene_still));
     }
 
     /// Notes what the talk's files are read from now, for what reads them off the window's thread.

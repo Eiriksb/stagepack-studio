@@ -679,3 +679,40 @@ pub fn fill_clear_with_ground(picture: &Picture, theme: &Theme) -> Pixmap {
     }
     pixmap
 }
+
+/// The tilted view `look` of the map `projected` styled `styles`, in a box `room` slide units
+/// large, drawn `w` by `h` pixels in 3D by `draw`, which the engine is given as it draws no 3D of
+/// its own: its scene built with the shapes `heights` raises, laid on the 2D map of the ground
+/// square round the view's middle with those shapes left out, every pixel the scene leaves clear
+/// filled with the map's ground colour, and the background's attribution, if it has one, upright
+/// in its corner as in 2D. Or why `draw` couldn't draw it. It waits for `draw`, so it's for a
+/// thread other than the window's.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tilted_map(
+    projected: &Projected,
+    styles: &[MapStyle],
+    heights: &Heights,
+    look: &MapLook,
+    room: (f64, f64),
+    theme: &Theme,
+    fonts: &mut crate::Fonts,
+    (w, h): (u32, u32),
+    draw: impl FnOnce(Model, View, u32, u32) -> Result<Picture, slides_model::CantDraw>,
+) -> Result<Pixmap, slides_model::CantDraw> {
+    let ground = ground_view(look.view, room, look.scale);
+    // Which shapes stand up is known once the scene is built: the ground is drawn without them,
+    // and then laid under them.
+    let blank = Pixmap::new(1, 1).expect("a pixel");
+    let mut scene = build_map_scene(projected, styles, heights, look, &ground, &blank, theme);
+    let flat = projected.without(&scene.raised);
+    let ground_look = MapLook { view: ground.view, hidden: look.hidden, highlight: look.highlight, scale: (f64::from(ground.pixels) / positive(ground.side, 1.0)) as f32, ground: look.ground, attribution: false };
+    let picture = super::draw_map(&flat, styles, &ground_look, theme, fonts, ground.pixels, ground.pixels);
+    scene.model.texture = Some(texture_of(&picture));
+    let camera = scene_view(look.view, room, &ground);
+    let drawn = draw(scene.model, camera, w.max(1), h.max(1))?;
+    let mut pixmap = fill_clear_with_ground(&drawn, theme);
+    if let Some(background) = &look.ground {
+        super::draw_map_attribution(&mut pixmap, background, theme, fonts, look.scale);
+    }
+    Ok(pixmap)
+}

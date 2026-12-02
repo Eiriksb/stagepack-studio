@@ -856,6 +856,30 @@ impl Deck {
         self.pictures.draw_models_with(draw);
     }
 
+    /// Draws the stills of the talk's tilted maps in 3D with `draw` from now on: the engine draws
+    /// no 3D of its own. Until it's given something to draw with, or where that can't draw, a
+    /// tilted map's still is drawn flat. With stills made aside, `draw` is called by
+    /// [`StillJob::make`], on whatever thread makes them.
+    pub fn draw_scenes_with(&mut self, draw: crate::DrawScene) {
+        self.pictures.draw_scenes_with(draw);
+    }
+
+    /// How many maps placed on slides `slides`, their stills drawn, are tilted and were drawn
+    /// flat, as nothing could draw them in 3D: for an export to say so. Asked once the slides
+    /// are laid out.
+    pub fn maps_drawn_flat(&mut self, slides: &[usize]) -> usize {
+        let theme = talk_theme(&self.talk);
+        let mut flat = 0;
+        for &index in slides {
+            for map in self.maps(index) {
+                if map.source.is_some() && self.pictures.map_drawn_flat(&map.on, &theme) {
+                    flat += 1;
+                }
+            }
+        }
+        flat
+    }
+
     /// The plain sentence saying why the 3D model at `source` on slide `index` can't be drawn, if
     /// it's a model and its still has been tried and it can't. It's among the slide's notices too.
     pub fn model_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {

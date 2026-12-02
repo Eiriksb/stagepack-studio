@@ -107,6 +107,8 @@ pub struct PictureCache {
     model_stills: HashMap<ModelKey, CachedModelStill>,
     /// What draws a model's still, if anything can: the engine itself can't.
     draw_model: Option<DrawModel>,
+    /// What draws a tilted map's still in 3D, if anything can: without it, it's drawn flat.
+    draw_scene: Option<DrawScene>,
     /// The stills of the talk's maps, each drawn at its starting view and size.
     map_stills: HashMap<MapKey, CachedMapStill>,
     /// The talk's background maps' tiles, once a map with a background has asked for them,
@@ -133,6 +135,7 @@ impl Default for PictureCache {
             aside: None,
             model_stills: HashMap::new(),
             draw_model: None,
+            draw_scene: None,
             map_stills: HashMap::new(),
             map_tiles: None,
             tiles_told: 0,
@@ -182,6 +185,11 @@ pub type MeasureVideo = Arc<dyn Fn(&str) -> Option<(u32, u32)> + Send + Sync>;
 /// whole model and waits for it to be drawn, so it's for a thread other than the window's. The
 /// engine draws no 3D itself: what it's given does.
 pub type DrawModel = Arc<dyn Fn(Box<dyn ReadSeek>, Option<View>, u32, u32) -> Result<slides_model::Picture, CantDraw> + Send + Sync>;
+
+/// Draws the 3D scene of a tilted map, a model already built, seen from a view, into a picture of
+/// the width and height given, or says why it can't. It waits for it to be drawn, so it's for a
+/// thread other than the window's. The engine draws no 3D itself: what it's given does.
+pub type DrawScene = Arc<dyn Fn(slides_model::Model, View, u32, u32) -> Result<slides_model::Picture, CantDraw> + Send + Sync>;
 
 /// A video's or a 3D model's still the deck wants made, which can be made on any thread: see
 /// [`crate::Deck::still_jobs`].
@@ -264,8 +272,8 @@ impl StillJob {
     pub fn make(self, reader: Option<Box<dyn ReadSeek>>) -> MadeStill {
         let still = match &self.model {
             _ if let Some(map) = &self.map => {
-                let (drawn, complete) = map.make();
-                Made::Map(drawn, complete)
+                let (drawn, complete, flat) = map.make();
+                Made::Map(drawn, complete, flat)
             }
             _ if let Some(wanted) = &self.shape => {
                 let shaped: Shaped = wanted.shaped.clone().unwrap_or_else(|| Arc::from(shape(&wanted.laid, wanted.row, &mut wanted.fonts.clone().fonts())));
@@ -287,8 +295,9 @@ enum Made {
     Terminal(TerminalStill),
     /// A recording's screen's text, shaped, and placed in a box.
     Shaped(Shaped, Option<(GridKey, Placed)>),
-    /// A map's starting view, drawn, and whether every tile of its background was at hand.
-    Map(Arc<Pixmap>, bool),
+    /// A map's starting view, drawn, whether every tile of its background was at hand, and
+    /// whether it's tilted and was drawn flat, as nothing could draw it in 3D.
+    Map(Arc<Pixmap>, bool, bool),
 }
 
 /// A still made aside, for [`crate::Deck::take_still`] to take in.
@@ -501,6 +510,8 @@ struct MapKey {
 
 struct CachedMapStill {
     still: MapStill,
+    /// Whether it's tilted and was drawn flat, as nothing could draw it in 3D.
+    flat: bool,
     /// The files it was drawn from, its data files and their style files, and what each was.
     paths: Vec<String>,
     versions: Vec<Option<FileVersion>>,
@@ -522,6 +533,8 @@ pub struct MapStillJob {
     files: Option<Arc<dyn TalkFiles + Send + Sync>>,
     /// The talk's tiles, for a map with a background.
     tiles: Option<MapTiles>,
+    /// What draws it in 3D, if it's tilted and anything can.
+    draw: Option<DrawScene>,
 }
 
 /// A talk's tiles, opened from its files where they're first wanted: on the thread that draws a
@@ -529,15 +542,16 @@ pub struct MapStillJob {
 pub type MapTiles = Arc<std::sync::OnceLock<Arc<crate::TileSet>>>;
 
 impl MapStillJob {
-    /// The still, read from the files it was given and drawn, and whether every tile of its
-    /// background was at hand: for a thread other than the window's.
-    fn make(&self) -> (Arc<Pixmap>, bool) {
+    /// The still, read from the files it was given and drawn, whether every tile of its
+    /// background was at hand, and whether it's tilted and was drawn flat: for a thread other
+    /// than the window's.
+    fn make(&self) -> (Arc<Pixmap>, bool, bool) {
         let mut fonts = self.fonts.clone().fonts();
-        let (drawn, complete) = match &self.files {
+        let (drawn, complete, flat) = match &self.files {
             Some(files) => draw_map_still(self, &**files, &mut fonts),
             None => draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts),
         };
-        (numbered_still(drawn), complete)
+        (numbered_still(drawn), complete, flat)
     }
 }
 
@@ -563,6 +577,11 @@ pub(crate) fn still_number(picture: &Arc<Pixmap>) -> Option<u64> {
     numbers.iter().find(|(held, _)| std::ptr::eq(held.as_ptr(), Arc::as_ptr(picture))).map(|(_, number)| *number)
 }
 
+/// What keys the still of the map `on` in `theme`, but for its box, size and tiles.
+fn map_key_text(on: &MapOn, theme: &Theme) -> String {
+    format!("map {:?} {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, on.basemap, theme)
+}
+
 /// The paths in the talk a map's still is drawn from: each data file, and the style file beside
 /// it, and for a map with a background, the talk's packed tiles.
 fn map_paths(on: &MapOn) -> Vec<String> {
@@ -582,10 +601,12 @@ fn map_versions(paths: &[String], files: &dyn TalkFiles) -> Vec<Option<FileVersi
 }
 
 /// The still `job` wants, its files read from `files` and drawn with `fonts`: the map's starting
-/// view, or, with none, a view fitting all its data. A map that couldn't be drawn shows its ground.
-/// And whether every tile its background asked for was at hand: none was found missing while it
-/// was drawn, by it or anything else drawing from the talk's tiles then.
-fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::Fonts) -> (Pixmap, bool) {
+/// view, or, with none, a view fitting all its data. A tilted view is drawn in 3D by what the job
+/// was given; with nothing, or if that can't draw it for any reason, it's drawn flat, as a map
+/// always shows something. A map that couldn't be drawn shows its ground. And whether every tile
+/// its background asked for was at hand: none was found missing while it was drawn, by it or
+/// anything else drawing from the talk's tiles then; and whether it's tilted and was drawn flat.
+fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::Fonts) -> (Pixmap, bool, bool) {
     STILLS_MADE_HERE.with(|made| made.set(made.get() + 1));
     let (w, h) = job.key.size;
     let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -599,14 +620,26 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         let ground = tiles.as_deref().map(|tiles| crate::Ground { basemap: job.on.basemap, tiles });
         let missed = tiles.as_deref().map(crate::TileSet::missed);
         let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32, ground, attribution: true };
-        let drawn = crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h);
-        (drawn, tiles.as_deref().map(crate::TileSet::missed) == missed)
+        let tilted = view.tilt > 0.0;
+        let in_3d = job.draw.as_ref().filter(|_| tilted).and_then(|draw| {
+            let heights = crate::feature_heights(&data, &styles);
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::draw_tilted_map(&projected, &styles, &heights, &look, room, &job.theme, fonts, (w, h), |model, view, w, h| draw(model, view, w, h))
+            }));
+            // No adapter, the card refusing it, or anything else: it's drawn flat instead.
+            drawn.ok()?.ok()
+        });
+        let (drawn, flat) = match in_3d {
+            Some(drawn) => (drawn, false),
+            None => (crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h), tilted),
+        };
+        (drawn, tiles.as_deref().map(crate::TileSet::missed) == missed, flat)
     }));
     drawn.unwrap_or_else(|_| {
         let mut ground = Pixmap::new(w.max(1), h.max(1)).unwrap_or_else(|| Pixmap::new(1, 1).expect("a pixel"));
         let colour = crate::map_ground(&job.theme);
         ground.fill(tiny_skia::Color::from_rgba8(colour.r, colour.g, colour.b, 255));
-        (ground, false)
+        (ground, false, job.on.start.is_some_and(|view| view.tilt > 0.0))
     })
 }
 
@@ -845,7 +878,7 @@ impl PictureCache {
     pub(crate) fn take_still(&mut self, made: MadeStill) -> Option<String> {
         let MadeStill { path, version, model, shape: shaped_for, map, still, .. } = made;
         match (still, model) {
-            (Made::Map(drawn, all_tiles), _) => {
+            (Made::Map(drawn, all_tiles, flat), _) => {
                 let job = map?;
                 let cached = self.map_stills.get_mut(&job.key)?;
                 if !matches!(cached.still, MapStill::Coming(_)) || cached.versions != job.versions {
@@ -854,6 +887,7 @@ impl PictureCache {
                 let still = MapStill::Drawn(drawn);
                 self.bytes += still.bytes();
                 cached.still = still;
+                cached.flat = flat;
                 // Drawn with every tile at hand, it's kept as the same whatever arrives since.
                 if all_tiles && job.key.tiles.is_some() {
                     let complete = MapKey { tiles: None, ..job.key.clone() };
@@ -924,6 +958,27 @@ impl PictureCache {
         self.model_stills.retain(|_, cached| !matches!(cached.still, ModelStill::Cannot(CantDraw::NoAdapter)));
     }
 
+    /// Draws tilted maps' stills in 3D with `draw` from now on. Those drawn flat, as nothing
+    /// could draw them in 3D, are drawn again when next asked for.
+    pub(crate) fn draw_scenes_with(&mut self, draw: DrawScene) {
+        self.draw_scene = Some(draw);
+        let mut freed = 0;
+        self.map_stills.retain(|_, cached| {
+            if cached.flat {
+                freed += cached.still.bytes();
+            }
+            !cached.flat
+        });
+        self.bytes -= freed;
+    }
+
+    /// Whether the still of the map `on`, in `theme`, has been drawn, tilted, and drawn flat, as
+    /// nothing could draw it in 3D: at any size.
+    pub(crate) fn map_drawn_flat(&self, on: &MapOn, theme: &Theme) -> bool {
+        let text = map_key_text(on, theme);
+        self.map_stills.iter().any(|(key, cached)| key.text == text && cached.flat && matches!(cached.still, MapStill::Drawn(_)))
+    }
+
     /// The still of the model at `path` seen from `view`, written as `view_text`, or framed with
     /// none, drawn `size` pixels: made once for each version of its file, view and size. While
     /// it's made aside, a still of it drawn before at another size shows.
@@ -983,7 +1038,7 @@ impl PictureCache {
     /// and a still of it drawn before at another size shows meanwhile; if the files can't be read
     /// on another thread, it isn't drawn at all. Otherwise it's read and drawn here.
     pub(crate) fn map_still(&mut self, on: &MapOn, room: (f32, f32), size: (u32, u32), theme: &Theme, fonts: &mut crate::Fonts, files: &dyn TalkFiles) -> MapStill {
-        let text = format!("map {:?} {:?} {:?} {:?} {:?}", on.srcs, on.start, on.style, on.basemap, theme);
+        let text = map_key_text(on, theme);
         self.stills_asked.push(text.clone());
         self.asked_for += 1;
         let asked_for = self.asked_for;
@@ -1000,7 +1055,8 @@ impl PictureCache {
         let paths = map_paths(on);
         let versions = map_versions(&paths, files);
         let tiles = background.then(|| self.map_tiles(files));
-        let job = MapStillJob { key: key.clone(), on: on.clone(), room, theme: theme.clone(), versions: versions.clone(), fonts: fonts.seed(), files: None, tiles };
+        let draw = self.draw_scene.clone();
+        let job = MapStillJob { key: key.clone(), on: on.clone(), room, theme: theme.clone(), versions: versions.clone(), fonts: fonts.seed(), files: None, tiles, draw };
         let still = match (&mut self.aside, files.shared()) {
             (Some(aside), Some(shared)) => {
                 // One of the same map still being drawn at another size isn't wanted now, as when
@@ -1037,17 +1093,17 @@ impl PictureCache {
             // No stills made aside, as for an export, which lays its slides out on a thread of
             // its own.
             (None, _) => {
-                let (drawn, all_tiles) = draw_map_still(&job, files, fonts);
+                let (drawn, all_tiles, flat) = draw_map_still(&job, files, fonts);
                 let still = MapStill::Drawn(numbered_still(drawn));
                 self.bytes += still.bytes();
                 let key = if all_tiles { complete } else { key };
-                self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });
+                self.map_stills.insert(key, CachedMapStill { still: still.clone(), flat, paths, versions, last_used: asked_for });
                 self.let_go_of_unused();
                 return still;
             }
         };
         self.bytes += still.bytes();
-        self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });
+        self.map_stills.insert(key, CachedMapStill { still: still.clone(), flat: false, paths, versions, last_used: asked_for });
         self.let_go_of_unused();
         still
     }

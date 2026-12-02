@@ -45,11 +45,11 @@ pub use maps::{
     MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tile_gzipped, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves,
     Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen,
     BasemapStyle, Ground, GroundLabel, LabelsPlaced, MAP_ATTRIBUTION, basemap_name, basemap_style, ground_labels_tried_on_this_thread, map_attribution, map_labels_placed,
-    GroundView, Heights, MAP_GROUND_MOST_SIDE, MAP_GROUND_SPAN, MAP_MOST_HEIGHT_M, MAP_SCENE_MOST_VERTICES, MAP_TOO_MANY_RAISED, MapScene, Picked, build_map_scene, draw_map_attribution, feature_at_tilted, feature_heights, fill_clear_with_ground, ground_point, ground_still_fits, ground_view, scene_view,
+    GroundView, Heights, MAP_GROUND_MOST_SIDE, MAP_GROUND_SPAN, MAP_MOST_HEIGHT_M, MAP_SCENE_MOST_VERTICES, MAP_TOO_MANY_RAISED, MapScene, Picked, build_map_scene, draw_map_attribution, draw_tilted_map, feature_at_tilted, feature_heights, fill_clear_with_ground, ground_point, ground_still_fits, ground_view, scene_view,
 };
 pub use native::*;
 pub use packed::*;
-pub use pictures::{DrawModel, MadeStill, MapStillJob, MapTiles, map_background_packed, map_starting_view, map_still_tiles, MeasureVideo, PictureCache, PictureFormat, stills_decoded_on_this_thread, StillJob, StillWanted, icon_names, icon_preview, picture_as_png, picture_format, recording_bytes};
+pub use pictures::{DrawModel, DrawScene, MadeStill, MapStillJob, MapTiles, map_background_packed, map_starting_view, map_still_tiles, MeasureVideo, PictureCache, PictureFormat, stills_decoded_on_this_thread, StillJob, StillWanted, icon_names, icon_preview, picture_as_png, picture_format, recording_bytes};
 pub use render::*;
 pub use slide::*;
 pub use talk_components::{

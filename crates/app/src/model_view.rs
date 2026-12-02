@@ -230,13 +230,36 @@ pub fn draw_still(reader: Box<dyn slides_engine::ReadSeek>, view: Option<View>, 
         return Err(CantDraw::NoAdapter);
     }
     let reader = Shared(Arc::new(Mutex::new(reader)));
-    let mut again = false;
-    loop {
+    draw_on_card((width, height), || {
         let model = slides_model::read(Box::new(reader.clone()))?;
         let view = view.unwrap_or_else(|| View::framing(&model.facts));
+        Ok((model, view))
+    })
+}
+
+/// Draws `model`, a tilted map's scene, seen from `view`, `width` by `height`, with the app's
+/// drawer: what the deck is given to draw tilted maps' stills with. It waits for the drawer, so
+/// it's for a background task. A scene lost from the card before it's drawn is put on again once;
+/// lost again, it can't be drawn. Once the drawer has been closed, as the app quits, nothing can
+/// draw it.
+pub fn draw_scene_still(model: slides_model::Model, view: View, width: u32, height: u32) -> Result<Picture, CantDraw> {
+    if closed_for_good() {
+        return Err(CantDraw::NoAdapter);
+    }
+    // Kept until it's drawn, to be put on the card again if it's lost there.
+    draw_on_card((width, height), || Ok((model.clone(), view)))
+}
+
+/// Puts the model `model` makes on the app's drawer's card and draws it from the view it gives,
+/// `size` pixels, waiting for the picture. A model lost from the card before it's drawn is made
+/// and put on again once; lost again, it can't be drawn.
+fn draw_on_card(size: (u32, u32), mut model: impl FnMut() -> Result<(slides_model::Model, View), CantDraw>) -> Result<Picture, CantDraw> {
+    let mut again = false;
+    loop {
+        let (model, view) = model()?;
         let Some(drawer) = drawer() else { return Err(CantDraw::NoAdapter) };
         let uploaded = Uploaded::new(drawer, model);
-        match uploaded.draw(view, (width, height)).recv() {
+        match uploaded.draw(view, size).recv() {
             Ok(picture) => return Ok(picture),
             Err(NotDrawn::Cant(why)) => return Err(why),
             Err(NotDrawn::UploadAgain) if !again => again = true,
