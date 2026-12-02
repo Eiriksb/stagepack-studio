@@ -307,3 +307,111 @@ fn a_tilted_still_fetches_nothing() {
     assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "a still and an export never ask the source for anything");
 }
 
+// The owner's look check.
+
+/// Twelve made-up farm buildings between the example's fields, each 4 to 30 m high: a farmhouse,
+/// barns, silos, sheds and a tower, as (name, height in metres, west, south, east, north).
+const FARM_BUILDINGS: [(&str, f64, f64, f64, f64, f64); 12] = [
+    ("Farmhouse", 9.0, 10.7420, 59.9280, 10.7440, 59.9288),
+    ("Big barn", 14.0, 10.7450, 59.9282, 10.7490, 59.9294),
+    ("Small barn", 8.0, 10.7500, 59.9270, 10.7520, 59.9280),
+    ("North silo", 26.0, 10.7462, 59.9298, 10.7468, 59.9301),
+    ("South silo", 22.0, 10.7472, 59.9298, 10.7478, 59.9301),
+    ("Water tower", 30.0, 10.7395, 59.9262, 10.7400, 59.9265),
+    ("Tool shed", 4.0, 10.7410, 59.9268, 10.7418, 59.9272),
+    ("Stable", 7.0, 10.7360, 59.9285, 10.7390, 59.9292),
+    ("Grain store", 12.0, 10.7530, 59.9284, 10.7555, 59.9292),
+    ("Workshop", 6.0, 10.7505, 59.9250, 10.7525, 59.9258),
+    ("Hay loft", 11.0, 10.7340, 59.9262, 10.7360, 59.9272),
+    ("Cottage", 5.0, 10.7435, 59.9245, 10.7448, 59.9251),
+];
+
+/// The farm's buildings as GeoJSON, each a rectangle.
+fn farm_buildings() -> String {
+    let features: Vec<String> = FARM_BUILDINGS
+        .iter()
+        .map(|(name, height, w, s, e, n)| {
+            format!(r#"{{"type":"Feature","properties":{{"name":"{name}","height":{height}}},"geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}}}}"#)
+        })
+        .collect();
+    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+}
+
+/// A talk folder holding the example's farm, its packed background, and the buildings.
+fn farm_folder() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let assets = folder.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map/assets");
+    for name in ["basemap.pmtiles", "fields.geojson", "stops.csv", "stops.style.json", "walk.gpx"] {
+        std::fs::copy(example.join(name), assets.join(name)).unwrap();
+    }
+    std::fs::write(assets.join("buildings.geojson"), farm_buildings()).unwrap();
+    std::fs::write(assets.join("buildings.style.json"), r##"{"fill": "#b5651d", "height": "height", "label": "name"}"##).unwrap();
+    folder
+}
+
+const FARM_SRCS: &str = "assets/fields.geojson;assets/walk.gpx;assets/stops.csv;assets/buildings.geojson";
+/// Where the farm is seen from: by the farmhouse, close in.
+const FARM_VIEW: (f64, f64, f64) = (59.9278, 10.7445, 15.2);
+
+/// Writes stills of the farm, tilted, to the folder `LOOK_CHECK_DIR` names, for the owner to look
+/// at: tilt 30, 45 and 60 at turn 0 and −35 over each background, one flat for each, and one with
+/// the farmhouse highlighted. Run by hand:
+/// `LOOK_CHECK_DIR=… scripts/cargo-safe.sh test -p stagepack-studio --features test-hooks --test map_3d_stills -- --ignored look_check_3d_stills`.
+#[test]
+#[ignore = "writes PNGs for the owner's look check"]
+fn look_check_3d_stills() {
+    let Some(out) = std::env::var_os("LOOK_CHECK_DIR") else {
+        eprintln!("look_check_3d_stills skipped: LOOK_CHECK_DIR isn't set.");
+        return;
+    };
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let Some(_alone) = alone("look_check_3d_stills") else { return };
+    let folder = farm_folder();
+    let (lat, lon, zoom) = FARM_VIEW;
+    let tag = |basemap: &str, turn: f64, tilt: f64| {
+        format!("# Farm\n\n<Map src=\"{FARM_SRCS}\" basemap=\"{basemap}\" center=\"{lat} {lon}\" zoom=\"{zoom}\" turn=\"{turn}\" tilt=\"{tilt}\" x=\"0\" y=\"0\" w=\"1600\" h=\"900\" />\n")
+    };
+    for basemap in ["light", "streets", "dark"] {
+        for turn in [0.0, -35.0] {
+            for tilt in [0.0, 30.0, 45.0, 60.0] {
+                if tilt == 0.0 && turn != 0.0 {
+                    continue;
+                }
+                let mut deck = deck(&tag(basemap, turn, tilt), folder.path(), true);
+                let still = still_of(&mut deck);
+                assert_eq!(deck.maps_drawn_flat(&[0]), 0, "drawn in 3D");
+                let name = format!("farm-{basemap}-turn{}-tilt{}.png", turn as i32, tilt as i32);
+                std::fs::write(out.join(&name), still.encode_png().unwrap()).unwrap();
+            }
+        }
+    }
+    // The farmhouse highlighted, lit in the accent.
+    let files = FolderFiles::new(folder.path().to_path_buf());
+    let theme = Theme::default();
+    let view = MapView { lat, lon, zoom, turn: -35.0, tilt: 45.0 };
+    let on = slides_engine::MapOn {
+        srcs: FARM_SRCS.split(';').map(str::to_string).collect(),
+        start: Some(view),
+        views: Vec::new(),
+        basemap: slides_engine::Basemap::Light,
+        online: false,
+        style: slides_engine::StyleAttrs::default(),
+        rect: slides_engine::Rect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 },
+        rotate: 0.0,
+    };
+    let data = slides_engine::read_map_data(&files, &on.srcs);
+    let (styles, _) = slides_engine::layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let heights = slides_engine::feature_heights(&data, &styles);
+    let farmhouse = (3, 0);
+    assert_eq!(heights.of(farmhouse), Some(9.0), "the farmhouse is raised");
+    let tiles = slides_engine::TileSet::for_talk(&files).0;
+    let ground = Some(slides_engine::Ground { basemap: slides_engine::Basemap::Light, tiles: &tiles });
+    let look = MapLook { view, hidden: &[], highlight: &[farmhouse], scale: 1.0, ground, attribution: true };
+    let mut fonts = Fonts::bundled_only();
+    let lit = slides_engine::draw_tilted_map(&projected, &styles, &heights, &look, (1600.0, 900.0), &theme, &mut fonts, (1600, 900), model_view::draw_scene_still).unwrap();
+    std::fs::write(out.join("farm-light-turn-35-tilt45-highlight.png"), lit.encode_png().unwrap()).unwrap();
+}
