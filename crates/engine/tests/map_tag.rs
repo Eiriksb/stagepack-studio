@@ -118,10 +118,10 @@ fn a_bad_center_is_a_notice_and_the_map_fits_its_data() {
 }
 
 #[test]
-fn tilt_above_zero_says_its_later_version_notice_and_a_basemap_none() {
+fn tilt_above_zero_says_nothing_and_is_kept() {
     let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" tilt=\"45\" x=\"0\" y=\"0\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
-    assert_eq!(map_on(&mut deck).start.unwrap().tilt, 45.0, "tilt is kept for later");
-    assert_eq!(notices(&mut deck), [MAP_TILT_LATER]);
+    assert_eq!(map_on(&mut deck).start.unwrap().tilt, 45.0, "tilt is kept");
+    assert_eq!(notices(&mut deck), Vec::<String>::new(), "a tilt is a 3D map, with nothing to say");
 
     for basemap in ["streets", "light", "dark"] {
         let mut deck = self::deck(&format!("<Map src=\"assets/places.geojson\" basemap=\"{basemap}\" online=\"true\" x=\"0\" y=\"0\" />\n"), &[("assets/places.geojson", TWO_PLACES)]);

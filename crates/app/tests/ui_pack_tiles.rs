@@ -472,6 +472,83 @@ fn a_pack_needing_3001_tiles_sends_no_request_and_changes_nothing(cx: &mut TestA
     assert!(every_file(into.path()).is_empty());
 }
 
+/// The tiles the rule says a tilted `view` of a box `W` by `H` needs: the ground square, three
+/// times the longer side across, north-up, at its tile zoom and one either side; and every
+/// ancestor. For views at whole zooms.
+fn by_the_ground_rule(views: &[MapView]) -> BTreeSet<TileId> {
+    let side = 3.0 * W.max(H);
+    let mut tiles = BTreeSet::new();
+    for view in views {
+        for step in [-1.0f64, 0.0, 1.0] {
+            let zoom = view.zoom + step;
+            if !(0.0..=14.0).contains(&zoom) {
+                continue;
+            }
+            let at = MapView { zoom, turn: 0.0, tilt: 0.0, ..*view };
+            let across = (side * step.exp2()) as u32;
+            tiles.extend(tiles_seen(at, across, across, 1.0));
+        }
+    }
+    for tile in tiles.clone() {
+        let mut at = tile.parent();
+        while let Some(parent) = at {
+            tiles.insert(parent);
+            at = parent.parent();
+        }
+    }
+    tiles
+}
+
+#[gpui_kit::test]
+fn packing_a_tilted_view_covers_its_ground_square(_cx: &mut TestAppContext) {
+    // A turned and tilted start, and a tilted view to fly to, beside a flat one.
+    let source = map_talk(&format!("{BACKGROUND} turn=\"-35\" tilt=\"45\" views=\"59.92 10.73 12 20 30; 59.94 10.75 14\""));
+    let talk = tempfile::tempdir().unwrap();
+    write_talk(talk.path(), &source, false);
+    let tilted = |lat: f64, lon: f64, zoom: f64, turn: f64, tilt: f64| MapView { lat, lon, zoom, turn, tilt };
+    let ground = by_the_ground_rule(&[tilted(59.93, 10.74, 13.0, -35.0, 45.0), tilted(59.92, 10.73, 12.0, 20.0, 30.0)]);
+    let flat = by_the_rule(&[tilted(59.94, 10.75, 14.0, 0.0, 0.0)]);
+    let expected: BTreeSet<TileId> = ground.union(&flat).copied().collect();
+    let found = tiles_of_talk(talk.path(), &source);
+    assert!(found.iter().copied().collect::<BTreeSet<_>>() == expected, "found {} tiles, the rule says {}", found.len(), expected.len());
+    assert!(found.windows(2).all(|pair| pair[0] < pair[1]), "sorted, each once");
+    // The ground square is larger than the box grown by half.
+    let grown = by_the_rule(&[tilted(59.93, 10.74, 13.0, 0.0, 0.0)]);
+    assert!(ground.len() > grown.len());
+    let files = FolderFiles::new(talk.path().to_path_buf());
+    let maps = {
+        let mut deck = Deck::open(Box::new(FolderFiles::new(talk.path().to_path_buf())), Fonts::bundled_only(), source.clone());
+        stagepack_studio::map_tiles::pack::background_maps(&mut deck)
+    };
+    assert_eq!(needed(&maps, &files).count, expected.len() as u64, "counted, not listed, the same");
+}
+
+#[gpui_kit::test]
+fn a_tilted_view_past_3000_tiles_sends_nothing(cx: &mut TestAppContext) {
+    let around = around();
+    // A flat view needs a few hundred tiles here; tilted views at zoom 14, far apart, need more
+    // than 3,000 for their ground squares.
+    let far: Vec<String> = (0..40).map(|n| format!("{} {} 14 0 45", -60 + (n * 3) % 120, -170 + (n * 37) % 340)).collect();
+    let source = map_talk(&format!("{BACKGROUND} views=\"{}\"", far.join("; ")));
+    let mut all_views = vec![MapView { lat: 59.93, lon: 10.74, zoom: 13.0, turn: 0.0, tilt: 0.0 }];
+    for n in 0..40 {
+        all_views.push(MapView { lat: f64::from(-60 + (n * 3) % 120), lon: f64::from(-170 + (n * 37) % 340), zoom: 14.0, turn: 0.0, tilt: 45.0 });
+    }
+    let expected = by_the_ground_rule(&all_views[1..]).union(&by_the_rule(&all_views[..1])).copied().collect::<BTreeSet<_>>();
+    assert!(expected.len() > 3_000, "{}", expected.len());
+    // The same views flat come to fewer than 3,000: it's the ground squares that are too many.
+    let flat_views: Vec<MapView> = all_views.iter().map(|view| MapView { tilt: 0.0, ..*view }).collect();
+    assert!(by_the_rule(&flat_views).len() <= 3_000, "{}", by_the_rule(&flat_views).len());
+    let typing = open_talk(cx, &around, &source, true);
+    let folder = typing._folder.path().to_path_buf();
+    let before = every_file(&folder);
+    says_yes(cx, &typing);
+    let said = pack(&typing, cx);
+    assert_eq!(said, pack_too_many(expected.len() as u64), "the count is exact");
+    assert_eq!(around.hits(), 0, "no request at all");
+    assert_eq!(every_file(&folder), before, "every file as it was");
+}
+
 #[gpui_kit::test]
 fn crossing_50_mb_stops_and_changes_nothing(cx: &mut TestAppContext) {
     // Every tile a megabyte.

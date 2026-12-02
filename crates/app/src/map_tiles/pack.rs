@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use slides_engine::{
-    Basemap, Deck, FileSource, MAP_ATTRIBUTION, MAP_MOST_TILE_ZOOM, MAP_TILES_FILE, MapOn, MapView, TalkFiles, TileId, TilesBox, tile_gzipped, tile_zoom, tiles_box,
+    Basemap, Deck, FileSource, MAP_ATTRIBUTION, MAP_MOST_TILE_ZOOM, MAP_TILES_FILE, MapOn, TalkFiles, TileId, TilesBox, tile_gzipped, tile_zoom, view_tiles_box,
     write_pmtiles,
 };
 
@@ -116,7 +116,8 @@ pub fn tiles_for(deck: &mut Deck) -> Vec<TileId> {
 
 /// What packing `maps` needs, their data read from `files` for a map whose tag gives no view: so
 /// for a thread that can wait. Each view, the start and every `views` item, is seen at a pixel a
-/// slide unit, its box grown by half its width and height on each side, at its tile zoom and one
+/// slide unit, its box grown by half its width and height on each side (a tilted view's, the
+/// ground square its 3D map is laid on), at its tile zoom and one
 /// either side, held within 0 to 14; and every ancestor of those tiles, down to zoom 0. The count
 /// is worked out from the boxes, never by listing them.
 pub fn needed(maps: &[MapOn], files: &dyn TalkFiles) -> Needed {
@@ -149,11 +150,7 @@ fn boxes_of(maps: &[MapOn], files: &dyn TalkFiles) -> Vec<TilesBox> {
             let view = view.cleaned();
             let zoom = tile_zoom(view.zoom, 1.0);
             for z in zoom.saturating_sub(1)..=(zoom + 1).min(MAP_MOST_TILE_ZOOM) {
-                // The same stretch of the world, seen at a whole zoom of `z`: its box as many
-                // pixels across as that zoom gives it.
-                let grow = (f64::from(z) - view.zoom).exp2();
-                let at_z = MapView { zoom: f64::from(z), ..view };
-                boxes.push(tiles_box(at_z, 2.0 * w * grow, 2.0 * h * grow, 1.0));
+                boxes.push(view_tiles_box(view, (w, h), z));
             }
         }
     }

@@ -22,7 +22,7 @@ pub use data::{Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MA
 pub use pool::set_map_draw_threads;
 pub use mvt::{TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile};
 pub use pmtiles::{MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tile_gzipped, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves};
-pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen};
+pub use tiles::{Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen, view_tiles_box};
 pub use draw::{GroundLabel, LabelsPlaced, MAP_LABEL_SIZE, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MapLook, Projected, draw_map, draw_map_holding, draw_map_attribution, draw_map_within, feature_at, feature_panel, label_boxes, map_ground, map_labels_placed, panel_lines, panel_place};
 pub use scene::{GroundView, Heights, MAP_GROUND_MOST_SIDE, MAP_GROUND_SPAN, MAP_MOST_HEIGHT_M, MAP_SCENE_MOST_VERTICES, MapScene, Picked, build_map_scene, draw_tilted_map, feature_at_tilted, feature_heights, fill_clear_with_ground, ground_point, ground_still_fits, ground_view, scene_view};
 pub use style::{MAP_LINE_WIDTH, MAP_POINT_SIZE, MapStyle, layer_styles};
@@ -104,8 +104,6 @@ pub const MAP_VIEW_UNREAD: &str = "This map's center, zoom, tilt or turn can't b
 /// What a tilted map says when its raised shapes come to more than [`MAP_SCENE_MOST_VERTICES`]
 /// corners: those past it lie flat.
 pub const MAP_TOO_MANY_RAISED: &str = "This map's raised shapes come to more than 3 million corners, so the rest are drawn flat.";
-/// What a map tilted above 0 says: it's drawn flat for now.
-pub const MAP_TILT_LATER: &str = "Tilted maps come in a later version, so this map is drawn flat.";
 
 /// What a button on a map says when it asks for something a map doesn't do.
 pub const MAP_BUTTON_NO_ACTION: &str = "A map can highlight, fly-to, show, hide or toggle, so this button does nothing.";
@@ -263,9 +261,6 @@ pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32) -> (MapOn, Vec<St
     };
     if unread {
         said.push(MAP_VIEW_UNREAD.to_string());
-    }
-    if tilt.is_some_and(|tilt| tilt > 0.0) || views.iter().any(|view| view.tilt > 0.0) {
-        said.push(MAP_TILT_LATER.to_string());
     }
 
     let basemap = match tag.attr("basemap").map(|value| (value, value.trim().to_ascii_lowercase())) {

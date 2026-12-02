@@ -858,3 +858,45 @@ fn the_map_example_checks_clean_with_its_background_packed() {
     let output = run(&["check", talk.to_str().unwrap()], dir.path());
     assert!(text(&output.stdout).contains("This map's background isn't packed, so the show needs the internet for it. Pack for travel to take it along."), "{}", text(&output.stdout));
 }
+
+/// The example's talk, copied into `dir/talk`, its map's tag changed by `edit`.
+fn example_talk(dir: &Path, edit: impl Fn(&str) -> String) -> std::path::PathBuf {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map");
+    std::fs::create_dir_all(dir.join("talk/assets")).unwrap();
+    let slides = std::fs::read_to_string(example.join("slides.md")).unwrap();
+    std::fs::write(dir.join("talk/slides.md"), edit(&slides)).unwrap();
+    for entry in std::fs::read_dir(example.join("assets")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.join("talk/assets").join(entry.file_name())).unwrap();
+    }
+    dir.join("talk")
+}
+
+#[test]
+fn check_says_a_tilted_map_whose_ground_isnt_packed_isnt_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let isnt_packed = "This map's background isn't packed, so the show needs the internet for it. Pack for travel to take it along.";
+    // Flat, the example's pack covers it. Tilted, its ground square is three times as wide, which
+    // the pack doesn't reach.
+    let flat = example_talk(dir.path(), str::to_string);
+    let output = run(&["check", flat.to_str().unwrap()], dir.path());
+    assert!(!text(&output.stdout).contains(isnt_packed), "{}", text(&output.stdout));
+    let tilted = example_talk(&dir.path().join("tilted"), |slides| slides.replace("zoom=\"13.6\"", "zoom=\"13.6\" tilt=\"45\""));
+    let output = run(&["check", tilted.to_str().unwrap()], dir.path());
+    assert!(text(&output.stdout).contains(isnt_packed), "{}", text(&output.stdout));
+}
+
+#[test]
+fn a_tilted_map_says_nothing_of_tilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(talk.join("assets")).unwrap();
+    let places = r#"{"type":"Feature","properties":{"name":"Hilltop"},"geometry":{"type":"Point","coordinates":[10.0,59.0]}}"#;
+    std::fs::write(talk.join("assets/places.geojson"), places).unwrap();
+    let slide = "# A map\n\n<Map src=\"assets/places.geojson\" center=\"59 10\" zoom=\"12\" tilt=\"45\" views=\"59 10 13 20 60\" x=\"0\" y=\"200\" w=\"960\" h=\"540\" />\n";
+    std::fs::write(talk.join("slides.md"), slide).unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(text(&output.stdout).contains("No problems found."), "{}", text(&output.stdout));
+    assert!(!text(&output.stdout).to_lowercase().contains("tilt"), "{}", text(&output.stdout));
+}

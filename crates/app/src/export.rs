@@ -98,6 +98,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let every: Vec<usize> = (0..deck.slide_count()).collect();
             notices.extend(videos_as_pictures(videos_on(&mut deck, &every)));
             notices.extend(models_as_pictures(models_on(&mut deck, &every)));
+            notices.extend(maps_exported_flat(deck.maps_drawn_flat(&every)));
             notices.extend(maps_as_pictures(maps_on(&mut deck, &every)));
             let (recordings, live) = terminals_on(&mut deck, &every);
             notices.extend(terminals_as_screens(recordings));
@@ -110,6 +111,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let videos = videos_on(&mut deck, &shown);
             let models = models_on(&mut deck, &shown);
             let maps = maps_on(&mut deck, &shown);
+            let flat_maps = deck.maps_drawn_flat(&shown);
             let (terminals, live) = terminals_on(&mut deck, &shown);
             let mut notices: Vec<String> = shown
                 .into_iter()
@@ -121,6 +123,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
                 .collect();
             notices.extend(videos_as_pictures(videos));
             notices.extend(models_as_pictures(models));
+            notices.extend(maps_exported_flat(flat_maps));
             notices.extend(maps_as_pictures(maps));
             notices.extend(terminals_as_screens(terminals));
             notices.extend(live_terminals_as_stills(live));
@@ -201,6 +204,16 @@ fn maps_as_pictures(maps: usize) -> Option<String> {
         0 => None,
         1 => Some("1 map was exported as a picture.".to_string()),
         maps => Some(format!("{maps} maps were exported as pictures.")),
+    }
+}
+
+/// What an export says of the tilted `maps` it drew flat, as nothing here could draw them in 3D:
+/// nothing, if there are none.
+fn maps_exported_flat(maps: usize) -> Option<String> {
+    match maps {
+        0 => None,
+        1 => Some("1 tilted map was exported flat, as this computer can't draw 3D.".to_string()),
+        maps => Some(format!("{maps} tilted maps were exported flat, as this computer can't draw 3D.")),
     }
 }
 

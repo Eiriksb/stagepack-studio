@@ -36,14 +36,14 @@ pub use highlight::*;
 pub use layouts::*;
 pub use maps::{
     Bounds, Feature, LonLat, MAP_MOST_BYTES, MAP_MOST_FIELD_BYTES, MAP_MOST_FILES, MAP_MOST_VERTICES, MAP_NO_DATA, MAP_TOO_MANY_FIELDS, MAP_TOO_MANY_FILES, MAP_TOO_MANY_VERTICES,
-    MAP_BACKGROUND_NOT_PACKED, MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_TILT_LATER, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
+    MAP_BACKGROUND_NOT_PACKED, MAP_IN_TEXT, MAP_LAYER_NAMED_TWICE, MAP_MOST_LATITUDE, MAP_MOST_TILT, MAP_MOST_VIEWS, MAP_MOST_ZOOM, MAP_VIEW_UNREAD, MAP_VIEWS_UNREAD, MAP_WORLD,
     MapAim, MapView, MapViewUnread, from_world, map_aim, map_bounds, to_world, unwrap_ring, unwrapped_lon,
     MAP_LABEL_SIZE, MAP_LINE_WIDTH, MAP_MASK_BUDGET, MAP_POINT_BUDGET, MAP_POINT_SIZE, MapLook, MapStyle, Projected, draw_map, draw_map_holding, draw_map_within, feature_at, feature_panel, label_boxes, layer_styles, map_ground, map_style_unread, panel_lines, panel_place,
     MAP_BUTTON_NEEDS_VALUE, MAP_BUTTON_NO_ACTION, MapProblemAsked, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, read_map_action,
     MapData, MapLayer, Shape, map_no_lat_lon, map_not_that_kind, map_outside, map_too_large, most_geojson_objects_held, read_map_data, set_map_draw_threads,
     TileFeature, TileLayer, TileShape, TileUnread, TileValue, VectorTile, read_tile,
     MAP_MOST_TILES_FILE, PMTILES_HEAD_BYTES, PackedTiles, pmtiles_head_fits, tile_gzipped, tiles_too_large, tiles_unread, write_pmtiles, write_pmtiles_in_leaves,
-    Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen,
+    Got, MAP_MOST_TILE_ZOOM, MAP_TILE_MEMORY, MAP_TILES_FILE, TileCache, TileId, TileSet, TilesBox, note_tiles_arrived, set_tile_cache, tile_zoom, tiles_box, tiles_changed, tiles_seen, view_tiles_box,
     BasemapStyle, Ground, GroundLabel, LabelsPlaced, MAP_ATTRIBUTION, basemap_name, basemap_style, ground_labels_tried_on_this_thread, map_attribution, map_labels_placed,
     GroundView, Heights, MAP_GROUND_MOST_SIDE, MAP_GROUND_SPAN, MAP_MOST_HEIGHT_M, MAP_SCENE_MOST_VERTICES, MAP_TOO_MANY_RAISED, MapScene, Picked, build_map_scene, draw_map_attribution, draw_tilted_map, feature_at_tilted, feature_heights, fill_clear_with_ground, ground_point, ground_still_fits, ground_view, scene_view,
 };

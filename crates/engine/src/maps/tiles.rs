@@ -180,6 +180,26 @@ pub fn tiles_box(view: MapView, w: f64, h: f64, scale: f32) -> TilesBox {
     TilesBox { z, west, east, north, south }
 }
 
+/// The box of tiles of zoom `z` that packing and `check` hold a `view` of a box `room` slide units
+/// large to need, at a pixel a slide unit: for a flat view, the box grown by half its width and
+/// height on each side; for a tilted one, the ground square its 3D map is laid on, north-up. Each
+/// is the same stretch of the world seen at a whole zoom of `z`.
+pub fn view_tiles_box(view: MapView, room: (f64, f64), z: u8) -> TilesBox {
+    let view = view.cleaned();
+    let size = |length: f64| if length.is_finite() { length.max(1.0) } else { 1.0 };
+    let (w, h) = (size(room.0), size(room.1));
+    // The same stretch of the world, seen at a whole zoom of `z`: its box as many pixels across
+    // as that zoom gives it.
+    let grow = (f64::from(z) - view.zoom).exp2();
+    let (across, down, view) = if view.tilt > 0.0 {
+        let ground = super::scene::ground_view(view, (w, h), 1.0);
+        (ground.side, ground.side, ground.view)
+    } else {
+        (2.0 * w, 2.0 * h, view)
+    };
+    tiles_box(MapView { zoom: f64::from(z), ..view }, across * grow, down * grow, 1.0)
+}
+
 /// Where the app keeps the tiles it has fetched: what [`TileSet::get`] looks in after the talk's
 /// own packed tiles. It never waits on the network.
 pub trait TileCache: Send + Sync {

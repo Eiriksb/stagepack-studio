@@ -670,7 +670,15 @@ fn map_room(on: &MapOn) -> (f64, f64) {
 pub fn map_still_tiles(on: &MapOn, files: &dyn TalkFiles) -> Vec<crate::TileId> {
     let room = map_room(on);
     let (w, h) = model_still_size(on.rect.w, on.rect.h);
-    crate::tiles_seen(starting_view(on, files, room), w, h, w as f32 / room.0 as f32)
+    let scale = w as f32 / room.0 as f32;
+    let view = starting_view(on, files, room);
+    if view.cleaned().tilt > 0.0 {
+        // A tilted still is drawn on the ground square, at the pixels it's given.
+        let ground = crate::ground_view(view, room, scale);
+        let per_unit = f64::from(ground.pixels) / ground.side;
+        return crate::tiles_box(ground.view, ground.side, ground.side, per_unit as f32).tiles().collect();
+    }
+    crate::tiles_seen(view, w, h, scale)
 }
 
 /// Whether every tile of the starting view of the map `on`, seen at a pixel a slide unit, is in
@@ -682,6 +690,10 @@ pub fn map_background_packed(on: &MapOn, files: &dyn TalkFiles) -> bool {
     };
     let room = map_room(on);
     let view = starting_view(on, files, room);
+    if view.cleaned().tilt > 0.0 {
+        // A tilted map's tiles are its ground square's, at the zoom pack and the ground share.
+        return crate::view_tiles_box(view, room, crate::tile_zoom(view.cleaned().zoom, 1.0)).tiles().all(|id| packed.covers(id));
+    }
     crate::tiles_seen(view, room.0.round() as u32, room.1.round() as u32, 1.0).into_iter().all(|id| packed.covers(id))
 }
 

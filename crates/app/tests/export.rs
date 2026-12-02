@@ -871,3 +871,68 @@ fn cut_the_examples_background() {
     std::fs::write(example.join("assets/basemap.pmtiles"), &out).unwrap();
     eprintln!("{} of the {} tiles wanted, {} bytes", wanted.iter().filter(|&&id| engine.covers(id)).count(), wanted.len(), out.len());
 }
+
+// Tilted maps, drawn flat where this computer can't draw 3D.
+
+/// The square's map, tilted.
+const TILTED_MAP: &str = "<Map src=\"assets/places.geojson\" center=\"0 0\" zoom=\"3\" tilt=\"45\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n";
+
+/// Runs alone with the app's drawer having no adapter, as a computer that can't draw 3D.
+fn drawing_no_3d() -> DrawingModels {
+    use slides_model::{Drawer, DrawerOptions};
+    let alone = DrawingModels(MODELS_ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let drawer = Drawer::start_with(DrawerOptions { no_adapter: true, ..DrawerOptions::default() });
+    let began = std::time::Instant::now();
+    loop {
+        if let Some(ready) = drawer.ready() {
+            assert!(ready.is_err(), "no adapter, so it can't draw");
+            break;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(60), "the drawer never said whether it can draw");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if let Some(old) = stagepack_studio::model_view::use_drawer(drawer) {
+        assert!(old.join().unwrap(), "the drawer before let go of its device");
+    }
+    alone
+}
+
+#[test]
+fn a_tilted_map_exported_with_no_3d_is_flat_and_says_so() {
+    let _alone = drawing_no_3d();
+    let two = format!("# Map\n\n{TILTED_MAP}\n---\n\n# Again\n\n{TILTED_MAP}{}", ONE_MAP.replace("x=\"100\" y=\"100\"", "x=\"900\" y=\"600\""));
+    let one = format!("# Map\n\n{TILTED_MAP}{}", ONE_MAP.replace("x=\"100\" y=\"100\"", "x=\"900\" y=\"600\""));
+    let flat_only = format!("# Map\n\n{ONE_MAP}");
+    for kind in [ExportKind::PowerPoint, ExportKind::Pdf] {
+        let said = |source: &str| {
+            let (_folder, input) = with_map(source);
+            let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+            run_export(input, kind, &out).unwrap()
+        };
+        let flat = |notices: &[String]| notices.iter().filter(|notice| notice.contains("exported flat")).cloned().collect::<Vec<String>>();
+        let notices = said(&one);
+        assert_eq!(flat(&notices), ["1 tilted map was exported flat, as this computer can't draw 3D."], "{kind:?}: {notices:?}");
+        assert!(notices.iter().any(|notice| notice == "2 maps were exported as pictures."), "{kind:?}: {notices:?}");
+        let notices = said(&two);
+        assert_eq!(flat(&notices), ["2 tilted maps were exported flat, as this computer can't draw 3D."], "{kind:?}: {notices:?}");
+        let notices = said(&flat_only);
+        assert!(flat(&notices).is_empty(), "a flat map isn't counted: {notices:?}");
+        assert!(notices.iter().all(|notice| !notice.contains("tilt")), "{notices:?}");
+    }
+}
+
+#[test]
+fn a_tilted_export_sends_nothing() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _alone = drawing_no_3d();
+    let (server, _cache, _scratch) = loopback_source();
+    let source = format!("# Map\n\n{}", ONLINE_MAP.replace("zoom=\"13\"", "zoom=\"13\" tilt=\"60\" turn=\"-35\""));
+    for kind in [ExportKind::Pdf, ExportKind::PowerPoint] {
+        let (_folder, input) = with_background(&source, false);
+        let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+        let notices = run_export(input, kind, &out).unwrap();
+        assert!(notices.iter().any(|notice| notice == "1 tilted map was exported flat, as this computer can't draw 3D."), "{notices:?}");
+    }
+    stagepack_studio::map_tiles::wait_tiles_idle_for_test();
+    assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "a tilted export never asks the source for anything");
+}
