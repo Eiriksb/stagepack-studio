@@ -100,7 +100,7 @@ const LEFT_OUT: [(&str, &str, &str); 13] = [
     ("Map", "center", "The place in the middle of the map, latitude then longitude in degrees, such as `59.91 10.75`. Without it and `zoom`, the map shows all its data."),
     ("Map", "zoom", "How near the map is, from 0, the whole world, to 20."),
     ("Map", "turn", "Which way is up, in degrees clockwise from north, from -180 to 180."),
-    ("Map", "tilt", "How far the map leans back, from 0 to 60 degrees. Tilted maps come in a later version, so for now it is drawn flat."),
+    ("Map", "tilt", "How far the map leans back, from 0 to 60 degrees. A tilted map is drawn in 3D, its shapes with a height standing up, and in the show a drag turns and tilts it. A computer that can't draw 3D draws it flat."),
     ("Map", "views", "Views to fly to, one for each click, each `latitude longitude zoom`, then a turn and a tilt if wanted, with a semicolon between views. At most 256."),
     ("Terminal", "src", "The terminal recording to play, an asciinema `.cast` file in the talk. It is what shows when the terminal doesn't run, so give one alongside `run`."),
     ("Terminal", "run", "A command to run live in this terminal while presenting, such as `bash`: spaces set its words apart, double quotes group them, and no shell is added. The AI tool never runs it, and the owner of the talk is asked first, each time it's a new command, before anything runs. A terminal needs a `run` or a `src`."),

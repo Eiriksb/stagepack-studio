@@ -224,7 +224,9 @@ fn texture_of(picture: &Pixmap) -> Texture {
 /// it's highlighted, in layer and file order until the next would take the scene past
 /// [`MAP_SCENE_MOST_VERTICES`] corners; the rest lie flat, and the scene says so. A shape that
 /// can't be raised (too few points, all on a line, crossing itself, a hole outside its ring, not
-/// numbers) lies flat too, saying nothing.
+/// numbers) lies flat too, saying nothing. So does one that lies wholly past the skirt: it can't
+/// be seen from any view the ground is used for, and would spend the corners and the precision
+/// of the shapes that can.
 pub fn build_map_scene(projected: &Projected, styles: &[MapStyle], heights: &Heights, look: &MapLook, ground: &GroundView, picture: &Pixmap, theme: &Theme) -> MapScene {
     let view = ground.view.cleaned();
     let k = view.zoom.exp2();
@@ -251,6 +253,9 @@ pub fn build_map_scene(projected: &Projected, styles: &[MapStyle], heights: &Hei
             }
             let shift = view.nearest_copy(placed.reference);
             let place = |(x, y): World| ((x + shift - from.0) * k, (y - from.1) * k);
+            if beyond(polygons, place, reach) {
+                continue;
+            }
             let colour = linear(if look.highlight.contains(&(layer_at, feature_at)) { theme.accent } else { fill });
             let Some(mesh) = raise(polygons, place, top, colour, &mut tessellator) else { continue };
             if held + mesh.positions.len() > MAP_SCENE_MOST_VERTICES {
@@ -271,6 +276,18 @@ pub fn build_map_scene(projected: &Projected, styles: &[MapStyle], heights: &Hei
 
 /// A point in the scene's ground plane, x east and z south.
 type Flat = (f64, f64);
+
+/// Whether all of `polygons`, each point placed in the scene by `place`, lies past `reach` on one
+/// side: wholly beyond the skirt. One with no point that's a number is beyond it too.
+fn beyond(polygons: &[Vec<Vec<World>>], place: impl Fn(World) -> Flat, reach: f64) -> bool {
+    let (mut low, mut high) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for &point in polygons.iter().flatten().flatten() {
+        let (x, z) = place(point);
+        low = (low.0.min(x), low.1.min(z));
+        high = (high.0.max(x), high.1.max(z));
+    }
+    high.0 < -reach || low.0 > reach || high.1 < -reach || low.1 > reach
+}
 
 /// The polygons `polygons` raised `top` scene units in `colour`, each of their points placed in
 /// the scene by `place`: walls round every ring, facing away from the solid, and a top. `None` if
@@ -680,13 +697,69 @@ pub fn fill_clear_with_ground(picture: &Picture, theme: &Theme) -> Pixmap {
     pixmap
 }
 
+/// The scene a tilted view `look` of the map `projected` styled `styles`, in a box `room` slide
+/// units large, is drawn from, and the ground it's laid on: built with the shapes `heights`
+/// raises, on the 2D map of the ground square round the view's middle with those shapes left
+/// out. It's drawn from any view the ground still fits, as [`ground_still_fits`] says, with
+/// [`scene_view`], and the picture finished with [`finish_tilted_frame`]. It takes a while, so
+/// it's for a thread other than the window's.
+#[allow(clippy::too_many_arguments)]
+pub fn tilted_scene(projected: &Projected, styles: &[MapStyle], heights: &Heights, look: &MapLook, room: (f64, f64), theme: &Theme, fonts: &mut crate::Fonts) -> (GroundView, MapScene) {
+    let ground = ground_view(look.view, room, look.scale);
+    // Which shapes stand up is known once the scene is built: the ground is drawn without them,
+    // and then laid under them.
+    let blank = Pixmap::new(1, 1).expect("a pixel");
+    let mut scene = build_map_scene(projected, styles, heights, look, &ground, &blank, theme);
+    let flat = projected.without(&scene.raised);
+    let ground_look = MapLook { view: ground.view, hidden: look.hidden, highlight: look.highlight, scale: (f64::from(ground.pixels) / positive(ground.side, 1.0)) as f32, ground: look.ground, attribution: false };
+    let picture = super::draw_map(&flat, styles, &ground_look, theme, fonts, ground.pixels, ground.pixels);
+    scene.model.texture = Some(texture_of(&picture));
+    (ground, scene)
+}
+
+/// `model`, a tilted map's scene, as it's put on the card: its ground and skirt, and every raised
+/// shape in one mesh after them, as the drawer draws each mesh with a call of its own and a
+/// hundred thousand calls are far slower than one. The drawer splits a mesh too large for the
+/// card's buffers itself. Finding what a click meets wants the shapes one a mesh, as
+/// [`build_map_scene`] gives them, so that's kept apart from this.
+pub fn scene_for_card(mut model: Model) -> Model {
+    if model.meshes.len() <= 3 {
+        return model;
+    }
+    let raised = model.meshes.split_off(2);
+    let mut one = Mesh::default();
+    let corners: usize = raised.iter().map(|mesh| mesh.positions.len()).sum();
+    one.positions.reserve(corners);
+    one.normals.reserve(corners);
+    one.colours.reserve(corners);
+    one.indices.reserve(raised.iter().map(|mesh| mesh.indices.len()).sum());
+    for mesh in raised {
+        let first = one.positions.len() as u32;
+        one.indices.extend(mesh.indices.iter().map(|&i| first + i));
+        one.positions.extend(mesh.positions);
+        one.normals.extend(mesh.normals);
+        one.colours.extend(mesh.colours);
+    }
+    model.meshes.push(one);
+    model
+}
+
+/// The picture `drawn` of a tilted map's scene, as `look` looks at it, finished: every pixel the
+/// scene leaves clear filled with the map's ground colour, and the background's attribution, if
+/// it has one, upright in its corner as in 2D.
+pub fn finish_tilted_frame(drawn: &Picture, look: &MapLook, theme: &Theme, fonts: &mut crate::Fonts) -> Pixmap {
+    let mut pixmap = fill_clear_with_ground(drawn, theme);
+    if let Some(background) = &look.ground {
+        super::draw_map_attribution(&mut pixmap, background, theme, fonts, look.scale);
+    }
+    pixmap
+}
+
 /// The tilted view `look` of the map `projected` styled `styles`, in a box `room` slide units
 /// large, drawn `w` by `h` pixels in 3D by `draw`, which the engine is given as it draws no 3D of
-/// its own: its scene built with the shapes `heights` raises, laid on the 2D map of the ground
-/// square round the view's middle with those shapes left out, every pixel the scene leaves clear
-/// filled with the map's ground colour, and the background's attribution, if it has one, upright
-/// in its corner as in 2D. Or why `draw` couldn't draw it. It waits for `draw`, so it's for a
-/// thread other than the window's.
+/// its own: its scene, as [`tilted_scene`] builds it, seen from the view, and finished as
+/// [`finish_tilted_frame`] finishes it. Or why `draw` couldn't draw it. It waits for `draw`, so
+/// it's for a thread other than the window's.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tilted_map(
     projected: &Projected,
@@ -699,20 +772,8 @@ pub fn draw_tilted_map(
     (w, h): (u32, u32),
     draw: impl FnOnce(Model, View, u32, u32) -> Result<Picture, slides_model::CantDraw>,
 ) -> Result<Pixmap, slides_model::CantDraw> {
-    let ground = ground_view(look.view, room, look.scale);
-    // Which shapes stand up is known once the scene is built: the ground is drawn without them,
-    // and then laid under them.
-    let blank = Pixmap::new(1, 1).expect("a pixel");
-    let mut scene = build_map_scene(projected, styles, heights, look, &ground, &blank, theme);
-    let flat = projected.without(&scene.raised);
-    let ground_look = MapLook { view: ground.view, hidden: look.hidden, highlight: look.highlight, scale: (f64::from(ground.pixels) / positive(ground.side, 1.0)) as f32, ground: look.ground, attribution: false };
-    let picture = super::draw_map(&flat, styles, &ground_look, theme, fonts, ground.pixels, ground.pixels);
-    scene.model.texture = Some(texture_of(&picture));
+    let (ground, scene) = tilted_scene(projected, styles, heights, look, room, theme, fonts);
     let camera = scene_view(look.view, room, &ground);
-    let drawn = draw(scene.model, camera, w.max(1), h.max(1))?;
-    let mut pixmap = fill_clear_with_ground(&drawn, theme);
-    if let Some(background) = &look.ground {
-        super::draw_map_attribution(&mut pixmap, background, theme, fonts, look.scale);
-    }
-    Ok(pixmap)
+    let drawn = draw(scene_for_card(scene.model), camera, w.max(1), h.max(1))?;
+    Ok(finish_tilted_frame(&drawn, look, theme, fonts))
 }

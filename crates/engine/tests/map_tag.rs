@@ -336,3 +336,33 @@ fn a_pan_across_180_keeps_the_data_in_view() {
     let at = in_box(&panned, LonLat { lon: 179.9, lat: 0.0 }, 960.0, 540.0);
     assert!(inside(at, 960.0, 540.0) && near(at.0, 180.0), "the old middle is 300 west: {at:?}");
 }
+
+#[test]
+fn a_tilted_map_with_too_many_raised_corners_says_so() {
+    // 700 made-up round blocks of 1,000 points, each about 5,000 corners raised: more than a
+    // scene holds.
+    let mut features = Vec::new();
+    for at in 0..700 {
+        let (lon, lat) = (10.75 + (at % 30) as f64 * 0.01, 59.91 + (at / 30) as f64 * 0.01);
+        let ring: Vec<String> = (0..=1000)
+            .map(|k| {
+                let turn = (k % 1000) as f64 / 1000.0 * std::f64::consts::TAU;
+                format!("[{:.6},{:.6}]", lon + 0.003 * turn.cos(), lat + 0.003 * turn.sin())
+            })
+            .collect();
+        features.push(format!(r#"{{"type":"Feature","properties":{{"height":20}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}"#, ring.join(",")));
+    }
+    let blocks = format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","));
+    let files: &[(&str, &[u8])] = &[("assets/blocks.geojson", blocks.as_bytes())];
+    let tag = |attrs: &str| format!("<Map src=\"assets/blocks.geojson\" center=\"59.93 10.9\" zoom=\"16\" height=\"height\" {attrs} x=\"0\" y=\"0\" w=\"960\" h=\"540\" />\n");
+    let mut tilted = deck(&tag("tilt=\"45\""), files);
+    let source = map_layer(&mut tilted).source.unwrap();
+    assert_eq!(tilted.map_problem(0, &source), Some(MAP_TOO_MANY_RAISED.to_string()));
+    // A view that's tilted counts as the starting view does; a flat map raises nothing.
+    let mut later = deck(&tag("views=\"59.93 10.9 16 0 30\""), files);
+    let source = map_layer(&mut later).source.unwrap();
+    assert_eq!(later.map_problem(0, &source), Some(MAP_TOO_MANY_RAISED.to_string()));
+    let mut flat = deck(&tag(""), files);
+    let source = map_layer(&mut flat).source.unwrap();
+    assert_eq!(flat.map_problem(0, &source), None);
+}

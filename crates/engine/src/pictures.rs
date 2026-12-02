@@ -676,7 +676,9 @@ pub fn map_still_tiles(on: &MapOn, files: &dyn TalkFiles) -> Vec<crate::TileId> 
         // A tilted still is drawn on the ground square, at the pixels it's given.
         let ground = crate::ground_view(view, room, scale);
         let per_unit = f64::from(ground.pixels) / ground.side;
-        return crate::tiles_box(ground.view, ground.side, ground.side, per_unit as f32).tiles().collect();
+        // The box is given in the ground picture's pixels, as `tiles_box` takes it.
+        let pixels = f64::from(ground.pixels);
+        return crate::tiles_box(ground.view, pixels, pixels, per_unit as f32).tiles().collect();
     }
     crate::tiles_seen(view, w, h, scale)
 }

@@ -1,13 +1,14 @@
-//! A map selected in the editor: moved by hand, a drag panning it and the wheel zooming it as in
-//! the show, drawn by the same [`crate::map_view::MapRunner`], its view written into the talk;
-//! and what's wrong with it said, found off the window's thread.
+//! A map selected in the editor: moved by hand, a drag panning it, or turning and tilting a
+//! tilted one, and the wheel zooming it as in the show, drawn by the same
+//! [`crate::map_view::MapRunner`], in 3D where it's tilted, its view written into the talk; and
+//! what's wrong with it said, found off the window's thread.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 use super::selecting::{PlayingHere, talk_hash};
 use crate::map_tiles::{MAP_TILES_FROM_INTERNET, MAP_TILES_NOT_LOADED, MAP_TILES_NOT_ONLINE, MAP_TILES_UNREACHABLE, TilesAnswer};
-use crate::map_view::{LoadedMap, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box};
+use crate::map_view::{LoadedMap, MAP_DRAWN_FLAT, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box, in_frame};
 use crate::model_view::inside_turned;
 use slides_engine::{MapOn, MapView};
 
@@ -35,12 +36,13 @@ pub(super) struct MapPan {
 pub(super) type MapSaidKey = (Range<usize>, u64, u64);
 
 /// What's found of the map selected, off the window's thread: what's wrong with it, if anything,
-/// and of its background, if it has one, whether it loads it online and whether its starting
-/// view's tiles are all packed.
+/// of its background, if it has one, whether it loads it online and whether its starting view's
+/// tiles are all packed, and whether its starting view or any of its views is tilted.
 #[derive(Clone, Default)]
 pub(crate) struct MapSaid {
     problem: Option<String>,
     background: Option<(bool, bool)>,
+    tilted: bool,
 }
 
 /// The editor's note on a map with a background, `online` or not, `packed` or not, in a talk
@@ -207,6 +209,7 @@ impl SlideEditor {
             pan.panning = true;
         }
         let last = std::mem::replace(&mut pan.last, position);
+        let moved = (f32::from(position.x - last.x), f32::from(position.y - last.y));
         let (Some(from), Some(to)) = (self.slide_units(last, cx), self.slide_units(position, cx)) else { return true };
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let now = cx.background_executor().now();
@@ -214,7 +217,17 @@ impl SlideEditor {
             && let Some(state) = moving.state.as_mut()
             && (dx != 0.0 || dy != 0.0)
         {
-            state.pan(&moving.on, dx, dy, now);
+            // As in the show: a tilted map turns and tilts, or with Shift held pans, the ground
+            // under the pointer staying under it; a flat one pans.
+            match moving.map.as_ref().filter(|_| state.is_tilted(now)) {
+                Some(map) if event.modifiers.shift => {
+                    let (from, size) = in_frame(&moving.on, in_box(&moving.on, from));
+                    let (to, _) = in_frame(&moving.on, in_box(&moving.on, to));
+                    state.pan_tilted(map, from, to, size, now);
+                }
+                Some(_) => state.turn_tilt(moved.0, moved.1, now),
+                None => state.pan(&moving.on, dx, dy, now),
+            }
             self.show_moving(cx);
         }
         true
@@ -235,7 +248,14 @@ impl SlideEditor {
             return false;
         }
         if let Some(state) = moving.state.as_mut() {
-            state.zoom_about(&moving.on, in_box(&moving.on, at), f64::from(lines / WHEEL_LINES_PER_ZOOM), now);
+            let levels = f64::from(lines / WHEEL_LINES_PER_ZOOM);
+            match moving.map.as_ref().filter(|_| state.is_tilted(now)) {
+                Some(map) => {
+                    let (at, size) = in_frame(&moving.on, in_box(&moving.on, at));
+                    state.zoom_about_tilted(map, at, levels, size, now);
+                }
+                None => state.zoom_about(&moving.on, in_box(&moving.on, at), levels, now),
+            }
             self.show_moving(cx);
         }
         true
@@ -266,13 +286,15 @@ impl SlideEditor {
         (key.0 == *source && key.1 == talk_hash(document.source()) && key.2 == document.files_generation()).then_some(said)
     }
 
-    /// What's wrong with the map that's the one thing in `selection`, once that's been found, and
-    /// the note on its background, if it has one that isn't all packed.
+    /// What's wrong with the map that's the one thing in `selection`, once that's been found; that
+    /// it's drawn flat, if it's tilted and the app's drawer has said it can't draw 3D; and the note
+    /// on its background, if it has one that isn't all packed.
     pub(super) fn map_said_known(&self, selection: &selection::Selection, cx: &App) -> Option<String> {
         let said = self.map_found(selection, cx)?;
         let answer = self.document.as_ref()?.read(cx).tiles_answer();
+        let flat = (said.tilted && crate::model_view::cant_draw_3d()).then_some(MAP_DRAWN_FLAT);
         let note = said.background.and_then(|(online, packed)| tiles_note(online, packed, answer, crate::map_tiles::unreachable()));
-        let parts: Vec<&str> = said.problem.as_deref().into_iter().chain(note).collect();
+        let parts: Vec<&str> = said.problem.as_deref().into_iter().chain(flat).chain(note).collect();
         (!parts.is_empty()).then(|| parts.join(" "))
     }
 
@@ -331,12 +353,13 @@ impl SlideEditor {
             let said = cx
                 .background_spawn(async move {
                     let on = asked.on.clone();
+                    let tilted = on.start.into_iter().chain(on.views.iter().copied()).any(|view| view.cleaned().tilt > 0.0);
                     let problem = catch_unwind(AssertUnwindSafe(|| asked.find(&*files))).ok().flatten();
                     let background = (on.basemap != slides_engine::Basemap::None).then(|| {
                         let packed = catch_unwind(AssertUnwindSafe(|| slides_engine::map_background_packed(&on, &*files))).unwrap_or(false);
                         (on.online, packed)
                     });
-                    MapSaid { problem, background }
+                    MapSaid { problem, background, tilted }
                 })
                 .await;
             this.update(cx, |this, cx| {

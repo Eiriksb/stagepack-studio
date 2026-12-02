@@ -1134,15 +1134,15 @@ impl Document {
 
     /// Writes `view` as the starting view of the map at `source` on the current slide, as one
     /// step: its `center`, `zoom` and `turn`, with as few figures as [`insert::written_map_view`]
-    /// leaves. A `tilt` written is kept as it is; one not written is written only if the view
-    /// has one.
+    /// leaves, and its `tilt` too whenever its turn or its tilt isn't 0. A view neither turned nor
+    /// tilted leaves a `tilt` written as it is.
     pub fn set_map_view(&mut self, source: std::ops::Range<usize>, view: slides_engine::MapView) -> Result<Vec<usize>, EditRefused> {
         let thing = crate::selection::Selected { slide: self.current(), source };
+        slides_format::find_tag(self.talk(), thing.slide, &thing.source).ok_or(EditRefused::CouldNotBeMade)?;
         let view = crate::insert::written_map_view(view);
-        let has_tilt = slides_format::find_tag(self.talk(), thing.slide, &thing.source).ok_or(EditRefused::CouldNotBeMade)?.attr("tilt").is_some();
         let (center, zoom, turn, tilt) = (format!("{} {}", view.lat, view.lon), view.zoom.to_string(), view.turn.to_string(), view.tilt.to_string());
         let mut values = vec![("center", Some(center.as_str())), ("zoom", Some(zoom.as_str())), ("turn", Some(turn.as_str()))];
-        if !has_tilt && view.tilt != 0.0 {
+        if view.turn != 0.0 || view.tilt != 0.0 {
             values.push(("tilt", Some(tilt.as_str())));
         }
         self.set_attrs_of(&thing, &values)
@@ -1150,11 +1150,13 @@ impl Document {
 
     /// Adds `view` to the views of the map at `source` on the current slide, after those it has,
     /// as one step: only its `views` changes, what's written there staying as it was, with `; `
-    /// and the view after it, as [`insert::written_map_view`] writes it. One with as many as a
-    /// map can have takes no more.
+    /// and the view after it, as [`insert::written_map_view`] writes it, its turn and its tilt
+    /// both written whenever either isn't 0. One with as many as a map can have takes no more.
     pub fn add_map_view(&mut self, source: std::ops::Range<usize>, view: slides_engine::MapView) -> Result<Vec<usize>, EditRefused> {
         let thing = crate::selection::Selected { slide: self.current(), source };
         let view = crate::insert::written_map_view(view);
+        // Adding nothing makes a minus nothing plain nothing.
+        let view = if view.turn != 0.0 || view.tilt != 0.0 { format!("{} {} {} {} {}", view.lat + 0.0, view.lon + 0.0, view.zoom + 0.0, view.turn + 0.0, view.tilt + 0.0) } else { view.to_string() };
         let written = slides_format::find_tag(self.talk(), thing.slide, &thing.source)
             .ok_or(EditRefused::CouldNotBeMade)?
             .attr("views")
@@ -1165,7 +1167,7 @@ impl Document {
         }
         let kept = written.trim_end();
         let added = match kept.chars().last() {
-            None => view.to_string(),
+            None => view,
             Some(';' | ',') => format!("{kept} {view}"),
             Some(_) => format!("{kept}; {view}"),
         };

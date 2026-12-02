@@ -927,6 +927,12 @@ impl SlideCanvas {
         Some(over.frame_at.map_or(over.map.on.rect, |(at, _)| at))
     }
 
+    /// Whether any map drawn here waits for a frame it asked for.
+    #[doc(hidden)]
+    pub fn map_waiting_for_tests(&self) -> bool {
+        self.maps.iter().any(|over| over.runner.waiting())
+    }
+
     /// Whether any map drawn here wants the window to draw again soon: flying, or waiting for a
     /// frame or a panel.
     #[doc(hidden)]
@@ -1030,7 +1036,8 @@ impl SlideCanvas {
             }
             tiles_wanted |= over.fetch && over.runner.lacks_tiles();
             let panel_coming = over.panel_wanted.is_some() && over.panel.is_none();
-            wanted |= over.state.is_moving(now) || over.runner.waiting() || panel_coming;
+            // A tilted map's scene being built sends a frame once it's on the card, unasked.
+            wanted |= over.state.is_moving(now) || over.runner.waiting() || over.runner.building() || panel_coming;
         }
         self.maps_wanted = wanted;
         if wanted {

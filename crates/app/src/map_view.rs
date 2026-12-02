@@ -4,24 +4,28 @@
 //! The window's thread never draws a map: each window's canvas has a [`MapRunner`] for each map on
 //! its slide, asks it for a frame whenever the map's look changes, and takes the newest that has
 //! come each time it draws. Until the first comes, the slide's still of the map shows.
+//!
+//! A tilted map is drawn in 3D: its runner keeps its scene on the app's drawer's card, built on a
+//! thread of its own whenever its ground no longer does for the view, and draws each frame from
+//! the scene it has until the new one is on the card. Where 3D can't be drawn, it's drawn flat.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-#[cfg(feature = "test-hooks")]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use slides_engine::{
-    Basemap, Feature, FontsSeed, Got, Ground, MapTiles, TileId, TileSet, tiles_changed, tiles_seen, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world,
-    layer_styles, map_bounds, picture_layer, read_map_data, to_bgra_frame,
+    Basemap, Feature, Fonts, FontsSeed, Got, Ground, GroundView, Heights, LonLat, MAP_MOST_TILT, MapScene, MapTiles, Picked, TileId, TileSet, feature_at_tilted, feature_heights, finish_tilted_frame, ground_point, ground_still_fits, ground_view, scene_view, tilted_scene, tiles_box, tiles_changed,
+    tiles_seen, to_world, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world, layer_styles, map_bounds, picture_layer,
+    read_map_data, to_bgra_frame,
 };
+use slides_model::NotDrawn;
 use toolkit::Theme;
 
-use crate::model_view::picture_size;
+use crate::model_view::{DEGREES_PER_PIXEL, Uploaded, picture_size};
 use crate::video_player::{Placed, Shown};
 
 /// How long a map takes to fly from one view to the next, in the show.
@@ -30,6 +34,15 @@ pub const MAP_FLIGHT: Duration = Duration::from_secs(1);
 pub const WHEEL_LINES_PER_ZOOM: f32 = 4.0;
 /// How far, in the window's pixels, a press on a map moves before it's a drag that pans it.
 pub const PAN_AFTER_PIXELS: f32 = 4.0;
+/// The least a drag tilts a tilted map, in degrees, so that a drag never lays it flat.
+pub const MAP_DRAG_LEAST_TILT: f64 = 5.0;
+/// What the editor says of a tilted map selected on a computer that can't draw 3D.
+pub const MAP_DRAWN_FLAT: &str = "This computer can't draw 3D maps, so this map is drawn flat.";
+/// The longer side, in pixels, of the frame a tilted map's pointer is placed in to cast its ray:
+/// large enough that rounding the box's shorter side to whole pixels moves nothing.
+const POINTER_FRAME: f64 = 4096.0;
+/// How often a runner whose scene is being built looks to see whether it's done.
+const BUILT_LOOK: Duration = Duration::from_millis(5);
 
 /// What a map in the show keeps while its slide is shown, the same in both windows: where it's
 /// seen from, or flying to, the flight it's on, from where to where and since when, which of its
@@ -113,12 +126,90 @@ impl MapShowState {
         self.panel = None;
     }
 
+    /// Whether it's tilted at `now`, so that it's drawn in 3D, a drag turns and tilts it, and
+    /// Shift-drag and the wheel move it about the ground under the pointer.
+    pub fn is_tilted(&self, now: Instant) -> bool {
+        self.view_at(now).cleaned().tilt > 0.0
+    }
+
+    /// Turns and tilts it, a tilted map, as a drag of `dx` by `dy` window pixels does, the same
+    /// way a drag turns a model. Across, its camera goes round [`DEGREES_PER_PIXEL`] a pixel the
+    /// way a model's camera does; a map's camera turns against its turn, so the turn grows by
+    /// `dx` times that. Down, it's seen from higher, so it tilts less. Its tilt is held within
+    /// [`MAP_DRAG_LEAST_TILT`] and [`MAP_MOST_TILT`], so that a drag never lays it flat. Its
+    /// panel closes, and its highlight stays.
+    pub fn turn_tilt(&mut self, dx: f32, dy: f32, now: Instant) {
+        self.settle(now);
+        let view = self.view.cleaned();
+        let step = f64::from(DEGREES_PER_PIXEL);
+        let turn = view.turn + f64::from(dx) * step;
+        let tilt = (view.tilt - f64::from(dy) * step).clamp(MAP_DRAG_LEAST_TILT, MAP_MOST_TILT);
+        if !(turn.is_finite() && tilt.is_finite()) {
+            return;
+        }
+        self.view = MapView { turn, tilt, ..view }.cleaned();
+        self.panel = None;
+    }
+
+    /// Pans it, a tilted map, as a drag from `from` to `to`, places in a frame `size` pixels large
+    /// showing its box, does: the ground under the pointer at `from` is under it at `to`. A drag
+    /// to or from above the horizon does nothing. Its panel closes, and its highlight stays.
+    pub fn pan_tilted(&mut self, map: &LoadedMap, from: (f32, f32), to: (f32, f32), size: (u32, u32), now: Instant) {
+        self.settle(now);
+        let view = self.view.cleaned();
+        let room = box_size(&map.on);
+        let ground = ground_view(view, room, 1.0);
+        let (Some(was), Some(is)) = (ground_point(view, room, &ground, size.0, size.1, from), ground_point(view, room, &ground, size.0, size.1, to)) else { return };
+        // Moving the camera along the ground moves what it shows the same way: by as much as
+        // keeps the place under `from` under `to`.
+        let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
+        self.view = centred(view, (middle.0 + was.0 - is.0, middle.1 + was.1 - is.1));
+        self.panel = None;
+    }
+
+    /// Zooms it, a tilted map, in by `levels`, out with fewer than none, about `at`, a place in a
+    /// frame `size` pixels large showing its box: the ground under it stays under it, or, with
+    /// the pointer above the horizon, it zooms about its middle. Held within 0 and 20. Its panel
+    /// closes.
+    pub fn zoom_about_tilted(&mut self, map: &LoadedMap, at: (f32, f32), levels: f64, size: (u32, u32), now: Instant) {
+        self.settle(now);
+        let view = self.view.cleaned();
+        let zoom = (view.zoom + levels).clamp(0.0, slides_engine::MAP_MOST_ZOOM);
+        if !zoom.is_finite() || zoom == view.zoom {
+            return;
+        }
+        let room = box_size(&map.on);
+        let zoomed = MapView { zoom, ..view };
+        let under = |view: MapView| ground_point(view, room, &ground_view(view, room, 1.0), size.0, size.1, at);
+        self.view = match (under(view), under(zoomed)) {
+            (Some(was), Some(is)) => {
+                let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
+                centred(zoomed, (middle.0 + was.0 - is.0, middle.1 + was.1 - is.1))
+            }
+            _ => zoomed,
+        };
+        self.panel = None;
+    }
+
     /// Highlights what's at `at`, in slide units from the corner of its box `on`, and opens its
-    /// panel there; or, over nothing, closes its panel and clears its highlight.
+    /// panel there; or, over nothing, closes its panel and clears its highlight. A tilted map
+    /// drawn in 3D finds what's there with a ray, through the scene last put on the card for it:
+    /// a raised shape, or else what lies flat where the ray meets the ground; a ray above the
+    /// horizon meets nothing.
     pub(crate) fn click(&mut self, map: &LoadedMap, at: (f64, f64), now: Instant) {
         let (w, h) = box_size(&map.on);
-        let look = MapLook { view: self.view_at(now), hidden: &self.hidden, highlight: &self.highlight, scale: 1.0, ground: None, attribution: true };
-        let hit = feature_at(&map.projected, &map.styles, &look, w.round() as u32, h.round() as u32, (at.0 as f32, at.1 as f32));
+        let view = self.view_at(now);
+        let look = MapLook { view, hidden: &self.hidden, highlight: &self.highlight, scale: 1.0, ground: None, attribution: true };
+        let hit = match map.picking().filter(|_| view.cleaned().tilt > 0.0) {
+            Some(picking) => {
+                let (at, (fw, fh)) = in_frame(&map.on, at);
+                match feature_at_tilted(&map.projected, &map.styles, &picking.scene, &look, (w, h), &picking.ground, fw, fh, at) {
+                    Picked::Feature(layer, feature) => Some((layer, feature)),
+                    Picked::Nothing | Picked::Sky => None,
+                }
+            }
+            None => feature_at(&map.projected, &map.styles, &look, w.round() as u32, h.round() as u32, (at.0 as f32, at.1 as f32)),
+        };
         match hit {
             Some(hit) => {
                 self.highlight = vec![hit];
@@ -193,6 +284,16 @@ fn box_size(on: &MapOn) -> (f64, f64) {
     (f64::from(on.rect.w.max(1.0)), f64::from(on.rect.h.max(1.0)))
 }
 
+/// The place `at`, in slide units from the corner of the box `on`, in a frame of the box's shape
+/// [`POINTER_FRAME`] pixels on its longer side, and that frame's size: where a tilted map's ray
+/// through the pointer is cast.
+pub(crate) fn in_frame(on: &MapOn, at: (f64, f64)) -> ((f32, f32), (u32, u32)) {
+    let (w, h) = box_size(on);
+    let k = POINTER_FRAME / w.max(h);
+    let side = |length: f64| ((length * k).round() as u32).max(1);
+    (((at.0 * k) as f32, (at.1 * k) as f32), (side(w), side(h)))
+}
+
 /// `(dx, dy)`, on a slide, as it is across a box turned by `rotate` degrees.
 fn unturned(rotate: f32, dx: f32, dy: f32) -> (f32, f32) {
     let (sin, cos) = (-rotate).to_radians().sin_cos();
@@ -207,20 +308,40 @@ pub(crate) fn in_box(on: &MapOn, (x, y): (f32, f32)) -> (f64, f64) {
     (f64::from(dx + rect.w / 2.0), f64::from(dy + rect.h / 2.0))
 }
 
+/// What a click on a tilted map is found with: the newest scene put on the card for it, only the
+/// corners and triangles of its shapes kept, and the ground it's laid on.
+pub(crate) struct Picking {
+    scene: MapScene,
+    ground: GroundView,
+}
+
+impl Picking {
+    /// What's kept of `scene`, laid on `ground`, to find clicks with.
+    fn of(scene: &MapScene, ground: GroundView) -> Picking {
+        let meshes = scene.model.meshes.iter().map(|mesh| slides_model::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone(), ..slides_model::Mesh::default() }).collect();
+        let model = slides_model::Model { meshes, points: None, texture: None, facts: scene.model.facts };
+        Picking { scene: MapScene { model, raised: scene.raised.clone(), notices: Vec::new() }, ground }
+    }
+}
+
 /// A map read for the show: its tag's map, its features' fields for their panels, its data
-/// projected, its layers' styles, the view it starts at, the theme and fonts it's drawn with,
-/// and for a map with a background, the talk's tiles.
+/// projected, its layers' styles, how tall its raised shapes are, the view it starts at, the
+/// theme and fonts it's drawn with, and for a map with a background, the talk's tiles.
 pub struct LoadedMap {
     pub on: MapOn,
     /// Each layer's name, and its features, their shapes left out.
     fields: Vec<(String, Vec<Feature>)>,
     pub projected: Projected,
     pub styles: Vec<MapStyle>,
+    /// How tall each feature is raised when the map is tilted, read once with its data.
+    pub heights: Heights,
     pub start: MapView,
     pub theme: Theme,
     pub fonts: FontsSeed,
     /// The talk's tiles, shared with its stills, for a map with a background.
     pub tiles: Option<Arc<TileSet>>,
+    /// What clicks are found with while it's drawn in 3D.
+    picking: Mutex<Option<Arc<Picking>>>,
 }
 
 impl LoadedMap {
@@ -232,11 +353,21 @@ impl LoadedMap {
         let data = read_map_data(files, &on.srcs);
         let (styles, _) = layer_styles(&on, &data, files, &theme);
         let projected = Projected::new(&data, &styles);
+        let heights = feature_heights(&data, &styles);
         let (w, h) = box_size(&on);
         let fitted = || map_bounds(&data).map(|bounds| MapView::fitting(bounds, w, h));
         let start = on.start.or_else(fitted).unwrap_or(MapView { lat: 0.0, lon: 0.0, zoom: 0.0, turn: 0.0, tilt: 0.0 });
         let tiles = tiles.filter(|_| on.basemap != Basemap::None).map(|tiles| tiles.get_or_init(|| TileSet::for_talk(files).0).clone());
-        LoadedMap { fields: fields_of(data), on, projected, styles, start, theme, fonts, tiles }
+        LoadedMap { fields: fields_of(data), on, projected, styles, heights, start, theme, fonts, tiles, picking: Mutex::new(None) }
+    }
+
+    /// What clicks are found with, while it's drawn in 3D.
+    fn picking(&self) -> Option<Arc<Picking>> {
+        self.picking.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn set_picking(&self, picking: Option<Arc<Picking>>) {
+        *self.picking.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = picking;
     }
 
     /// The background it draws, if it has one.
@@ -311,6 +442,16 @@ static FAIL_NEXT_FRAME: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "test-hooks")]
 static HOLD_FRAMES: AtomicBool = AtomicBool::new(false);
 
+/// Whether a test holds back the scenes of tilted maps being built, as a slow computer would.
+#[cfg(feature = "test-hooks")]
+static HOLD_BUILDS: AtomicBool = AtomicBool::new(false);
+
+/// Holds back the building of every tilted map's scene, once asked for, until let go of.
+#[cfg(feature = "test-hooks")]
+pub fn hold_builds_for_tests(held: bool) {
+    HOLD_BUILDS.store(held, Ordering::SeqCst);
+}
+
 /// Has the next frame any runner draws fail, as a draw that panics would.
 #[cfg(feature = "test-hooks")]
 pub fn fail_next_frame_for_tests() {
@@ -382,6 +523,8 @@ pub struct MapRunner {
     /// For the newest frame that came, if tiles of its background were missing as it was drawn,
     /// what [`tiles_changed`] was then.
     missing: Option<u64>,
+    /// Whether its thread is building a tilted map's scene.
+    building: Arc<AtomicBool>,
 }
 
 impl MapRunner {
@@ -389,11 +532,19 @@ impl MapRunner {
     pub fn new(map: Arc<LoadedMap>) -> MapRunner {
         let (asks, asked) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
+        let building = Arc::new(AtomicBool::new(false));
+        let three_d = ThreeD::new(building.clone());
         std::thread::Builder::new()
             .name("map drawer".into())
-            .spawn(move || run(&map, &asked, &answer))
+            .spawn(move || run(&map, &asked, &answer, three_d))
             .ok();
-        MapRunner { asks, answers, asked: 0, answered: 0, panel: None, dead: false, missing: None }
+        MapRunner { asks, answers, asked: 0, answered: 0, panel: None, dead: false, missing: None, building }
+    }
+
+    /// Whether a tilted map's scene is being built, off the window's thread: the frame drawn from
+    /// it is sent once it's on the card, unasked.
+    pub(crate) fn building(&self) -> bool {
+        !self.dead && self.building.load(Ordering::SeqCst)
     }
 
     /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box: its
@@ -463,21 +614,43 @@ impl MapRunner {
 }
 
 /// What a runner's thread does: draws the newest frame and panel asked for, until no one asks.
-fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
+/// A frame of a tilted map is drawn in 3D where it can be, and a scene built since the last frame
+/// was drawn is shown at once, that frame drawn again from it.
+fn run(map: &Arc<LoadedMap>, asked: &Receiver<Ask>, answer: &Sender<Answer>, mut three_d: ThreeD) {
     let mut fonts = map.fonts.clone().fonts();
     let mut turned_from = None;
-    // The last frame drawn, as asked.
-    let mut last: Option<FrameAsk> = None;
-    while let Ok(first) = asked.recv() {
+    // The last frame drawn, its number and as asked.
+    let mut last: Option<(u64, FrameAsk)> = None;
+    loop {
+        // While a scene is being built, it looks now and then whether it's done.
+        let first = if three_d.in_flight {
+            match asked.recv_timeout(BUILT_LOOK) {
+                Ok(ask) => Some(ask),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match asked.recv() {
+                Ok(ask) => Some(ask),
+                Err(_) => return,
+            }
+        };
         let (mut frame, mut panel, mut want_again) = (None, None, false);
         let mut take = |ask: Ask| match ask {
             Ask::Frame(number, ask) => frame = Some((number, ask)),
             Ask::Panel(ask) => panel = Some(ask),
             Ask::WantAgain => want_again = true,
         };
-        take(first);
+        if let Some(first) = first {
+            take(first);
+        }
         while let Ok(more) = asked.try_recv() {
             take(more);
+        }
+        // A scene built for the tilted map drawn last is put on the card, and shown at once.
+        let tilted_last = last.as_ref().is_some_and(|(_, ask)| ask.view.cleaned().tilt > 0.0);
+        if three_d.in_flight && three_d.take_built(map, false, tilted_last) && frame.is_none() {
+            frame = last.clone();
         }
         // A draw that panics ends the thread: the window sees it's gone, and shows the still.
         if let Some(ask) = panel
@@ -493,42 +666,286 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
         // A frame to draw wants what it lacks itself.
         if want_again
             && frame.is_none()
-            && let Some(ask) = last.as_ref().filter(|ask| ask.fetch)
+            && let Some((_, ask)) = last.as_ref().filter(|(_, ask)| ask.fetch)
         {
-            crate::map_tiles::want(&lacking(map, ask));
+            let lacking = match three_d.ground().filter(|_| ask.view.cleaned().tilt > 0.0) {
+                Some(ground) => ground_lacking(map, ground),
+                None => lacking(map, ask),
+            };
+            crate::map_tiles::want(&lacking);
         }
         if let Some((number, ask)) = frame {
             let before = tiles_changed();
-            let ground = map.ground();
-            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground, attribution: true };
+            let tilted = ask.view.cleaned().tilt > 0.0;
+            if !tilted {
+                three_d.let_go(map);
+            }
             let drawn = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(feature = "test-hooks")]
                 if FAIL_NEXT_FRAME.swap(false, Ordering::SeqCst) {
                     panic!("a test has this map's drawing fail");
                 }
-                draw_map(&map.projected, &map.styles, &look, &map.theme, &mut fonts, ask.w, ask.h)
+                if tilted && let Some(drawn) = three_d.frame(map, &mut fonts, &ask) {
+                    return drawn;
+                }
+                let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground: map.ground(), attribution: true };
+                let pixmap = draw_map(&map.projected, &map.styles, &look, &map.theme, &mut fonts, ask.w, ask.h);
+                // The tiles it lacks, found here rather than on the window's thread: those it drew
+                // are in memory now.
+                let lacking = lacking(map, &ask);
+                if ask.fetch {
+                    crate::map_tiles::want(&lacking);
+                }
+                (pixmap, (!lacking.is_empty()).then_some(before))
             }));
-            let Ok(pixmap) = drawn else { return };
+            let Ok((pixmap, missing)) = drawn else { return };
             FRAMES_DRAWN.fetch_add(1, Ordering::SeqCst);
-            // The tiles it lacks, found here rather than on the window's thread: those it drew are
-            // in memory now.
-            let lacking = lacking(map, &ask);
-            if ask.fetch {
-                crate::map_tiles::want(&lacking);
-            }
-            let missing = (!lacking.is_empty()).then_some(before);
             let shown = shown(&pixmap, &map.on, ask.scale, &mut turned_from);
             #[cfg(feature = "test-hooks")]
             while HOLD_FRAMES.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(2));
             }
             let view = ask.view;
-            last = Some(ask);
+            last = Some((number, ask));
             if answer.send(Answer::Frame(number, view, shown, missing)).is_err() {
                 return;
             }
         }
     }
+}
+
+/// A scene built for a tilted map, not yet on the card: the ground it's laid on, the layers hidden
+/// and the highlights it was built with, what [`tiles_changed`] was before its ground was drawn
+/// if tiles of it were missing, the model, and what clicks are found with once it's shown.
+struct Built {
+    ground: GroundView,
+    hidden: Vec<bool>,
+    highlight: Vec<(usize, usize)>,
+    lacked: Option<u64>,
+    model: slides_model::Model,
+    picking: Arc<Picking>,
+}
+
+/// What a runner's builder does, on a thread of its own: builds the scene of the newest frame
+/// asked for, until no one asks. One that panics ends, and the map is drawn flat from then on.
+fn build_scenes(map: &LoadedMap, asked: &Receiver<FrameAsk>, built: &Sender<Built>) {
+    let mut fonts = map.fonts.clone().fonts();
+    while let Ok(mut ask) = asked.recv() {
+        while let Ok(newer) = asked.try_recv() {
+            ask = newer;
+        }
+        #[cfg(feature = "test-hooks")]
+        while HOLD_BUILDS.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let Ok(made) = catch_unwind(AssertUnwindSafe(|| build_scene(map, &mut fonts, ask))) else { return };
+        if built.send(made).is_err() {
+            return;
+        }
+    }
+}
+
+/// The scene of the tilted map `map` as `ask` looks at it, its ground drawn from the tiles at hand
+/// and those it lacks fetched if `ask` says so.
+fn build_scene(map: &LoadedMap, fonts: &mut Fonts, ask: FrameAsk) -> Built {
+    let before = tiles_changed();
+    let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground: map.ground(), attribution: false };
+    let (ground, scene) = tilted_scene(&map.projected, &map.styles, &map.heights, &look, box_size(&map.on), &map.theme, fonts);
+    let lacking = ground_lacking(map, &ground);
+    if ask.fetch {
+        crate::map_tiles::want(&lacking);
+    }
+    let picking = Arc::new(Picking::of(&scene, ground));
+    Built { ground, hidden: ask.hidden, highlight: ask.highlight, lacked: (!lacking.is_empty()).then_some(before), model: slides_engine::scene_for_card(scene.model), picking }
+}
+
+/// The scene a runner draws a tilted map from: the ground it's laid on, the layers hidden and the
+/// highlights it was built with, what [`tiles_changed`] was before its ground was drawn if tiles
+/// of it were missing, when it was put on the card, and the scene there, or `None` once 3D was
+/// found not to be drawable.
+struct Live {
+    ground: GroundView,
+    hidden: Vec<bool>,
+    highlight: Vec<(usize, usize)>,
+    lacked: Option<u64>,
+    since: Instant,
+    uploaded: Option<Uploaded>,
+}
+
+/// What a runner keeps of a tilted map's 3D: its builder, started the first time a scene is
+/// wanted, and whether it's building; the scene it draws from; and whether 3D was found not to be
+/// drawable here, so that it's drawn flat.
+struct ThreeD {
+    builder: Option<(Sender<FrameAsk>, Receiver<Built>)>,
+    in_flight: bool,
+    building: Arc<AtomicBool>,
+    live: Option<Live>,
+    off: bool,
+}
+
+impl ThreeD {
+    fn new(building: Arc<AtomicBool>) -> ThreeD {
+        ThreeD { builder: None, in_flight: false, building, live: None, off: false }
+    }
+
+    /// The ground of the scene on the card, if one is.
+    fn ground(&self) -> Option<&GroundView> {
+        self.live.as_ref().filter(|live| live.uploaded.is_some()).map(|live| &live.ground)
+    }
+
+    /// Whether the scene it draws from won't do for `ask`, so that it's built again: there's
+    /// none on the card, or it's [`Self::outgrown`].
+    fn stale(&self, map: &LoadedMap, ask: &FrameAsk) -> bool {
+        self.live.as_ref().is_none_or(|live| live.uploaded.is_none()) || self.outgrown(map, ask)
+    }
+
+    /// Whether the scene last built, on the card or not, was built for other than `ask`: none
+    /// was; the layers hidden or the highlights have changed; the view's middle has moved a
+    /// quarter of the ground's side, its zoom by 1, or the frame's size by a quarter; or tiles
+    /// have come since its ground was drawn without some, a look after it was put on.
+    fn outgrown(&self, map: &LoadedMap, ask: &FrameAsk) -> bool {
+        let Some(live) = &self.live else { return true };
+        live.hidden != ask.hidden
+            || live.highlight != ask.highlight
+            || !ground_still_fits(&live.ground, ask.view, box_size(&map.on), ask.scale)
+            || (live.lacked.is_some_and(|before| before != tiles_changed()) && live.since.elapsed() >= crate::slide_canvas::MAP_TILES_LOOK)
+    }
+
+    /// Asks the builder for the scene of `ask`, starting it the first time, unless one is being
+    /// built: false if none can be.
+    fn build(&mut self, map: &Arc<LoadedMap>, ask: &FrameAsk) -> bool {
+        if self.in_flight {
+            return true;
+        }
+        if self.builder.is_none() {
+            let (asks, asked) = mpsc::channel();
+            let (sent, built) = mpsc::channel();
+            let map = map.clone();
+            let started = std::thread::Builder::new().name("map scene builder".into()).spawn(move || build_scenes(&map, &asked, &sent));
+            if started.is_err() {
+                return false;
+            }
+            self.builder = Some((asks, built));
+        }
+        let Some((asks, _)) = &self.builder else { return false };
+        if asks.send(ask.clone()).is_err() {
+            self.builder = None;
+            return false;
+        }
+        self.in_flight = true;
+        self.building.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// Takes in the scene being built, waiting for it if `wait`, and puts it on the card if
+    /// `keep`, the one before let go of once it's there: true if it was. One built while 3D was
+    /// found not to be drawable, or not kept, is let go of.
+    fn take_built(&mut self, map: &LoadedMap, wait: bool, keep: bool) -> bool {
+        let Some((_, built)) = self.builder.as_ref().filter(|_| self.in_flight) else { return false };
+        let came = if wait { built.recv().map_err(|_| TryRecvError::Disconnected) } else { built.try_recv() };
+        let built = match came {
+            Ok(built) => built,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                // Its builder has ended: no scene comes from it again.
+                self.builder = None;
+                self.in_flight = false;
+                self.building.store(false, Ordering::SeqCst);
+                return false;
+            }
+        };
+        self.in_flight = false;
+        self.building.store(false, Ordering::SeqCst);
+        if self.off || !keep {
+            return false;
+        }
+        let Some(drawer) = crate::model_view::drawer() else { return false };
+        let uploaded = Uploaded::new(drawer, built.model);
+        map.set_picking(Some(built.picking));
+        self.live = Some(Live { ground: built.ground, hidden: built.hidden, highlight: built.highlight, lacked: built.lacked, since: Instant::now(), uploaded: Some(uploaded) });
+        true
+    }
+
+    /// Draws flat from now on: the scene is let go of, what it was built for kept, so that 3D is
+    /// tried again once it would be built again and the drawer says it can draw.
+    fn go_flat(&mut self, map: &LoadedMap) {
+        self.off = true;
+        if let Some(live) = &mut self.live {
+            live.uploaded = None;
+        }
+        map.set_picking(None);
+    }
+
+    /// Lets go of its scene, as the map is flat now.
+    fn let_go(&mut self, map: &LoadedMap) {
+        if self.live.take().is_some() {
+            map.set_picking(None);
+        }
+    }
+
+    /// The frame of the tilted map `map` that `ask` asks for, drawn in 3D: and, if tiles of its
+    /// ground were missing as that was drawn, what [`tiles_changed`] was then. `None` where it's
+    /// to be drawn flat: no adapter, a device lost and not made again, the drawer closed, or a
+    /// scene the card refuses. A scene lost from the card is built and put on again once. Until a
+    /// scene built again is on the card, frames are drawn from the one there.
+    fn frame(&mut self, map: &Arc<LoadedMap>, fonts: &mut Fonts, ask: &FrameAsk) -> Option<(Pixmap, Option<u64>)> {
+        if self.off {
+            // Tried again only as the scene would be built again anyway, once the drawer says it
+            // can draw.
+            let ready = || crate::model_view::drawer().is_some_and(|drawer| matches!(drawer.ready(), Some(Ok(_))));
+            if !(self.outgrown(map, ask) && ready()) {
+                return None;
+            }
+            self.off = false;
+        }
+        if crate::model_view::cant_draw_3d() || (self.stale(map, ask) && !self.build(map, ask)) {
+            self.go_flat(map);
+            return None;
+        }
+        // With nothing on the card, the scene asked for is waited for, on this thread.
+        let on_card = |three_d: &ThreeD| three_d.live.as_ref().is_some_and(|live| live.uploaded.is_some());
+        if !on_card(self) && !self.take_built(map, true, true) {
+            self.go_flat(map);
+            return None;
+        }
+        self.take_built(map, false, true);
+        let room = box_size(&map.on);
+        for again in [false, true] {
+            let live = self.live.as_ref()?;
+            let uploaded = live.uploaded.as_ref()?;
+            match uploaded.draw(scene_view(ask.view, room, &live.ground), (ask.w.max(1), ask.h.max(1))).recv() {
+                Ok(picture) => {
+                    let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground: map.ground(), attribution: true };
+                    let pixmap = finish_tilted_frame(&picture, &look, &map.theme, fonts);
+                    if ask.fetch {
+                        crate::map_tiles::want(&ground_lacking(map, &live.ground));
+                    }
+                    return Some((pixmap, live.lacked));
+                }
+                // Lost from the card: built and put on again, once.
+                Err(NotDrawn::UploadAgain) if !again => {
+                    if let Some(live) = &mut self.live {
+                        live.uploaded = None;
+                    }
+                    if !(self.build(map, ask) && self.take_built(map, true, true)) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        self.go_flat(map);
+        None
+    }
+}
+
+/// The tiles of its background the ground `ground` of `map` lacks: none at hand, its ancestors
+/// aside.
+fn ground_lacking(map: &LoadedMap, ground: &GroundView) -> Vec<TileId> {
+    let Some(background) = map.ground() else { return Vec::new() };
+    let per_unit = f64::from(ground.pixels) / ground.side.max(f64::MIN_POSITIVE);
+    let pixels = f64::from(ground.pixels);
+    tiles_box(ground.view, pixels, pixels, per_unit as f32).tiles().filter(|&id| matches!(background.tiles.get(id), Got::Missing)).collect()
 }
 
 /// The tiles of its background a frame of `map` asked as `ask` lacks: none at hand, its
@@ -596,13 +1013,14 @@ pub(crate) fn panel_rect(rect: Rect, rotate: f32, at: (f32, f32), size: (u32, u3
 
 /// Where a frame drawn of the view `drawn`, in a box at `rect`, shows the view `now`, on the slide:
 /// moved, and scaled about its middle, as the map has moved since. `None` where it can't be, as
-/// the map has turned since.
+/// the map has turned since, or either view is tilted.
 pub(crate) fn moved_frame(rect: Rect, drawn: MapView, now: MapView) -> Option<Rect> {
     let (drawn, now) = (drawn.cleaned(), now.cleaned());
     if drawn == now {
         return Some(rect);
     }
-    if drawn.turn != now.turn {
+    // A tilted frame is a picture in perspective: it can't be moved or scaled to show another.
+    if drawn.turn != now.turn || drawn.tilt > 0.0 || now.tilt > 0.0 {
         return None;
     }
     let (w, h) = (f64::from(rect.w.max(1.0)), f64::from(rect.h.max(1.0)));

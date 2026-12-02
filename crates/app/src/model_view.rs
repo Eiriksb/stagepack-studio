@@ -81,6 +81,14 @@ fn closed_for_good() -> bool {
     lock(&DRAWER).closed
 }
 
+/// Whether the app's drawer has said it can't draw: it found no adapter, lost its device and
+/// couldn't make it again, or was closed for good. One not started yet, or still making its first
+/// device, hasn't said so: none is started here.
+pub fn cant_draw_3d() -> bool {
+    let drawing = lock(&DRAWER);
+    drawing.closed || drawing.drawer.as_ref().is_some_and(|drawer| matches!(drawer.ready(), Some(Err(_))))
+}
+
 /// Takes the app's drawer away for good: no other is started after.
 fn take_for_good() -> Option<Drawer> {
     let mut drawing = lock(&DRAWER);
@@ -180,7 +188,7 @@ pub struct Uploaded {
 }
 
 impl Uploaded {
-    fn new(drawer: Drawer, model: slides_model::Model) -> Uploaded {
+    pub(crate) fn new(drawer: Drawer, model: slides_model::Model) -> Uploaded {
         let scene = drawer.upload(model);
         SCENES_HELD.fetch_add(1, Ordering::SeqCst);
         SCENES_MADE.fetch_add(1, Ordering::SeqCst);
@@ -190,7 +198,7 @@ impl Uploaded {
         Uploaded { scene, drawer }
     }
 
-    fn draw(&self, view: View, (width, height): (u32, u32)) -> Answer {
+    pub(crate) fn draw(&self, view: View, (width, height): (u32, u32)) -> Answer {
         DRAWS_ASKED.fetch_add(1, Ordering::SeqCst);
         self.drawer.draw(&self.scene, view, width, height)
     }

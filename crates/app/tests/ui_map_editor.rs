@@ -234,14 +234,9 @@ fn move_then_set_view_writes_center_zoom_and_turn_as_one_undo_step(cx: &mut Test
     typing.press(cx, "ctrl-shift-z");
     assert_eq!(typing.source(cx), written);
 
-    // A tilt written is kept as it was.
-    let typing = editor(cx, &map_talk(" tilt=\"30\""));
+    // Done goes back to the still. (A tilted map's turn and tilt, which a drag changes, are
+    // written too: ui_map_3d tests that, with the drawer it needs.)
     move_selected(&typing, cx);
-    let from = on_the_map(&typing, cx);
-    typing.drag(cx, from, from + point(px(-80.), px(30.)));
-    click_on(&typing, cx, MAP_SET_VIEW_ID);
-    assert_eq!(attr(&the_tag(&typing, cx), "tilt").as_deref(), Some("30"), "{}", the_tag(&typing, cx));
-    // Done goes back to the still.
     click_on(&typing, cx, MAP_DONE_ID);
     assert!(bounds_of(&typing, cx, MAP_MOVE_ID).is_some());
     let canvas = editor_canvas(&typing, cx);

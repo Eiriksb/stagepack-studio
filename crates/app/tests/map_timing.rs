@@ -132,3 +132,88 @@ fn a_200000_vertex_map_draws_a_1080p_frame_within_16_ms() {
     set_map_draw_threads(0);
     assert!(timed <= MOST, "{timed:?} on {THREADS} threads");
 }
+
+/// Made-up blocks: `count` boxes, each 4 corners and a top, 10 to 49 m high, in a grid of 400 a
+/// row round 59.91, 10.75.
+fn blocks(count: usize) -> String {
+    let features: Vec<String> = (0..count)
+        .map(|at| {
+            let (x, y) = ((at % 400) as f64, (at / 400) as f64);
+            let (lon, lat) = (10.75 - 0.2 + x * 0.001, 59.91 - 0.12 + y * 0.001);
+            let half = 0.0003;
+            let ring = format!("[[{w:.5},{s:.5}],[{e:.5},{s:.5}],[{e:.5},{n:.5}],[{w:.5},{n:.5}],[{w:.5},{s:.5}]]", w = lon - half, e = lon + half, s = lat - half, n = lat + half);
+            format!(r#"{{"type":"Feature","properties":{{"height":{}}},"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}"#, 10 + at % 40)
+        })
+        .collect();
+    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+}
+
+#[test]
+#[ignore = "a timing run on a hardware adapter: scripts/cargo-safe.sh test --release -p stagepack-studio --features test-hooks --test map_timing -- --ignored --nocapture"]
+fn a_tilted_frame_of_100000_blocks() {
+    use slides_model::{AdapterKind, Drawer};
+    let drawer = Drawer::start();
+    let began = Instant::now();
+    let kind = loop {
+        if let Some(ready) = drawer.ready() {
+            break ready;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the drawer never said whether it can draw");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    match kind {
+        Ok(AdapterKind::Discrete | AdapterKind::Integrated) => {}
+        other => {
+            eprintln!("a_tilted_frame_of_100000_blocks skipped: no hardware adapter here ({other:?}).");
+            assert!(drawer.close(Duration::from_secs(30)));
+            return;
+        }
+    }
+    let files = MemoryFiles::new(vec![("assets/blocks.geojson".to_string(), Arc::from(blocks(100_000).into_bytes()))]);
+    let on = MapOn {
+        srcs: vec!["assets/blocks.geojson".into()],
+        start: None,
+        views: Vec::new(),
+        basemap: Basemap::None,
+        online: false,
+        style: StyleAttrs { height: Some("height".into()), ..StyleAttrs::default() },
+        rect: Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 },
+        rotate: 0.0,
+    };
+    let data = read_map_data(&files, &on.srcs);
+    let theme = Theme::default();
+    let (styles, _) = layer_styles(&on, &data, &files, &theme);
+    let projected = Projected::new(&data, &styles);
+    let heights = slides_engine::feature_heights(&data, &styles);
+    let mut fonts = Fonts::bundled_only();
+    let view = MapView { lat: 59.91, lon: 10.75, zoom: 16.0, turn: 0.0, tilt: 45.0 };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 1.0, ground: None, attribution: true };
+    let room = (1920.0, 1080.0);
+    let (ground, scene) = slides_engine::tilted_scene(&projected, &styles, &heights, &look, room, &theme, &mut fonts);
+    assert_eq!(scene.raised.len(), 100_000);
+    let uploaded = drawer.upload(slides_engine::scene_for_card(scene.model));
+    // Once, so that the ground is on the card before the frames are timed.
+    drawer.draw(&uploaded, slides_engine::scene_view(view, room, &ground), 1920, 1080).recv().expect("a first frame");
+    let mut times: Vec<Duration> = (0..60)
+        .map(|frame| {
+            // Turning a little each frame, as a drag does.
+            let view = MapView { turn: frame as f64 * 0.5, ..view };
+            let look = MapLook { view, ..look };
+            let began = Instant::now();
+            let picture = drawer.draw(&uploaded, slides_engine::scene_view(view, room, &ground), 1920, 1080).recv().expect("a frame");
+            let drawn = began.elapsed();
+            let pixmap = slides_engine::finish_tilted_frame(&picture, &look, &theme, &mut fonts);
+            let took = began.elapsed();
+            if frame % 20 == 0 {
+                eprintln!("frame {frame}: drawn on the card {:?}, read back {:?}, all {drawn:?} till it came, finished {:?}", picture.drawing, picture.reading_back, took - drawn);
+            }
+            assert_eq!((pixmap.width(), pixmap.height()), (1920, 1080));
+            took
+        })
+        .collect();
+    times.sort();
+    eprintln!("a 1080p tilted frame of 100,000 blocks on a {kind:?} adapter: median {:?}, least {:?}, most {:?}", times[30], times[0], times[59]);
+    drop(uploaded);
+    assert!(drawer.close(Duration::from_secs(30)), "the drawer let go of its device");
+    assert!(times[30] <= MOST, "{:?}", times[30]);
+}

@@ -255,6 +255,46 @@ fn raising_stops_at_three_million_corners_with_the_notice() {
 }
 
 #[test]
+fn a_shape_wholly_past_the_skirt_is_not_raised_and_spends_no_corners() {
+    // The skirt reaches 64 ground squares' halves each way: at zoom 16 in a box 960 wide, about
+    // a degree of longitude. One shape by the middle, one ten degrees east, one across the
+    // skirt's edge.
+    let near = polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.0005)], Some("20"));
+    let far = polygon(vec![square(MIDDLE.lon + 10.0, MIDDLE.lat, 0.0005)], Some("20"));
+    let reach_lon = 64.0 * MAP_GROUND_SPAN * 960.0 / 2.0 / 16f64.exp2() / MAP_WORLD * 360.0;
+    let across = polygon(vec![square(MIDDLE.lon + reach_lon, MIDDLE.lat, 0.01)], Some("20"));
+    let (scene, _, _, _) = scene_of(&data(vec![vec![near, far, across]]), view(45.0), (960.0, 540.0));
+    assert_eq!(scene.raised, [(0, 0), (0, 2)], "the far shape lies flat; the one across the edge is raised");
+    assert!(scene.notices.is_empty());
+}
+
+#[test]
+fn the_scene_put_on_the_card_has_every_raised_shape_in_one_mesh() {
+    let features: Vec<Feature> = (0..50).map(|at| polygon(vec![square(MIDDLE.lon + f64::from(at) * 0.0005, MIDDLE.lat, 0.0002)], Some("20"))).collect();
+    let (scene, _, _, _) = scene_of(&data(vec![features]), view(45.0), (960.0, 540.0));
+    assert_eq!(scene.model.meshes.len(), 52);
+    let card = scene_for_card(scene.model.clone());
+    assert_eq!(card.meshes.len(), 3, "the ground, the skirt and one mesh of every raised shape");
+    for (kept, was) in card.meshes[..2].iter().zip(&scene.model.meshes[..2]) {
+        assert_eq!((&kept.positions, &kept.indices, kept.textured), (&was.positions, &was.indices, was.textured));
+    }
+    let one = &card.meshes[2];
+    let raised = &scene.model.meshes[2..];
+    assert_eq!(one.positions, raised.iter().flat_map(|mesh| mesh.positions.clone()).collect::<Vec<_>>());
+    assert_eq!(one.normals.len(), one.positions.len());
+    assert_eq!(one.colours.len(), one.positions.len());
+    // Each triangle is the same corners it was.
+    let mut first = 0;
+    let mut indices = Vec::new();
+    for mesh in raised {
+        indices.extend(mesh.indices.iter().map(|&i| first + i));
+        first += mesh.positions.len() as u32;
+    }
+    assert_eq!(one.indices, indices);
+    assert_eq!(card.facts, scene.model.facts);
+}
+
+#[test]
 fn the_ground_and_skirt_are_unlit_and_the_ground_is_textured() {
     let data = data(vec![vec![polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.0005)], Some("30"))]]);
     let styles = styles(&data);

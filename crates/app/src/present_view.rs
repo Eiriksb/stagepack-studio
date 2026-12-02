@@ -18,7 +18,7 @@ use crate::present::{
     WindowPlan, choose_windows, clock_text, layer_look, moment_time, slide_looks,
 };
 use crate::live_terminal::{LiveId, LiveTerminals, gives_keys_back};
-use crate::map_view::{LoadedMap, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box};
+use crate::map_view::{LoadedMap, MapShowState, MapShown, PAN_AFTER_PIXELS, WHEEL_LINES_PER_ZOOM, in_box, in_frame};
 use crate::model_view::{Aim, aim_at};
 use crate::replay::{Aim as ReplayAim, MOST_PLAYING, Replay, Source as ReplaySource};
 use crate::slide_canvas::{LivePlace, ModelLetGo, ScaleChanged, SlideCanvas, VideoLetGo, VideoOpened};
@@ -789,23 +789,40 @@ impl Presentation {
         Some((&here.on, here.state.as_mut()?, read))
     }
 
-    /// Pans the map at `source` as a drag of `dx` by `dy` slide units does. The press held is a
-    /// drag from now on.
-    fn pan_map(&mut self, source: &Range<usize>, dx: f32, dy: f32, cx: &mut Context<Self>) {
+    /// Moves the map at `source` as a drag from `from` to `to` on the slide does, `moved` window
+    /// pixels: a flat map pans; a tilted one turns and tilts, or with `shift` held pans, the ground
+    /// under the pointer staying under it. The press held is a drag from now on.
+    fn drag_map(&mut self, source: &Range<usize>, from: Point<f32>, to: Point<f32>, moved: (f32, f32), shift: bool, cx: &mut Context<Self>) {
         self.press_panned = true;
         let now = cx.background_executor().now();
-        let Some((on, state, _)) = self.map_here(source) else { return };
+        let Some((on, state, read)) = self.map_here(source) else { return };
         let on = on.clone();
-        state.pan(&on, dx, dy, now);
+        match read.filter(|_| state.is_tilted(now)) {
+            Some(read) if shift => {
+                let (from, size) = in_frame(&on, in_box(&on, (from.x, from.y)));
+                let (to, _) = in_frame(&on, in_box(&on, (to.x, to.y)));
+                state.pan_tilted(&read, from, to, size, now);
+            }
+            Some(_) => state.turn_tilt(moved.0, moved.1, now),
+            None => state.pan(&on, to.x - from.x, to.y - from.y, now),
+        }
         cx.emit(MapsChanged);
     }
 
-    /// Zooms the map at `source` by `lines` of the wheel about `at` on the slide.
+    /// Zooms the map at `source` by `lines` of the wheel about `at` on the slide: a tilted one
+    /// about the ground there.
     fn zoom_map(&mut self, source: &Range<usize>, at: Point<f32>, lines: f32, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let Some((on, state, _)) = self.map_here(source) else { return };
+        let Some((on, state, read)) = self.map_here(source) else { return };
         let on = on.clone();
-        state.zoom_about(&on, in_box(&on, (at.x, at.y)), f64::from(lines / WHEEL_LINES_PER_ZOOM), now);
+        let levels = f64::from(lines / WHEEL_LINES_PER_ZOOM);
+        match read.filter(|_| state.is_tilted(now)) {
+            Some(read) => {
+                let (at, size) = in_frame(&on, in_box(&on, (at.x, at.y)));
+                state.zoom_about_tilted(&read, at, levels, size, now);
+            }
+            None => state.zoom_about(&on, in_box(&on, (at.x, at.y)), levels, now),
+        }
         cx.emit(MapsChanged);
     }
 
@@ -1206,9 +1223,10 @@ impl MapDrag {
         Some(MapDrag { source: thing.source.clone(), from: position, last: position, panning: false })
     }
 
-    /// The pointer held down moved to `position` in the window whose canvas is `canvas`: once it's
-    /// [`PAN_AFTER_PIXELS`] from where it began it pans the map, from there. Says whether it did.
-    fn moved(&mut self, position: Point<Pixels>, canvas: &Entity<SlideCanvas>, show: &Entity<Presentation>, cx: &mut App) -> bool {
+    /// The pointer held down moved to `position` in the window whose canvas is `canvas`, `shift`
+    /// held or not: once it's [`PAN_AFTER_PIXELS`] from where it began it moves the map, from
+    /// there, as [`Presentation::drag_map`] does. Says whether it did.
+    fn moved(&mut self, position: Point<Pixels>, shift: bool, canvas: &Entity<SlideCanvas>, show: &Entity<Presentation>, cx: &mut App) -> bool {
         if !self.panning {
             let (dx, dy) = (f32::from(position.x - self.from.x), f32::from(position.y - self.from.y));
             if dx.hypot(dy) < PAN_AFTER_PIXELS {
@@ -1217,10 +1235,10 @@ impl MapDrag {
             self.panning = true;
         }
         let (Some(from), Some(to)) = (slide_point(canvas, self.last, cx), slide_point(canvas, position, cx)) else { return true };
+        let moved = (f32::from(position.x - self.last.x), f32::from(position.y - self.last.y));
         self.last = position;
-        let (dx, dy) = (to.x - from.x, to.y - from.y);
-        if dx != 0.0 || dy != 0.0 {
-            show.update(cx, |show, cx| show.pan_map(&self.source, dx, dy, cx));
+        if to.x != from.x || to.y != from.y {
+            show.update(cx, |show, cx| show.drag_map(&self.source, from, to, moved, shift, cx));
         }
         true
     }
@@ -1761,7 +1779,7 @@ impl AudienceView {
             return;
         }
         if let Some(mut drag) = self.map_drag.take() {
-            self.turned |= drag.moved(event.position, &self.current, &self.show, cx);
+            self.turned |= drag.moved(event.position, event.modifiers.shift, &self.current, &self.show, cx);
             self.map_drag = Some(drag);
             return;
         }
@@ -2218,7 +2236,7 @@ impl PresenterView {
                 self.show.update(cx, |show, cx| show.let_go(None, at, PressedIn::Presenter, cx));
             }
         } else if let Some(mut drag) = self.map_drag.take() {
-            drag.moved(event.position, &self.current, &self.show, cx);
+            drag.moved(event.position, event.modifiers.shift, &self.current, &self.show, cx);
             self.map_drag = Some(drag);
         }
         if self.thing_at(event.position, cx).map(|thing| thing.source) != self.hovered {
