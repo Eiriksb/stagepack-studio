@@ -604,7 +604,7 @@ fn every_example_in_the_guide_checks_clean() {
         std::fs::write(talk.join("assets/photo.png"), flat_png([200, 120, 40])).unwrap();
         std::fs::write(talk.join("assets/run.cast"), slides_terminal::make_demo_cast()).unwrap();
         std::fs::write(talk.join("assets/sales.csv"), "Quarter,Sales\nQ1,120\nQ2,180\nQ3,150\nQ4,240\n").unwrap();
-        for name in ["fields.geojson", "walk.gpx", "stops.csv", "stops.style.json"] {
+        for name in ["fields.geojson", "walk.gpx", "stops.csv", "stops.style.json", "basemap.pmtiles"] {
             std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map/assets").join(name), talk.join("assets").join(name)).unwrap();
         }
         std::fs::write(talk.join("assets/box.glb"), slides_model::make_test_glb(slides_model::MadeGlb::Boxes)).unwrap();
@@ -837,4 +837,24 @@ fn describe_lists_map_among_the_built_ins() {
         assert_eq!(setting(name)["needed"], false, "{name}");
         assert!(setting(name)["meaning"].as_str().is_some_and(|said| said.len() > 10), "{name}");
     }
+}
+
+#[test]
+fn the_map_example_checks_clean_with_its_background_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map");
+    std::fs::create_dir_all(dir.path().join("talk/assets")).unwrap();
+    std::fs::copy(example.join("slides.md"), dir.path().join("talk/slides.md")).unwrap();
+    for entry in std::fs::read_dir(example.join("assets")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.path().join("talk/assets").join(entry.file_name())).unwrap();
+    }
+    let talk = dir.path().join("talk");
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(text(&output.stdout).contains("No problems found."), "{}", text(&output.stdout));
+    // With the background's tiles gone, it says the show would need the internet.
+    std::fs::remove_file(talk.join("assets/basemap.pmtiles")).unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert!(text(&output.stdout).contains("This map's background isn't packed, so the show needs the internet for it. Pack for travel to take it along."), "{}", text(&output.stdout));
 }

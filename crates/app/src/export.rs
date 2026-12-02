@@ -79,7 +79,9 @@ pub(crate) fn fonts_with(talk_fonts: Vec<Arc<Vec<u8>>>) -> Fonts {
     fonts
 }
 
-/// The exported file's bytes, and what the user should hear about the slides.
+/// The exported file's bytes, and what the user should hear about the slides. A map's background
+/// is drawn from the talk's packed tiles and the tiles the cache has, and with its attribution:
+/// nothing here asks the fetcher for a tile, so an export sends nothing.
 fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), String> {
     let ExportInput {
         source,

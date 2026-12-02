@@ -2,6 +2,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "support/server.rs"]
+mod server;
+
 use slides_engine::FolderFiles;
 use stagepack_studio::export::{
     ExportInput, ExportKind, file_stem_for, open_in_stagepack, run_export, stagepack_executable,
@@ -697,4 +700,149 @@ fn the_export_message_counts_maps_as_pictures() {
         let notices = said(TALK);
         assert!(counted(&notices).is_empty(), "{kind:?}: {notices:?}");
     }
+}
+
+// A map's background, which an export draws from the pack and the cache and never fetches.
+
+/// The tiles of central Oslo at zooms 12 to 14, and their ancestors, as the engine keeps them.
+fn oslo_tiles() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/fixtures/basemap/area.pmtiles")).unwrap()
+}
+
+/// A map of the harbour with a light background that loads online, and a made-up square of data.
+const ONLINE_MAP: &str = "<Map src=\"assets/places.geojson\" basemap=\"light\" online=\"true\" center=\"59.93 10.74\" zoom=\"13\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n";
+
+/// A talk folder of `source`, holding a made-up square by the harbour and, if `packed`, the
+/// tiles as `assets/basemap.pmtiles`; and its export input.
+fn with_background(source: &str, packed: bool) -> (tempfile::TempDir, ExportInput) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("assets")).unwrap();
+    let ring = "[[10.734,59.924],[10.736,59.924],[10.736,59.926],[10.734,59.926],[10.734,59.924]]";
+    let data = format!(r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"name":"Pier Shed"}},"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}]}}"#);
+    std::fs::write(folder.path().join("assets/places.geojson"), data).unwrap();
+    if packed {
+        std::fs::write(folder.path().join("assets/basemap.pmtiles"), oslo_tiles()).unwrap();
+    }
+    let input = ExportInput { source: source.to_string(), files: Arc::new(FolderFiles::new(folder.path().to_path_buf())), talk_fonts: Vec::new() };
+    (folder, input)
+}
+
+/// Whether a still's pixels in `area` (x, y, w, h) aren't all one colour.
+fn varies_in(still: &slides_engine::Pixmap, area: (u32, u32, u32, u32)) -> bool {
+    let (x0, y0, w, h) = area;
+    let first = still.pixel(x0, y0).unwrap();
+    (y0..y0 + h).any(|y| (x0..x0 + w).any(|x| still.pixel(x, y).unwrap() != first))
+}
+
+/// The tests here share the engine's tile cache and the source's test hook.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A loopback source that counts what it's asked, a scratch cache for tiles, and the app told to
+/// use both. Nothing goes further than this machine.
+fn loopback_source() -> (server::Server, Arc<stagepack_studio::map_tiles::cache::DiskCache>, tempfile::TempDir) {
+    let server = server::Server::start(|path| {
+        if path == "/planet" {
+            return server::ok(r#"{"tilejson":"3.0.0","tiles":["http://127.0.0.1:1/planet/v1/{z}/{x}/{y}.pbf"],"minzoom":0,"maxzoom":14}"#);
+        }
+        server::Reply::Fixed(404, Vec::new(), b"not here".to_vec())
+    });
+    stagepack_studio::map_tiles::source::set_tile_source_for_test(&server.url("/planet"));
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = Arc::new(stagepack_studio::map_tiles::cache::DiskCache::in_folder(scratch.path().join("map-tiles"), 64 << 20));
+    stagepack_studio::map_tiles::use_tiles_for_test(cache.clone());
+    (server, cache, scratch)
+}
+
+#[test]
+fn an_export_of_an_online_map_sends_nothing_and_keeps_its_attribution() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (server, _cache, _scratch) = loopback_source();
+    // The map has no tiles anywhere: nothing packed, nothing cached, and a source it could ask.
+    let source = format!("# Map\n\n{ONLINE_MAP}");
+    let (_folder, input) = with_background(&source, false);
+    let still = map_still(&input);
+    let (w, h) = (still.width(), still.height());
+    // The attribution sits bottom-right, on the ground, whether or not there are tiles.
+    assert!(varies_in(&still, (w - 300, h - 24, 294, 18)), "the attribution is drawn");
+    assert!(!varies_in(&still, (4, h - 24, 200, 18)), "and only there: the ground is bare to its left");
+    for kind in [ExportKind::Pdf, ExportKind::PowerPoint] {
+        let (_folder, input) = with_background(&source, false);
+        let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+        run_export(input, kind, &out).unwrap();
+    }
+    assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "an export never asks the source for anything");
+    // The same map with no background has no attribution.
+    let (_folder, input) = with_background(&source.replace("basemap=\"light\" ", ""), false);
+    let bare = map_still(&input);
+    assert!(!varies_in(&bare, (w - 300, h - 24, 294, 18)), "a map with no background has none");
+}
+
+#[test]
+fn an_export_draws_the_packed_background() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (server, _cache, _scratch) = loopback_source();
+    let source = format!("# Map\n\n{ONLINE_MAP}");
+    let (_folder, input) = with_background(&source, true);
+    let still = map_still(&input);
+    let (w, h) = (still.width(), still.height());
+    // The harbour's water, roads and buildings are in the still's middle, not a flat ground.
+    assert!(varies_in(&still, (w / 4, h / 4, w / 2, h / 2)), "the background is drawn");
+    let rgb = || still.pixels().iter().flat_map(|pixel| {
+        let pixel = pixel.demultiply();
+        [pixel.red(), pixel.green(), pixel.blue()]
+    });
+    let (_dir, pdf) = target("talk.pdf");
+    run_export(input, ExportKind::Pdf, &pdf).unwrap();
+    let pdf = std::fs::read(&pdf).unwrap();
+    let pictures: Vec<Vec<u8>> = pdf_streams(&pdf).into_iter().filter(|stream| stream.len() == (w * h * 3) as usize).collect();
+    assert_eq!(pictures.len(), 1, "the still's {w} by {h} pixels");
+    assert!(same_colours(pictures[0].iter().copied(), rgb()), "the PDF's picture is the packed background");
+    let (_folder, input) = with_background(&source, true);
+    let (_dir, out) = target("talk.pptx");
+    run_export(input, ExportKind::PowerPoint, &out).unwrap();
+    let pictures = pptx_pictures(&out);
+    assert_eq!(pictures.len(), 1);
+    let pptx_rgb = pictures[0].pixels().flat_map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]);
+    assert!(same_colours(pptx_rgb, rgb()), "PowerPoint's picture is the packed background");
+    assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "and nothing was fetched");
+}
+
+/// Cuts `fixtures/map/assets/basemap.pmtiles` from the engine's tiles: those a pack of the
+/// example's map needs, so that it shows offline. Run by hand after the example's map changes:
+/// `scripts/cargo-safe.sh test -p stagepack-studio --features test-hooks --test export -- --ignored cut_the_examples_background`.
+#[test]
+#[ignore = "writes fixtures/map/assets/basemap.pmtiles from the engine's tiles"]
+fn cut_the_examples_background() {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map");
+    let source = std::fs::read_to_string(example.join("slides.md")).unwrap();
+    let mut deck = slides_engine::Deck::open(Box::new(FolderFiles::new(example.clone())), slides_engine::Fonts::bundled_only(), source);
+    // Only what the example's views show at a pixel a slide unit, a zoom either side, and every
+    // ancestor: the fuller pack the person gets from Pack for travel is more than an example needs.
+    let mut wanted = std::collections::BTreeSet::new();
+    for map in stagepack_studio::map_tiles::pack::background_maps(&mut deck) {
+        let files = deck.talk_files();
+        let start = slides_engine::map_starting_view(&map, files);
+        for view in std::iter::once(start).chain(map.views.iter().copied()) {
+            for zoom in [view.zoom - 1.0, view.zoom, view.zoom + 1.0] {
+                let view = slides_engine::MapView { zoom, ..view };
+                for mut tile in slides_engine::tiles_seen(view, map.rect.w as u32, map.rect.h as u32, 1.0) {
+                    while wanted.insert(tile) {
+                        match tile.parent() {
+                            Some(parent) => tile = parent,
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let wanted: Vec<_> = wanted.into_iter().collect();
+    let all = slides_engine::MemoryFiles::new(vec![(slides_engine::MAP_TILES_FILE.to_string(), oslo_tiles().into())]);
+    let engine = slides_engine::PackedTiles::open(&all, slides_engine::MAP_TILES_FILE).unwrap();
+    let mut kept: Vec<(slides_engine::TileId, Vec<u8>)> = wanted.iter().filter_map(|&id| engine.tile(id).map(|bytes| (id, bytes))).collect();
+    kept.sort_by_key(|(id, _)| id.hilbert());
+    let mut out = Vec::new();
+    slides_engine::write_pmtiles(&mut kept.into_iter(), slides_engine::MAP_ATTRIBUTION, &mut out).unwrap();
+    std::fs::write(example.join("assets/basemap.pmtiles"), &out).unwrap();
+    eprintln!("{} of the {} tiles wanted, {} bytes", wanted.iter().filter(|&&id| engine.covers(id)).count(), wanted.len(), out.len());
 }
