@@ -598,7 +598,7 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         let tiles = job.tiles.as_ref().map(|tiles| tiles.get_or_init(|| crate::TileSet::for_talk(files).0).clone());
         let ground = tiles.as_deref().map(|tiles| crate::Ground { basemap: job.on.basemap, tiles });
         let missed = tiles.as_deref().map(crate::TileSet::missed);
-        let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32, ground };
+        let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32, ground, attribution: true };
         let drawn = crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h);
         (drawn, tiles.as_deref().map(crate::TileSet::missed) == missed)
     }));

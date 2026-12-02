@@ -36,6 +36,9 @@ zeno = "=0.3.3"
 # Unzipping vector tiles and the directories of packed background maps, and zipping them when
 # they're packed. Already built for zip (and resvg), with the same features.
 flate2 = "=1.1.11"
+# Triangulating the tops of a tilted map's raised shapes, holes and all. Already built for the
+# window toolkit, at the version it uses.
+lyon_tessellation = "=1.0.23"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

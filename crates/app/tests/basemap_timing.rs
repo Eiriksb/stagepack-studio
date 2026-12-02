@@ -52,7 +52,7 @@ fn a_streets_frame_at_1080p_draws_within_16_ms_at_4_threads() {
     let side = 512.0 / 16384.0;
     let middle = from_world((8681.0 * side, 4764.0 * side));
     let view = MapView { lat: middle.lat, lon: middle.lon, zoom: 13.0, turn: 0.0, tilt: 0.0 };
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: Some(Ground { basemap: Basemap::Streets, tiles: &tiles }) };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: Some(Ground { basemap: Basemap::Streets, tiles: &tiles }), attribution: true };
     // Once to decode its tiles and shape its labels, as the first frame of a map does.
     draw_map(&projected, &styles, &look, &theme, &mut fonts, 1920, 1080);
     let mut median = |threads: usize| {

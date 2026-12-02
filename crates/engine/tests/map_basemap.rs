@@ -159,7 +159,7 @@ impl Scene {
     }
 
     fn look<'a>(&self, ground: Option<Ground<'a>>) -> MapLook<'a> {
-        MapLook { view: self.view, hidden: &[], highlight: &[], scale: self.scale as f32, ground }
+        MapLook { view: self.view, hidden: &[], highlight: &[], scale: self.scale as f32, ground, attribution: true }
     }
 }
 

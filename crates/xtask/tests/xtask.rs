@@ -52,6 +52,8 @@ fn every_dependency_has_its_notice() {
     // Packages only one platform needs are in too.
     assert!(text.contains("windows-sys 0.61.2"));
     assert!(text.contains("portable-pty 0.9.0"));
+    // The engine's own, which the window toolkit builds too: what raises a tilted map's shapes.
+    assert!(text.contains("lyon_tessellation 1.0.23"));
     // The fonts, the toolchain and OpenH264.
     for needle in ["Inter Project Authors", "JetBrains Mono", "Noto", "Apache License", "LLVM-exception", "OpenH264", "Cisco"] {
         assert!(text.contains(needle), "'{needle}' is missing from the notices");

@@ -7307,6 +7307,7 @@ dependencies = [
  "flate2",
  "image",
  "libc",
+ "lyon_tessellation",
  "proptest",
  "quick-xml 0.41.0",
  "resvg 0.46.0",

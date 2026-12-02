@@ -118,7 +118,9 @@ pub struct Model {
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
-    /// One for each position, of length one: the model's own, or made from its triangles.
+    /// One for each position, of length one: the model's own, or made from its triangles. One
+    /// of all zeros is drawn unlit, at its own colour: never read from a file, but made for a
+    /// map's ground.
     pub normals: Vec<[f32; 3]>,
     /// Where each position lies on the texture, from its top left, when `textured`; otherwise
     /// empty.

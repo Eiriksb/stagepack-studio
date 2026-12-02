@@ -52,7 +52,7 @@ const PANEL_NAME_MOST_CHARS: usize = 40;
 pub(super) type World = (f64, f64);
 
 /// A feature's shape in world units.
-enum Parts {
+pub(super) enum Parts {
     Points(Vec<World>),
     Lines(Vec<Vec<World>>),
     Polygons(Vec<Vec<Vec<World>>>),
@@ -61,11 +61,11 @@ enum Parts {
 /// A feature projected once: its shape, made continuous across ±180, the world x of its first
 /// vertex, which the whole of it is moved by, its world bounds, where its label goes, and the
 /// text of its label, if its layer's style names a field it has: none of its other fields.
-struct Placed {
-    parts: Parts,
-    reference: f64,
+pub(super) struct Placed {
+    pub(super) parts: Parts,
+    pub(super) reference: f64,
     /// West, north, east, south: least x, least y, most x, most y.
-    bounds: [f64; 4],
+    pub(super) bounds: [f64; 4],
     label_at: Option<World>,
     label: Option<Box<str>>,
 }
@@ -88,7 +88,7 @@ struct LabelsKept {
 /// A map's data projected to world units once, with each feature's world bounds, and the
 /// labels shaped for it so far.
 pub struct Projected {
-    layers: Vec<Vec<Placed>>,
+    pub(super) layers: Vec<Vec<Placed>>,
     labels: Mutex<LabelsKept>,
     /// The background's labels shaped and drawn so far, and its attribution.
     pub(super) ground_labels: Mutex<GroundLabelsKept>,
@@ -269,7 +269,7 @@ fn centroid(ring: &[World]) -> Option<World> {
 }
 
 /// Whether `at` is inside `rings`, even-odd.
-fn contains<P: Copy + Into<(f64, f64)>>(rings: &[Vec<P>], at: (f64, f64)) -> bool {
+pub(super) fn contains<P: Copy + Into<(f64, f64)>>(rings: &[Vec<P>], at: (f64, f64)) -> bool {
     let mut inside = false;
     for ring in rings {
         let Some(&last) = ring.last() else { continue };
@@ -286,8 +286,9 @@ fn contains<P: Copy + Into<(f64, f64)>>(rings: &[Vec<P>], at: (f64, f64)) -> boo
 }
 
 /// How a view of a map is looked at in a frame: where from, which layers are hidden, which
-/// features, as (layer, feature), are highlighted, how many pixels a slide unit is, and the
-/// background map under the data, if it has one.
+/// features, as (layer, feature), are highlighted, how many pixels a slide unit is, the
+/// background map under the data, if it has one, and whether that background's attribution is
+/// drawn: always, but on a tilted map's ground picture, where it's drawn upright afterwards.
 #[derive(Clone, Copy, Debug)]
 pub struct MapLook<'a> {
     pub view: MapView,
@@ -295,10 +296,11 @@ pub struct MapLook<'a> {
     pub highlight: &'a [(usize, usize)],
     pub scale: f32,
     pub ground: Option<Ground<'a>>,
+    pub attribution: bool,
 }
 
 impl MapLook<'_> {
-    fn hides(&self, layer: usize) -> bool {
+    pub(super) fn hides(&self, layer: usize) -> bool {
         self.hidden.get(layer).copied().unwrap_or(false)
     }
 }
@@ -578,8 +580,8 @@ pub(super) fn clip_segment(a: (f64, f64), b: (f64, f64), clip: [f64; 4]) -> Opti
 /// `w` by `h` pixels: its ground, or its background map and the background's labels if `look`
 /// gives one; then each layer not hidden, earlier files first, its polygons filled even-odd and
 /// outlined, then its lines, then its points; then the highlighted features in the accent; then
-/// the labels; then, over a background map, its attribution. The data's labels are placed first,
-/// and the background's kept clear of them.
+/// the labels; then, over a background map, its attribution, if `look` says it's drawn. The
+/// data's labels are placed first, and the background's kept clear of them.
 ///
 /// Each feature's vertices are mapped, thinned, clipped and stroked once, its features shared out
 /// among the threads of the pool; then the frame is filled in bands of its rows, again shared out,
@@ -645,7 +647,7 @@ pub fn draw_map_holding(projected: &Projected, styles: &[MapStyle], look: &MapLo
             placed = placed_labels_in(projected, styles, look, theme, fonts, &frame, size, &mut collisions);
         });
         labels = data_labels(fonts, placed);
-        let (credit, placed) = background_labels(projected, ground, &style, made.labels, theme, fonts, &mut collisions, scale, size);
+        let (credit, placed) = background_labels(projected, ground, &style, made.labels, theme, fonts, &mut collisions, (scale, size, look.attribution));
         ground_labels = placed.into_iter().map(|(mark, _)| mark).collect();
         attribution.extend(credit.map(|(mark, _)| mark));
         tiles = made.marks;
@@ -1452,22 +1454,36 @@ pub fn map_labels_placed(projected: &Projected, styles: &[MapStyle], look: &MapL
         return (data, Vec::new(), None);
     };
     let wanted = basemap::tiles_drawn(ground.tiles, &frame, size, scale).iter().flat_map(|tile| basemap::tile_labels(tile, &frame)).collect();
-    let (credit, placed) = background_labels(projected, ground, &style, wanted, theme, fonts, &mut collisions, scale, size);
+    let (credit, placed) = background_labels(projected, ground, &style, wanted, theme, fonts, &mut collisions, (scale, size, look.attribution));
     (data, placed.into_iter().map(|(_, label)| label).collect(), credit.map(|(_, clear)| clear))
 }
 
-/// The attribution of the background `ground` in `style`, and what it keeps clear, added to
-/// `collisions`; then the background's labels of those `wanted`, placed clear of `collisions`,
-/// as [`draw_map`] and [`map_labels_placed`] both place them.
+/// The attribution of the background `ground` in `style`, if it's drawn, and what it keeps
+/// clear, added to `collisions`; then the background's labels of those `wanted`, placed clear of
+/// `collisions`, as [`draw_map`] and [`map_labels_placed`] both place them.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn background_labels(projected: &Projected, ground: Ground, style: &basemap::BasemapStyle, wanted: Vec<basemap::LabelWanted>, theme: &Theme, fonts: &mut Fonts, collisions: &mut Collisions, scale: f32, size: (u32, u32)) -> (Option<(Mark<'static>, [f32; 4])>, Vec<(Mark<'static>, GroundLabel)>) {
+fn background_labels(projected: &Projected, ground: Ground, style: &basemap::BasemapStyle, wanted: Vec<basemap::LabelWanted>, theme: &Theme, fonts: &mut Fonts, collisions: &mut Collisions, (scale, size, attribution): (f32, (u32, u32), bool)) -> (Option<(Mark<'static>, [f32; 4])>, Vec<(Mark<'static>, GroundLabel)>) {
     let mut kept = projected.ground_labels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let credit = basemap::attribution(&basemap::map_attribution(ground.tiles), style, theme, fonts, &mut kept, scale, size);
+    let credit = if attribution { basemap::attribution(&basemap::map_attribution(ground.tiles), style, theme, fonts, &mut kept, scale, size) } else { None };
     if let Some((_, clear)) = &credit {
         collisions.add(*clear);
     }
     let placed = basemap::ground_labels(wanted, style, theme, fonts, &mut kept, collisions, scale, size);
     (credit, placed)
+}
+
+/// Draws the attribution of the background `ground` alone over `pixmap`, a frame drawn at `scale`
+/// pixels a slide unit: in the place, size and colours [`draw_map`] gives it. A tilted map's
+/// ground picture is drawn without it, and this lays it upright over the finished frame. Nothing
+/// is drawn for a map with no background.
+pub fn draw_map_attribution(pixmap: &mut Pixmap, ground: &Ground, theme: &Theme, fonts: &mut Fonts, scale: f32) {
+    let Some(style) = basemap_style(ground.basemap, theme) else { return };
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let size = (pixmap.width(), pixmap.height());
+    let mut kept = GroundLabelsKept::default();
+    if let Some((mark, _)) = basemap::attribution(&basemap::map_attribution(ground.tiles), &style, theme, fonts, &mut kept, scale, size) {
+        mark.draw(&mut pixmap.as_mut(), 0);
+    }
 }
 
 /// The topmost feature at `at`, in pixels of a box `w` by `h` that `look` is drawn in, as

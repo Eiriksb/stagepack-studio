@@ -264,6 +264,34 @@ fn a_textured_grid_shows_its_texture() {
     }
 }
 
+/// A red square a side of 2 about the origin, facing z, every normal all zeros: unlit.
+fn unlit_red_square() -> Model {
+    let positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let mesh = Mesh {
+        normals: vec![[0.0; 3]; 4],
+        colours: vec![[1.0, 0.0, 0.0, 1.0]; 4],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        positions,
+        double_sided: true,
+        ..Mesh::default()
+    };
+    let facts = ModelFacts { kind: ModelKind::Mesh, triangles: 2, points: 0, bounds: ([-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]) };
+    Model { meshes: vec![mesh], points: None, texture: None, facts }
+}
+
+#[test]
+fn a_mesh_with_zero_normals_is_drawn_at_its_own_colour() {
+    let Some(drawer) = drawer("a_mesh_with_zero_normals_is_drawn_at_its_own_colour") else { return };
+    let scene = drawer.upload(unlit_red_square());
+    // Lit, a face turned from the light is darker than its colour: unlit, it never is.
+    for (yaw, pitch) in [(0.0, 0.0), (60.0, 0.0), (-50.0, 30.0), (20.0, -60.0), (180.0, 10.0)] {
+        let view = View { yaw, pitch, distance: 5.0, target: [0.0, 0.0, 0.0] };
+        let picture = picture(drawer.draw(&scene, view, 120, 120)).expect("drawn");
+        let [red, green, blue, alpha] = rgba(&picture, 60, 60);
+        assert!(red >= 253 && green <= 2 && blue <= 2 && alpha == 255, "seen from yaw {yaw}, pitch {pitch} the square is {:?}", [red, green, blue, alpha]);
+    }
+}
+
 #[test]
 fn a_cloud_is_drawn_as_points() {
     let Some(drawer) = drawer("a_cloud_is_drawn_as_points") else { return };

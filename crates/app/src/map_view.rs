@@ -117,7 +117,7 @@ impl MapShowState {
     /// panel there; or, over nothing, closes its panel and clears its highlight.
     pub(crate) fn click(&mut self, map: &LoadedMap, at: (f64, f64), now: Instant) {
         let (w, h) = box_size(&map.on);
-        let look = MapLook { view: self.view_at(now), hidden: &self.hidden, highlight: &self.highlight, scale: 1.0, ground: None };
+        let look = MapLook { view: self.view_at(now), hidden: &self.hidden, highlight: &self.highlight, scale: 1.0, ground: None, attribution: true };
         let hit = feature_at(&map.projected, &map.styles, &look, w.round() as u32, h.round() as u32, (at.0 as f32, at.1 as f32));
         match hit {
             Some(hit) => {
@@ -500,7 +500,7 @@ fn run(map: &LoadedMap, asked: &Receiver<Ask>, answer: &Sender<Answer>) {
         if let Some((number, ask)) = frame {
             let before = tiles_changed();
             let ground = map.ground();
-            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground };
+            let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground, attribution: true };
             let drawn = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(feature = "test-hooks")]
                 if FAIL_NEXT_FRAME.swap(false, Ordering::SeqCst) {

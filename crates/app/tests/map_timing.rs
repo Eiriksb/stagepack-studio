@@ -103,7 +103,7 @@ fn a_200000_vertex_map_draws_a_1080p_frame_within_16_ms() {
     let projected = Projected::new(&data, &styles);
     let mut fonts = Fonts::bundled_only();
     let view = MapView::fitting(map_bounds(&data).unwrap(), 960.0, 540.0);
-    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: None };
+    let look = MapLook { view, hidden: &[], highlight: &[], scale: 2.0, ground: None, attribution: true };
     // Once to shape its labels, as the first frame of a map does.
     draw_map(&projected, &styles, &look, &theme, &mut fonts, 1920, 1080);
     let mut median = |threads: usize| {
