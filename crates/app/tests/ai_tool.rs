@@ -859,6 +859,22 @@ fn the_map_example_checks_clean_with_its_background_packed() {
     assert!(text(&output.stdout).contains("This map's background isn't packed, so the show needs the internet for it. Pack for travel to take it along."), "{}", text(&output.stdout));
 }
 
+#[test]
+fn the_map_example_checks_clean_with_its_3d_slide_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = example_talk(dir.path(), |slides| slides.to_string());
+    let slides = std::fs::read_to_string(talk.join("slides.md")).unwrap();
+    assert!(slides.contains("# The farm in 3D"), "the example has its 3D slide");
+    assert!(slides.contains("tilt=\"45\"") && slides.contains("turn=\"-35\""), "the 3D slide is tilted and turned");
+    assert!(slides.contains("assets/buildings.geojson"), "the 3D slide shows the buildings");
+    let buildings = std::fs::read_to_string(talk.join("assets/buildings.geojson")).unwrap();
+    assert!(buildings.matches("\"height\"").count() >= 12, "about a dozen buildings, each with a height");
+    assert!(talk.join("assets/buildings.style.json").exists());
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(text(&output.stdout).contains("No problems found."), "{}", text(&output.stdout));
+}
+
 /// The example's talk, copied into `dir/talk`, its map's tag changed by `edit`.
 fn example_talk(dir: &Path, edit: impl Fn(&str) -> String) -> std::path::PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map");

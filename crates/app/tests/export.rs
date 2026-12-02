@@ -841,16 +841,20 @@ fn cut_the_examples_background() {
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/map");
     let source = std::fs::read_to_string(example.join("slides.md")).unwrap();
     let mut deck = slides_engine::Deck::open(Box::new(FolderFiles::new(example.clone())), slides_engine::Fonts::bundled_only(), source);
-    // Only what the example's views show at a pixel a slide unit, a zoom either side, and every
+    // Only what the example's views need at a pixel a slide unit, a zoom either side, and every
     // ancestor: the fuller pack the person gets from Pack for travel is more than an example needs.
     let mut wanted = std::collections::BTreeSet::new();
     for map in stagepack_studio::map_tiles::pack::background_maps(&mut deck) {
         let files = deck.talk_files();
         let start = slides_engine::map_starting_view(&map, files);
         for view in std::iter::once(start).chain(map.views.iter().copied()) {
-            for zoom in [view.zoom - 1.0, view.zoom, view.zoom + 1.0] {
-                let view = slides_engine::MapView { zoom, ..view };
-                for mut tile in slides_engine::tiles_seen(view, map.rect.w as u32, map.rect.h as u32, 1.0) {
+            // The boxes Pack for travel and check hold the view to need: the ground square for a
+            // tilted one, the box grown by half for a flat one.
+            let view = view.cleaned();
+            let zoom = slides_engine::tile_zoom(view.zoom, 1.0);
+            let room = (f64::from(map.rect.w), f64::from(map.rect.h));
+            for z in zoom.saturating_sub(1)..=(zoom + 1).min(slides_engine::MAP_MOST_TILE_ZOOM) {
+                for mut tile in slides_engine::view_tiles_box(view, room, z).tiles() {
                     while wanted.insert(tile) {
                         match tile.parent() {
                             Some(parent) => tile = parent,

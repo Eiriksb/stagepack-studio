@@ -18,3 +18,11 @@ layout: content
 <Button label="Show North field" do="highlight" on="farm" value="name=North field" x="260" y="920" w="320" h="96" />
 
 <Button label="Walk on or off" do="toggle" on="farm" value="walk" look="secondary" x="620" y="920" w="320" h="96" />
+
+---
+layout: content
+---
+
+# The farm in 3D
+
+<Map id="farm3d" basemap="light" online="true" src="assets/fields.geojson;assets/buildings.geojson;assets/walk.gpx;assets/stops.csv" center="59.932 10.7445" zoom="14.4" tilt="45" turn="-35" x="540" y="200" w="840" h="700" />
