@@ -541,3 +541,32 @@ fn map_scene_timing() {
     println!("100,000 raised boxes built: {:?} median, {:?} at most", times[2], times[4]);
     assert!(times[2] <= Duration::from_millis(1500), "the median was {:?}", times[2]);
 }
+
+#[test]
+fn a_tilted_stills_tiles_lie_on_its_ground_square_when_the_ground_is_capped() {
+    // A full-slide box: its ground square is 5,760 units a side, drawn at the 4,096 pixels a
+    // ground has at most, so its pixels aren't its units.
+    let on = MapOn {
+        srcs: Vec::new(),
+        start: Some(MapView { lat: 59.93, lon: 10.74, zoom: 15.0, turn: 0.0, tilt: 45.0 }),
+        views: Vec::new(),
+        basemap: Basemap::Light,
+        online: true,
+        style: StyleAttrs::default(),
+        rect: Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 },
+        rotate: 0.0,
+    };
+    let ground = ground_view(on.start.unwrap(), (1920.0, 1080.0), 1.0);
+    assert_eq!(ground.pixels, MAP_GROUND_MOST_SIDE);
+    assert!(ground.side > f64::from(ground.pixels));
+    let middle = to_world(LonLat { lon: 10.74, lat: 59.93 });
+    let half = ground.side / 2.0 / 15f64.exp2();
+    let tiles = map_still_tiles(&on, &MemoryFiles::new(Vec::new()));
+    assert!(!tiles.is_empty());
+    for id in tiles {
+        let side = MAP_WORLD / f64::from(1u32 << id.z);
+        let (west, north) = (f64::from(id.x) * side, f64::from(id.y) * side);
+        let on_square = west < middle.0 + half && west + side > middle.0 - half && north < middle.1 + half && north + side > middle.1 - half;
+        assert!(on_square, "{id:?} lies off the ground square");
+    }
+}
