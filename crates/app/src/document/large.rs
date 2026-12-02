@@ -38,6 +38,13 @@ pub(crate) struct LargeHome {
     /// working copy, and lie in last time's still, which is kept until they're taken in.
     left_in_last: LeftInLast,
     readers: Arc<Readers>,
+    /// The talk's tiles as handed out to its stills and the maps read for the show and the
+    /// editor, while the deck or any of those holds them.
+    tiles_handed: Vec<std::sync::Weak<std::sync::OnceLock<Arc<slides_engine::TileSet>>>>,
+    /// The talk's tiles opened from those, as long as anything holds them, as a map read for the
+    /// show does after the deck has let go of them: a save that replaces the pack has them let go
+    /// of it, and open it again after.
+    tiles_opened: Mutex<Vec<std::sync::Weak<slides_engine::TileSet>>>,
     /// Where a video a pack holds compressed is unpacked to; the app's own if none is given.
     cache: Option<VideoCache>,
     /// Whether a large file was ever to be copied into the working copy, which made its folder.
@@ -894,9 +901,40 @@ impl Document {
         self.tiles_answer = answer;
     }
 
+    /// Changes whenever the talk's files do, as far as its deck has been told.
+    pub fn files_generation(&self) -> u64 {
+        self.deck.files_generation()
+    }
+
     /// The talk's background maps' tiles, shared by its stills and the maps read for the show.
     pub fn map_tiles(&mut self) -> slides_engine::MapTiles {
-        self.deck.map_tiles()
+        let tiles = self.deck.map_tiles();
+        let handed = &mut self.large.tiles_handed;
+        handed.retain(|held| held.strong_count() > 0);
+        if !handed.iter().any(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(&tiles))) {
+            handed.push(Arc::downgrade(&tiles));
+        }
+        tiles
+    }
+
+    /// The talk's tiles handed out, opened, and still held by anything.
+    fn tiles_held(&self) -> Vec<Arc<slides_engine::TileSet>> {
+        let mut opened = self.large.tiles_opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for tiles in self.large.tiles_handed.iter().filter_map(|held| held.upgrade()?.get().cloned()) {
+            if !opened.iter().any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(&tiles))) {
+                opened.push(Arc::downgrade(&tiles));
+            }
+        }
+        opened.retain(|known| known.strong_count() > 0);
+        opened.iter().filter_map(std::sync::Weak::upgrade).collect()
+    }
+
+    /// The talk's tiles opened as a map read for the show opens them, from the files an export
+    /// reads, for tests.
+    #[doc(hidden)]
+    pub fn map_tiles_opened_for_test(&mut self) -> Arc<slides_engine::TileSet> {
+        let files = self.files_for_export();
+        self.map_tiles().get_or_init(|| slides_engine::TileSet::for_talk(&*files).0).clone()
     }
 
     /// Says that tiles of background maps may have arrived: whether a slide shows a map's still
@@ -1310,16 +1348,31 @@ impl Document {
     }
 
     /// A save that replaces the talk's pack begins: nothing of the talk is opened until
-    /// [`Self::pack_save_ended`], and every reader held is let go of first. How many there were
-    /// is given.
+    /// [`Self::pack_save_ended`], and every reader held is let go of first, the tiles of the maps
+    /// shown among them. How many there were is given.
     pub fn begin_saving_the_pack(&self) -> usize {
-        self.large.readers.begin_saving()
+        // The tiles of the maps shown hold the pack too: they draw from memory and the cache
+        // meanwhile, and read the pack written once it's read back.
+        let mut tiles_let_go = 0;
+        for tiles in self.tiles_held() {
+            tiles.let_go_of_pack();
+            tiles_let_go += 1;
+        }
+        self.large.readers.begin_saving() + tiles_let_go
     }
 
     /// The save that replaced the pack is done, whatever came of it: the talk's files can be
     /// opened again, and the stills that waited for it are made.
     pub fn pack_save_ended(&mut self) {
+        let was_saving = self.large.readers.saving();
         self.large.readers.save_ended();
+        // The tiles of the maps shown read the pack as it is now, saved or not.
+        if was_saving {
+            let files = self.files_for_export();
+            for tiles in self.tiles_held() {
+                tiles.reopen_pack(&*files);
+            }
+        }
         self.read_waiting_facts_again();
         // Those wanted meanwhile, as well as those that waited.
         self.ask_for_stills();

@@ -816,8 +816,12 @@ impl TileCache for FarCache {
     }
 }
 
+/// The tests that say tiles arrived, which every deck sees, go one at a time.
+static TILES_ARRIVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_still_is_drawn_again_when_tiles_arrive() {
+    let _one = TILES_ARRIVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = Arc::new(FarCache(AtomicBool::new(false)));
     set_tile_cache(cache.clone());
     let source = "<Map src=\"assets/places.csv\" basemap=\"streets\" center=\"0.05 100.05\" zoom=\"13\" x=\"0\" y=\"0\" w=\"960\" h=\"540\" />\n";
@@ -842,6 +846,26 @@ fn the_still_is_drawn_again_when_tiles_arrive() {
     note_tiles_arrived();
     assert!(plain.tiles_arrived().is_empty());
     cache.0.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_still_with_all_its_tiles_isnt_drawn_again_when_tiles_arrive() {
+    let _one = TILES_ARRIVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let middle = area_middle();
+    let source = format!("<Map src=\"assets/places.csv\" basemap=\"streets\" center=\"{} {}\" zoom=\"14\" x=\"0\" y=\"0\" w=\"960\" h=\"540\" />\n", middle.lat, middle.lon);
+    let mut deck = deck_of(&source, files_with(Some(fixture_bytes().to_vec()), &[("assets/places.csv", PLACES)]));
+    let made = stills_decoded_on_this_thread();
+    let before = still_of(&mut deck);
+    assert_eq!(stills_decoded_on_this_thread(), made + 1, "drawn once");
+    deck.tiles_arrived();
+    // Every tile it shows is packed: tiles arriving, as while Pack for travel fetches, never have
+    // it drawn again.
+    for _ in 0..20 {
+        note_tiles_arrived();
+        assert!(deck.tiles_arrived().is_empty(), "no slide is laid out again");
+        assert!(Arc::ptr_eq(&before, &still_of(&mut deck)));
+    }
+    assert_eq!(stills_decoded_on_this_thread(), made + 1, "never drawn again");
 }
 
 #[test]

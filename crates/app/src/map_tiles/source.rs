@@ -31,13 +31,6 @@ pub struct TileSource {
 }
 
 impl TileSource {
-    /// The source as OpenFreeMap gives it now, kept in the app's cache; or the one kept there
-    /// last, if its TileJSON is refused. Never asked for by a test, which has its own cache.
-    pub fn get(stop: &AtomicBool) -> Result<TileSource, NetFailure> {
-        let cache = DiskCache::app().ok_or(NetFailure::Refused)?;
-        TileSource::get_in(&cache, stop)
-    }
-
     /// The source as its TileJSON gives it now, kept in `cache`'s folder and keying it; or, if
     /// the TileJSON is refused, the one kept there last. Network failures are said as they are.
     pub fn get_in(cache: &DiskCache, stop: &AtomicBool) -> Result<TileSource, NetFailure> {

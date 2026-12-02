@@ -328,6 +328,8 @@ impl WorkspaceView {
                         cx.notify();
                     });
                 }
+                // What's said of the map selected is found again, from the maps as they are now.
+                this.slide_editor.update(cx, |editor, cx| editor.forget_map_said(cx));
                 match done {
                     // Packed, but Cancel came as it was put in place: the demo isn't started.
                     Ok(bytes) if stopped => this.demo_finished(packed_maps(bytes), cx),

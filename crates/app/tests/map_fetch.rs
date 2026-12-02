@@ -648,3 +648,63 @@ fn answers_that_are_not_tiles_do_not_say_unreachable() {
     assert_eq!(tiles_asked(&server).len(), 3 + 3 + 1);
     assert!(!fetcher.unreachable(), "only one without an answer since the last answer");
 }
+
+#[test]
+fn a_failing_tilejson_is_asked_once_a_minute_and_the_kept_source_used_meanwhile() {
+    let _one = one_at_a_time();
+    let busy = Arc::new(AtomicBool::new(true));
+    let base: Arc<std::sync::OnceLock<String>> = Arc::new(std::sync::OnceLock::new());
+    let server = Server::start({
+        let (base, busy) = (base.clone(), busy.clone());
+        move |path| {
+            if path == "/planet" {
+                if busy.load(Ordering::SeqCst) {
+                    return Reply::Fixed(503, Vec::new(), b"busy".to_vec());
+                }
+                return ok(tilejson(&format!("{}/planet/{VERSION}/{{z}}/{{x}}/{{y}}.pbf", base.get().unwrap())));
+            }
+            let Some(id) = tile_of(path) else { return Reply::Fixed(404, Vec::new(), b"not here".to_vec()) };
+            match fixture().tile(id) {
+                Some(bytes) => ok(bytes),
+                None => Reply::Fixed(404, Vec::new(), b"not here".to_vec()),
+            }
+        }
+    });
+    base.set(server.base.clone()).unwrap();
+    set_tile_source_for_test(&server.url("/planet"));
+    let tilejson_asked = || server.heads.lock().unwrap().iter().filter(|head| head.first().is_some_and(|line| line.starts_with("GET /planet "))).count();
+    let tiles = fixture_tiles();
+
+    // With no source kept, every tile fails, but the TileJSON is asked for once.
+    let (_folder, cache) = scratch_cache();
+    let fetcher = Fetcher::in_cache(cache.clone());
+    for &id in &tiles[..8] {
+        fetcher.want(&[id]);
+        fetcher.wait_idle_for_tests();
+    }
+    assert_eq!(tilejson_asked(), 1, "asked once for eight tiles");
+    assert!(tiles_asked(&server).is_empty());
+
+    // With a source kept, it's used meanwhile.
+    let (_kept_folder, kept) = scratch_cache();
+    kept.keep_source(&TileSource { template: format!("{}/planet/{VERSION}/{{z}}/{{x}}/{{y}}.pbf", server.base), version: VERSION.into() }).unwrap();
+    let with_kept = Fetcher::in_cache(kept.clone());
+    with_kept.want(&tiles[..8]);
+    with_kept.wait_idle_for_tests();
+    assert_eq!(tilejson_asked(), 2, "its own first ask");
+    assert!(tiles[..8].iter().all(|&id| kept.cached(id).is_some()), "the kept source's tiles arrive");
+    with_kept.want(&tiles[8..14]);
+    with_kept.wait_idle_for_tests();
+    assert_eq!(tilejson_asked(), 2, "not again within 60 s");
+
+    // A minute on, it's asked for again, and once it answers, it's used.
+    advance_clock_for_test(Duration::from_secs(61));
+    busy.store(false, Ordering::SeqCst);
+    fetcher.want(&tiles[14..17]);
+    fetcher.wait_idle_for_tests();
+    assert_eq!(tilejson_asked(), 3);
+    assert!(tiles[14..17].iter().all(|&id| cache.cached(id).is_some()));
+    fetcher.want(&tiles[17..]);
+    fetcher.wait_idle_for_tests();
+    assert_eq!(tilejson_asked(), 3, "kept once had");
+}

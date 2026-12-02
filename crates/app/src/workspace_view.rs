@@ -724,6 +724,7 @@ impl WorkspaceView {
                 EditorEvent::Edited => this.edited(cx),
                 EditorEvent::Said(said) => this.say(said.clone(), cx),
                 EditorEvent::Unsaid(said) => this.unsay(said, cx),
+                EditorEvent::Resaid(was, now) => this.resay(was, now.clone(), cx),
                 EditorEvent::StartTerminal => this.start_selected_terminal(window, cx),
                 EditorEvent::LoadTiles => {
                     this.ask_for_tiles(window, cx);
@@ -1525,6 +1526,13 @@ impl WorkspaceView {
             self.status = None;
             self.status_fading = None;
             cx.notify();
+        }
+    }
+
+    /// Puts `now` on the status line in place of `was`, if it's still what the line says.
+    fn resay(&mut self, was: &SharedString, now: SharedString, cx: &mut Context<Self>) {
+        if self.status.as_ref() == Some(was) {
+            self.say(now, cx);
         }
     }
 

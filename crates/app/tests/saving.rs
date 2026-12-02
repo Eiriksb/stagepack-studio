@@ -914,3 +914,50 @@ fn after_a_save_a_crash_brings_back_no_saved_picture_as_unsaved() {
     assert_eq!(first_shows(&mut recovered), (true, false), "the picture is the talk's, as it is on disk");
     assert!(recovered.added_files().is_empty());
 }
+
+#[test]
+fn a_maps_packed_tiles_are_read_again_after_a_packed_talk_is_saved_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("talk");
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    let source = format!("{TWO_SLIDES}\n---\n\n<Map src=\"assets/places.geojson\" basemap=\"light\" center=\"59.93 10.74\" zoom=\"13\" />\n");
+    std::fs::write(folder.join("slides.md"), source).unwrap();
+    std::fs::write(folder.join("assets/places.geojson"), r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let fixture = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/fixtures/basemap/area.pmtiles")).unwrap();
+    std::fs::write(folder.join(slides_engine::MAP_TILES_FILE), &fixture).unwrap();
+    let file = dir.path().join("talk.sptx");
+    pack_folder(&folder, &file, "test").unwrap();
+    let mut doc = Document::open_packed(&file, Fonts::bundled_only()).unwrap();
+    // A map read for the show, or moved in the editor, holds the talk's tiles as they were opened.
+    let tiles = doc.map_tiles_opened_for_test();
+    let fixture = slides_engine::PackedTiles::open(&slides_engine::MemoryFiles::new(vec![(slides_engine::MAP_TILES_FILE.to_string(), fixture.into())]), slides_engine::MAP_TILES_FILE).unwrap();
+    let covered = |z: u8| (0..1u32 << z).flat_map(move |x| (0..1u32 << z).map(move |y| slides_engine::TileId { z, x, y }));
+    let ids: Vec<slides_engine::TileId> = (0..=8).flat_map(covered).filter(|&id| fixture.covers(id)).collect();
+    assert!(ids.len() >= 2, "{ids:?}");
+    assert!(matches!(tiles.get(ids[0]), slides_engine::Got::Here(_)), "read before the save");
+
+    // Saved in place, as the window does: everything reading the pack lets go of it meanwhile.
+    doc.add_slide("content").unwrap();
+    let let_go = doc.begin_saving_the_pack();
+    let saved = doc.save_job().reading_back(let_go > 0).run().unwrap();
+    doc.saved(saved);
+    doc.pack_save_ended();
+    let written = open_packed(&file).unwrap();
+    assert!(written.len(slides_engine::MAP_TILES_FILE).is_some(), "the save keeps the packed maps: {:?}", written.names());
+
+    // A tile not read before is read from the pack written, and nothing holds the one replaced.
+    for &id in &ids[1..] {
+        assert!(matches!(tiles.get(id), slides_engine::Got::Here(_)), "{id:?} is read after the save");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let replaced = format!("{} (deleted)", file.canonicalize().unwrap().display());
+        let held = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| target.to_string_lossy() == replaced)
+            .count();
+        assert_eq!(held, 0, "the pack replaced is held open");
+    }
+    drop(tiles);
+}

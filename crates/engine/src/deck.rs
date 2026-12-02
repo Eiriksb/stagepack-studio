@@ -632,6 +632,12 @@ impl Deck {
         self.slides_holding_pictures.clear();
     }
 
+    /// Changes whenever the talk's files do, as far as the deck has been told: when they're
+    /// replaced, added to, or a picture or component among them changed.
+    pub fn files_generation(&self) -> u64 {
+        self.files_generation
+    }
+
     /// Changes whenever any slide's text does, or how it's drawn: a slide's text changing always
     /// gives it a new version. For telling cheaply whether anything worked out from the text is
     /// still right.

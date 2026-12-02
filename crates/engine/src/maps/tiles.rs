@@ -225,6 +225,8 @@ pub struct TileSet {
     /// Let go of while the file is replaced, and opened again after.
     packed: RwLock<Option<PackedTiles>>,
     memory: Mutex<Memory>,
+    /// How many times a tile has been asked for and found missing.
+    missed: AtomicU64,
 }
 
 impl TileSet {
@@ -235,7 +237,7 @@ impl TileSet {
             Ok(packed) => (packed, Vec::new()),
             Err(why) => (None, vec![why]),
         };
-        (Arc::new(TileSet { packed: RwLock::new(packed), memory: Mutex::new(Memory::default()) }), notices)
+        (Arc::new(TileSet { packed: RwLock::new(packed), memory: Mutex::new(Memory::default()), missed: Default::default() }), notices)
     }
 
     /// Closes the talk's packed file, so that it can be replaced, as on Windows a file held open
@@ -256,6 +258,21 @@ impl TileSet {
     /// packed file, else from the cache. Never waits on the network. A tile that can't be read
     /// is missing, and isn't read again until tiles arrive.
     pub fn get(&self, id: TileId) -> Got {
+        let got = self.find(id);
+        if matches!(got, Got::Missing) {
+            self.missed.fetch_add(1, Ordering::SeqCst);
+        }
+        got
+    }
+
+    /// How many times a tile has been asked for and found missing, so far: a drawing that leaves
+    /// it as it was found every tile it asked for.
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Ordering::SeqCst)
+    }
+
+    /// The tile `id`, as [`Self::get`] gives it.
+    fn find(&self, id: TileId) -> Got {
         if id.z > MOST_HILBERT_ZOOM {
             return Got::Missing;
         }

@@ -187,6 +187,9 @@ pub enum EditorEvent {
     Said(SharedString),
     /// What was put on the status line no longer holds, and goes if it's still there.
     Unsaid(SharedString),
+    /// What was put on the status line, the first, now reads as the second: it's replaced if
+    /// it's still there.
+    Resaid(SharedString, SharedString),
     /// *Start* was pressed on the terminal selected, which runs a command.
     StartTerminal,
     /// *Load background maps* was pressed on the map selected: the yes is asked for again.
@@ -282,6 +285,13 @@ pub struct SlideEditor {
     /// once that's been found off the window's thread; and which is being found.
     map_said: Option<(mapping::MapSaidKey, mapping::MapSaid)>,
     map_said_asked: Option<mapping::MapSaidKey>,
+    /// How many times what's found of maps has been forgotten, so that a finding begun before
+    /// is let go of when it comes.
+    map_said_round: u64,
+    /// Whether what's selected is being told again as something it was found from changed,
+    /// rather than as it was picked: what's told then replaces what was told only if the status
+    /// line still says it.
+    retelling: bool,
 
     /// Where the caret and any composition were last drawn, so that the system's input method
     /// is told when they move, and only then.
@@ -436,6 +446,8 @@ impl SlideEditor {
             map_pan: None,
             map_said: None,
             map_said_asked: None,
+            map_said_round: 0,
+            retelling: false,
             ime_place: None,
             _subscriptions: subscriptions,
         }

@@ -717,6 +717,36 @@ fn pack_without_the_yes_asks_first_and_not_now_packs_nothing(cx: &mut TestAppCon
     assert!(said.starts_with("Packed "), "{said}");
 }
 
+/// Selects the map, by a click on it.
+fn select_map(typing: &Typing, cx: &mut TestAppContext) {
+    let map = thing(typing, cx, "<Map");
+    let at = typing.at(cx, map.rect.x + map.rect.w / 5., map.rect.y + map.rect.h / 5.);
+    typing.click(cx, at);
+    assert!(selected(typing, cx).is_some(), "the map is selected");
+}
+
+#[gpui_kit::test]
+fn the_selected_maps_note_goes_once_its_background_is_packed(cx: &mut TestAppContext) {
+    let around = around();
+    let typing = open_talk(cx, &around, &map_talk(&format!("{BACKGROUND} online=\"true\"")), false);
+    says_yes(cx, &typing);
+    select_map(&typing, cx);
+    let from_internet = format!("Map selected. {}", stagepack_studio::map_tiles::MAP_TILES_FROM_INTERNET);
+    assert!(until(&typing, cx, 30, |t, cx| t.status(cx).as_deref() == Some(from_internet.as_str())), "the note before; status {:?}", typing.status(cx));
+    assert!(pack(&typing, cx).starts_with("Packed "));
+    // Selected again, it says nothing of packing: its background is all packed now.
+    let mut seen = Vec::new();
+    let quiet = until(&typing, cx, 30, |t, cx| {
+        select_map(t, cx);
+        t.settle(cx);
+        let now = t.status(cx);
+        seen.push(now.clone());
+        now.as_deref() == Some("Map selected")
+    });
+    assert!(quiet, "no note once packed; said {:?}", seen.last());
+    assert!(seen.iter().flatten().all(|said| !said.contains("Pack for travel")), "{seen:?}");
+}
+
 /// How many of this process's open files are `path`.
 fn handles_to(path: &Path) -> usize {
     let Ok(path) = path.canonicalize() else { return 0 };

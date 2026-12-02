@@ -30,9 +30,9 @@ pub(super) struct MapPan {
     panning: bool,
 }
 
-/// Which map selected what's said of it is for: where its tag is written, and the talk's text then,
-/// by its hash.
-pub(super) type MapSaidKey = (Range<usize>, u64);
+/// Which map selected what's said of it is for: where its tag is written, the talk's text then,
+/// by its hash, and its files then, by their generation.
+pub(super) type MapSaidKey = (Range<usize>, u64, u64);
 
 /// What's found of the map selected, off the window's thread: what's wrong with it, if anything,
 /// and of its background, if it has one, whether it loads it online and whether its starting
@@ -263,7 +263,7 @@ impl SlideEditor {
         let (key, said) = self.map_said.as_ref()?;
         let [Thing::Block(source)] = selection.things.as_slice() else { return None };
         let document = self.document.as_ref()?.read(cx);
-        (key.0 == *source && key.1 == talk_hash(document.source())).then_some(said)
+        (key.0 == *source && key.1 == talk_hash(document.source()) && key.2 == document.files_generation()).then_some(said)
     }
 
     /// What's wrong with the map that's the one thing in `selection`, once that's been found, and
@@ -289,8 +289,23 @@ impl SlideEditor {
     /// or can't be reached: the map moved fetches what it lacks or not, and the note says so.
     pub fn tiles_answered(&mut self, cx: &mut Context<Self>) {
         self.show_moving(cx);
-        self.tell_selection(cx);
+        self.forget_map_said(cx);
         cx.notify();
+    }
+
+    /// Forgets what's been found of the map selected, as what it was found from has changed, as
+    /// when its background has been packed, and finds it again: what the status line says of it
+    /// is replaced, if it still says it.
+    pub fn forget_map_said(&mut self, cx: &mut Context<Self>) {
+        self.map_said = None;
+        self.map_said_asked = None;
+        self.map_said_round += 1;
+        self.retelling = true;
+        self.tell_selection(cx);
+        // Told already, as nothing's being found.
+        if self.map_said_asked.is_none() {
+            self.retelling = false;
+        }
     }
 
     /// Finds what's wrong with the map selected, if one is and that isn't known or being found
@@ -299,7 +314,7 @@ impl SlideEditor {
         let Some(document) = self.document.clone() else { return };
         let asked = document.update(cx, |document, _| {
             let map = document.selected_map()?;
-            let key = (map.source?, talk_hash(document.source()));
+            let key = (map.source?, talk_hash(document.source()), document.files_generation());
             Some((key, document.selected_map_asked(), document.files_for_export()))
         });
         let Some((key, asked, files)) = asked else { return };
@@ -311,6 +326,7 @@ impl SlideEditor {
             return;
         };
         self.map_said_asked = Some(key.clone());
+        let round = self.map_said_round;
         cx.spawn(async move |this, cx| {
             let said = cx
                 .background_spawn(async move {
@@ -324,11 +340,16 @@ impl SlideEditor {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                // Found from what's since been forgotten: it's found again.
+                if this.map_said_round != round {
+                    return;
+                }
                 if this.map_said_asked.as_ref() == Some(&key) {
                     this.map_said_asked = None;
                 }
                 this.map_said = Some((key, said));
                 this.tell_selection(cx);
+                this.retelling = false;
             })
             .ok();
         })

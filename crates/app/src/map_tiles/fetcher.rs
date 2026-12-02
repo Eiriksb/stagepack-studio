@@ -45,13 +45,16 @@ struct Shared {
     /// How many of the four requests are open.
     open: Mutex<usize>,
     freed: Condvar,
-    /// The source, once had.
-    source: Mutex<Option<TileSource>>,
+    /// The source, once had, and when asking for its TileJSON last failed, and how.
+    source: Mutex<SourceHad>,
     failures_in_row: AtomicUsize,
     /// How many of the four threads have started.
     workers: Mutex<usize>,
     closed: AtomicBool,
 }
+
+/// The source, once had, and when asking for its TileJSON last failed, and how.
+type SourceHad = (Option<TileSource>, Option<(Instant, NetFailure)>);
 
 #[derive(Default)]
 struct Queue {
@@ -96,7 +99,7 @@ impl Fetcher {
                 done: Condvar::new(),
                 open: Mutex::new(0),
                 freed: Condvar::new(),
-                source: Mutex::new(None),
+                source: Mutex::new((None, None)),
                 failures_in_row: AtomicUsize::new(0),
                 workers: Mutex::new(0),
                 closed: AtomicBool::new(false),
@@ -248,18 +251,36 @@ impl Shared {
         Ok(bytes)
     }
 
-    /// The source, got the first time it's needed, as one of the four requests.
+    /// The source, got the first time it's needed, as one of the four requests. Once asking for
+    /// it fails, it isn't asked for again for 60 s: the one kept in the cache's folder is used
+    /// meanwhile, if there is one, and otherwise the tile fails as the TileJSON did.
     fn source(&self, stop: &AtomicBool) -> Result<TileSource, NetFailure> {
-        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut had = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        let (source, failed) = &mut *had;
         if let Some(source) = source.as_ref() {
             return Ok(source.clone());
         }
+        if let Some((at, failure)) = *failed
+            && now().saturating_duration_since(at) < MAP_FAILED_WAIT
+        {
+            return self.cache.kept_source().ok_or(failure);
+        }
         let got = {
             let _request = self.request(stop)?;
-            TileSource::get_in(&self.cache, stop)?
+            TileSource::get_in(&self.cache, stop)
         };
-        *source = Some(got.clone());
-        Ok(got)
+        match got {
+            Ok(got) => {
+                *source = Some(got.clone());
+                *failed = None;
+                Ok(got)
+            }
+            Err(NetFailure::Cancelled) => Err(NetFailure::Cancelled),
+            Err(failure) => {
+                *failed = Some((now(), failure));
+                self.cache.kept_source().ok_or(failure)
+            }
+        }
     }
 
     /// One of the four requests, once one is free, or `Cancelled` if `stop` is set first.

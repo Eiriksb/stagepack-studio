@@ -263,7 +263,10 @@ impl StillJob {
     /// it's for a thread other than the window's.
     pub fn make(self, reader: Option<Box<dyn ReadSeek>>) -> MadeStill {
         let still = match &self.model {
-            _ if let Some(map) = &self.map => Made::Map(map.make()),
+            _ if let Some(map) = &self.map => {
+                let (drawn, complete) = map.make();
+                Made::Map(drawn, complete)
+            }
             _ if let Some(wanted) = &self.shape => {
                 let shaped: Shaped = wanted.shaped.clone().unwrap_or_else(|| Arc::from(shape(&wanted.laid, wanted.row, &mut wanted.fonts.clone().fonts())));
                 let placed = grid(wanted.laid.columns, wanted.laid.rows, wanted.rect).map(|grid| (grid.key(), Placed::from(place(&wanted.laid, &grid, &shaped))));
@@ -284,8 +287,8 @@ enum Made {
     Terminal(TerminalStill),
     /// A recording's screen's text, shaped, and placed in a box.
     Shaped(Shaped, Option<(GridKey, Placed)>),
-    /// A map's starting view, drawn.
-    Map(Arc<Pixmap>),
+    /// A map's starting view, drawn, and whether every tile of its background was at hand.
+    Map(Arc<Pixmap>, bool),
 }
 
 /// A still made aside, for [`crate::Deck::take_still`] to take in.
@@ -486,6 +489,8 @@ impl MapStill {
 /// Which still of a map: what its tag gives and the theme, as text, the box it's drawn in, in
 /// slide units' bits, the size it's drawn at, in pixels, and for a map with a background, what
 /// [`crate::tiles_changed`] was when it was asked for, so that it's drawn again when tiles arrive.
+/// One drawn with every tile of its background at hand has none: tiles arriving change nothing
+/// of it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MapKey {
     text: String,
@@ -524,13 +529,15 @@ pub struct MapStillJob {
 pub type MapTiles = Arc<std::sync::OnceLock<Arc<crate::TileSet>>>;
 
 impl MapStillJob {
-    /// The still, read from the files it was given and drawn: for a thread other than the window's.
-    fn make(&self) -> Arc<Pixmap> {
+    /// The still, read from the files it was given and drawn, and whether every tile of its
+    /// background was at hand: for a thread other than the window's.
+    fn make(&self) -> (Arc<Pixmap>, bool) {
         let mut fonts = self.fonts.clone().fonts();
-        match &self.files {
-            Some(files) => numbered_still(draw_map_still(self, &**files, &mut fonts)),
-            None => numbered_still(draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts)),
-        }
+        let (drawn, complete) = match &self.files {
+            Some(files) => draw_map_still(self, &**files, &mut fonts),
+            None => draw_map_still(self, &crate::MemoryFiles::new(Vec::new()), &mut fonts),
+        };
+        (numbered_still(drawn), complete)
     }
 }
 
@@ -576,7 +583,9 @@ fn map_versions(paths: &[String], files: &dyn TalkFiles) -> Vec<Option<FileVersi
 
 /// The still `job` wants, its files read from `files` and drawn with `fonts`: the map's starting
 /// view, or, with none, a view fitting all its data. A map that couldn't be drawn shows its ground.
-fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::Fonts) -> Pixmap {
+/// And whether every tile its background asked for was at hand: none was found missing while it
+/// was drawn, by it or anything else drawing from the talk's tiles then.
+fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::Fonts) -> (Pixmap, bool) {
     STILLS_MADE_HERE.with(|made| made.set(made.get() + 1));
     let (w, h) = job.key.size;
     let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -588,14 +597,16 @@ fn draw_map_still(job: &MapStillJob, files: &dyn TalkFiles, fonts: &mut crate::F
         let projected = crate::Projected::new(&data, &styles);
         let tiles = job.tiles.as_ref().map(|tiles| tiles.get_or_init(|| crate::TileSet::for_talk(files).0).clone());
         let ground = tiles.as_deref().map(|tiles| crate::Ground { basemap: job.on.basemap, tiles });
+        let missed = tiles.as_deref().map(crate::TileSet::missed);
         let look = crate::MapLook { view, hidden: &[], highlight: &[], scale: w as f32 / room.0 as f32, ground };
-        crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h)
+        let drawn = crate::draw_map(&projected, &styles, &look, &job.theme, fonts, w, h);
+        (drawn, tiles.as_deref().map(crate::TileSet::missed) == missed)
     }));
     drawn.unwrap_or_else(|_| {
         let mut ground = Pixmap::new(w.max(1), h.max(1)).unwrap_or_else(|| Pixmap::new(1, 1).expect("a pixel"));
         let colour = crate::map_ground(&job.theme);
         ground.fill(tiny_skia::Color::from_rgba8(colour.r, colour.g, colour.b, 255));
-        ground
+        (ground, false)
     })
 }
 
@@ -834,7 +845,7 @@ impl PictureCache {
     pub(crate) fn take_still(&mut self, made: MadeStill) -> Option<String> {
         let MadeStill { path, version, model, shape: shaped_for, map, still, .. } = made;
         match (still, model) {
-            (Made::Map(drawn), _) => {
+            (Made::Map(drawn, all_tiles), _) => {
                 let job = map?;
                 let cached = self.map_stills.get_mut(&job.key)?;
                 if !matches!(cached.still, MapStill::Coming(_)) || cached.versions != job.versions {
@@ -843,6 +854,15 @@ impl PictureCache {
                 let still = MapStill::Drawn(drawn);
                 self.bytes += still.bytes();
                 cached.still = still;
+                // Drawn with every tile at hand, it's kept as the same whatever arrives since.
+                if all_tiles && job.key.tiles.is_some() {
+                    let complete = MapKey { tiles: None, ..job.key.clone() };
+                    if let Some(cached) = self.map_stills.remove(&job.key)
+                        && let Some(replaced) = self.map_stills.insert(complete, cached)
+                    {
+                        self.bytes -= replaced.still.bytes();
+                    }
+                }
                 self.let_go_of_unused();
                 // The slides that asked for it name it by what keys it, not by a file.
                 return Some(job.key.text);
@@ -969,9 +989,13 @@ impl PictureCache {
         let asked_for = self.asked_for;
         let background = on.basemap != crate::Basemap::None;
         let key = MapKey { text, room: (room.0.to_bits(), room.1.to_bits()), size, tiles: background.then(crate::tiles_changed) };
-        if let Some(cached) = self.map_stills.get_mut(&key) {
-            cached.last_used = asked_for;
-            return cached.still.clone();
+        // One drawn with every tile at hand is the same whatever has arrived since.
+        let complete = MapKey { tiles: None, ..key.clone() };
+        for key in [&complete, &key] {
+            if let Some(cached) = self.map_stills.get_mut(key) {
+                cached.last_used = asked_for;
+                return cached.still.clone();
+            }
         }
         let paths = map_paths(on);
         let versions = map_versions(&paths, files);
@@ -1012,7 +1036,15 @@ impl PictureCache {
             (Some(_), None) => return MapStill::Coming(None),
             // No stills made aside, as for an export, which lays its slides out on a thread of
             // its own.
-            (None, _) => MapStill::Drawn(numbered_still(draw_map_still(&job, files, fonts))),
+            (None, _) => {
+                let (drawn, all_tiles) = draw_map_still(&job, files, fonts);
+                let still = MapStill::Drawn(numbered_still(drawn));
+                self.bytes += still.bytes();
+                let key = if all_tiles { complete } else { key };
+                self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });
+                self.let_go_of_unused();
+                return still;
+            }
         };
         self.bytes += still.bytes();
         self.map_stills.insert(key, CachedMapStill { still: still.clone(), paths, versions, last_used: asked_for });

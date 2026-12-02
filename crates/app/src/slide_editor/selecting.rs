@@ -619,6 +619,7 @@ impl SlideEditor {
             return;
         }
         match (&said, self.told.take()) {
+            (Some(said), Some(told)) if self.retelling => cx.emit(EditorEvent::Resaid(told, said.clone())),
             (Some(said), _) => cx.emit(EditorEvent::Said(said.clone())),
             (None, Some(told)) => cx.emit(EditorEvent::Unsaid(told)),
             (None, None) => {}
@@ -670,6 +671,7 @@ impl SlideEditor {
             self.focus_handle.focus(window, cx);
         }
         // Said even if it's said already, as the status line may say something else by now.
+        self.retelling = false;
         self.ask_map_said(cx);
         let said = self.said_of_selection(cx);
         match (&said, self.told.take()) {
