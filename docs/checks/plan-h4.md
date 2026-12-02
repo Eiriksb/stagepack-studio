@@ -75,7 +75,7 @@ These are the runs of the last task's commit, on 2026-12-02 for the whole suite 
 - `tilt` above 0 is still drawn flat, with a notice. H5 adds 3D.
 - The example's `assets/basemap.pmtiles` (4.9 MB, 38 tiles) shouldn't grow.
 - The example's tiles are at zooms 0 to 14 over a small area, so the example's farther views fall back on larger tiles, blurrier, until a real *Pack for travel*.
-- Before the release run: run `scripts/cargo-safe.sh test -p xtask --test linux` once on `main`, to confirm that the same 13 *bundle/bin/rustc is missing* failures appear there too, so that they're this machine's and not this branch's.
+- `scripts/cargo-safe.sh test -p xtask --test linux` fails here with *bundle/bin/rustc is missing*. It fails the same way on `main` (checked on 2026-12-02), so it is this machine's toolchain bundle, not this branch. Look at it before the release run.
 
 ## The final review
 
