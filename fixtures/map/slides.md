@@ -25,4 +25,4 @@ layout: content
 
 # The farm in 3D
 
-<Map id="farm3d" basemap="light" online="true" src="assets/fields.geojson;assets/buildings.geojson;assets/walk.gpx;assets/stops.csv" center="59.932 10.7445" zoom="14.4" tilt="45" turn="-35" x="540" y="200" w="840" h="700" />
+<Map id="farm3d" basemap="light" online="true" src="assets/fields.geojson;assets/buildings.geojson;assets/walk.gpx;assets/stops.csv" center="59.932 10.7445" zoom="14.4" tilt="45" turn="-35" views="59.9235 10.7180 14.6 20 50; 59.9380 10.7700 14.2 -60 40" x="540" y="200" w="840" h="700" />

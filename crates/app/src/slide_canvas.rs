@@ -1023,16 +1023,18 @@ impl SlideCanvas {
                 Some((moved, moved != on.rect))
             });
             let look = MapLook { view, hidden: &over.state.hidden, highlight: &over.state.highlight, scale: frame_scale, ground: None, attribution: true };
+            // While it flies, where it's going: a tilted map's scene there is built first.
+            let toward = over.state.flight.filter(|_| over.state.is_moving(now)).map(|(_, to, _)| to);
             let same = over.asked.as_ref().is_some_and(|asked| {
-                asked.view == view && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
+                asked.view == view && asked.toward == toward && asked.hidden == over.state.hidden && asked.highlight == over.state.highlight && asked.scale == frame_scale && (asked.w, asked.h) == (w, h)
             });
             // Tiles its frame lacked have come since, as the last look found: it's drawn again,
             // once the frame asked for last is in. Tiles that come while it's drawn wait for the
             // next look, so that a burst of them is one frame a look at most.
             let tiles_came = tiles_due && !over.runner.waiting() && over.runner.tiles_came();
             if !same || tiles_came {
-                over.runner.ask(&look, w, h, over.fetch);
-                over.asked = Some(crate::map_view::FrameAsk { view, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h, fetch: over.fetch });
+                over.runner.ask(&look, w, h, over.fetch, toward);
+                over.asked = Some(crate::map_view::FrameAsk { view, toward, hidden: over.state.hidden.clone(), highlight: over.state.highlight.clone(), scale: frame_scale, w, h, fetch: over.fetch });
             }
             tiles_wanted |= over.fetch && over.runner.lacks_tiles();
             let panel_coming = over.panel_wanted.is_some() && over.panel.is_none();

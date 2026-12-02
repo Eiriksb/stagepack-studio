@@ -418,6 +418,45 @@ fn shift_dragging_pans_keeping_the_ground_under_the_pointer(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn shift_dragging_by_the_horizon_moves_the_map_at_most_one_ground_side(cx: &mut TestAppContext) {
+    let Some(_alone) = alone("shift_dragging_by_the_horizon_moves_the_map_at_most_one_ground_side") else { return };
+    // A tall, narrow box: at tilt 60 its frame reaches up past the horizon.
+    let (x, y, w, h) = (900.0f32, 0.0f32, 120.0f32, 1080.0f32);
+    let tag = format!("<Map src=\"assets/block.geojson\" center=\"59.93 10.74\" zoom=\"15\" fill=\"#d02020\" height=\"height\" tilt=\"60\" x=\"{x}\" y=\"{y}\" w=\"{w}\" h=\"{h}\" />");
+    let (typing, show) = rehearse_block(cx, &format!("{tag}\n\n---\n\n# Two\n"));
+    until_live(&show, &typing, cx);
+    let source = map_source(&typing, cx);
+    let canvas = show.canvas(cx);
+    let before = state(&show, &source, cx).view;
+    let room = (f64::from(w), f64::from(h));
+    let ground = ground_view(before, room, 1.0);
+    let side = ground.side / before.zoom.exp2();
+    let middle = slides_engine::to_world(slides_engine::LonLat { lon: before.lon, lat: before.lat });
+    let from_middle = |p: (f64, f64)| (p.0 - middle.0).hypot(p.1 - middle.1);
+    // Down the box's middle, in quarters of a slide unit, the first place whose ground lies
+    // three sides of the ground square away, out on the skirt, just below the horizon.
+    let far = (4..4 * h as u32)
+        .map(|quarters| quarters as f32 / 4.0)
+        .find(|&down| ground_point(before, room, &ground, w as u32, h as u32, (w / 2.0, down)).is_some_and(|p| from_middle(p) > 3.0 * side))
+        .expect("ground far past the square by the horizon");
+    let from = at(&canvas, (x + w / 2.0, y + far + 0.25), cx);
+    drag_by(cx, show.audience, from, &[(0.0, 10.0)], true);
+    let after = state(&show, &source, cx).view;
+    let moved = from_middle(slides_engine::to_world(slides_engine::LonLat { lon: after.lon, lat: after.lat }));
+    assert!(moved <= side, "a drag by the horizon moved the map {} ground sides", moved / side);
+    // The wheel there zooms about the middle, not about ground so far off.
+    let before = state(&show, &source, cx).view;
+    let middle = slides_engine::to_world(slides_engine::LonLat { lon: before.lon, lat: before.lat });
+    wheel(cx, show.audience, from, 4.0);
+    let after = state(&show, &source, cx).view;
+    assert!((after.zoom - before.zoom - 1.0).abs() < 1e-9, "{after:?}");
+    let moved = slides_engine::to_world(slides_engine::LonLat { lon: after.lon, lat: after.lat });
+    let moved = (moved.0 - middle.0).hypot(moved.1 - middle.1);
+    assert!(moved <= side, "the wheel by the horizon moved the map {} ground sides", moved / side);
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+#[gpui_kit::test]
 fn the_wheel_zooms_about_the_ground_under_the_pointer(cx: &mut TestAppContext) {
     let Some(_alone) = alone("the_wheel_zooms_about_the_ground_under_the_pointer") else { return };
     let (typing, show) = rehearse_block(cx, &block_talk("tilt=\"45\" turn=\"-30\""));
@@ -524,6 +563,52 @@ fn a_flight_from_flat_to_tilted_turns_3d_as_it_leaves_0(cx: &mut TestAppContext)
     assert!(seen.tilt > 0.0 && seen.tilt < 45.0, "on its way: {seen:?}");
     assert_eq!(show.counter(cx), "1 / 2");
 }
+
+#[gpui_kit::test]
+fn a_flight_between_far_tilted_views_builds_the_destination_first_and_lands_on_it(cx: &mut TestAppContext) {
+    let Some(_alone) = alone("a_flight_between_far_tilted_views_builds_the_destination_first_and_lands_on_it") else { return };
+    // From the block, tilted 45, to a made-up place well east and north, a zoom out, turned and
+    // tilted more: far past what the first ground does for.
+    let (typing, show) = rehearse_block(cx, &block_talk("tilt=\"45\" views=\"59.945 10.78 14 30 55\""));
+    let windows = show.windows();
+    until_live(&show, &typing, cx);
+    let (source, layer) = (map_source(&typing, cx), map_layer(&typing, cx));
+    let canvas = show.canvas(cx);
+    until_in(cx, &windows, 30, |cx| frame(&canvas, cx).is_some_and(|frame| raised_enough(&frame)));
+    let held = model_view::scenes_held();
+    assert_eq!(held, 2, "one scene a window");
+    let put = model_view::models_put_on_card();
+    // Building is held back, and the test's clock held still at the flight's start.
+    map_view::hold_builds_for_tests(true);
+    let asked = map_view::scenes_asked_for_tests().len();
+    show.press(cx, "right");
+    let (from, to, _) = state(&show, &source, cx).flight.expect("it flies");
+    assert_eq!((from.tilt, to.tilt), (45.0, 55.0));
+    // At once, each window's runner asks for the destination's scene, before any other.
+    let destination_asked = until_still_clock(cx, &windows, 30, |_| map_view::scenes_asked_for_tests()[asked..].iter().filter(|view| **view == to).count() >= 2);
+    let since: Vec<MapView> = map_view::scenes_asked_for_tests()[asked..].to_vec();
+    assert!(destination_asked, "the destination's scene is asked for as the flight starts: {since:?}");
+    assert!(since.iter().all(|view| *view == to), "nothing is built before the destination: {since:?}");
+    // Let go, it's built and put on the card before the map lands: the clock hasn't moved.
+    map_view::hold_builds_for_tests(false);
+    let built = until_still_clock(cx, &windows, 30, |_| model_view::models_put_on_card() >= put + 2);
+    assert!(built, "each window's destination scene is put on the card while it flies");
+    assert!(state(&show, &source, cx).flight.is_some());
+    let asked_in_flight = map_view::scenes_asked_for_tests().len();
+    // It lands, drawn from the destination's scene: nothing more is built, and the first
+    // scene is let go of.
+    cx.executor().advance_clock(MAP_FLIGHT_PAST);
+    let landed = until_still_clock(cx, &windows, 30, |cx| look(&canvas, layer, cx) == Some(to) && !cx.read(|cx| canvas.read(cx).map_waiting_for_tests()));
+    assert!(landed, "drawn at the destination: {:?}", look(&canvas, layer, cx));
+    let settled = until_still_clock(cx, &windows, 30, |_| model_view::scenes_held() == held);
+    assert!(settled, "one scene a window once landed: {}", model_view::scenes_held());
+    assert_eq!(map_view::scenes_asked_for_tests().len(), asked_in_flight, "no scene is built once it has landed: {:?}", &map_view::scenes_asked_for_tests()[asked_in_flight..]);
+    assert_eq!(model_view::models_put_on_card(), put + 2);
+    assert_eq!(show.counter(cx), "1 / 2");
+}
+
+/// A little past a flight's end.
+const MAP_FLIGHT_PAST: Duration = Duration::from_millis(1100);
 
 // Building the ground again.
 

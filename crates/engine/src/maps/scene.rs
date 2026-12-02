@@ -624,30 +624,53 @@ fn meets_box(eye: Vector, way: Vector, (low, high): (Vector, Vector), before: f6
     true
 }
 
+/// The box a raised shape of a scene lies in, in the scene's units: its least and its greatest x,
+/// y and z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RaisedBox {
+    pub low: [f64; 3],
+    pub high: [f64; 3],
+}
+
+/// The box of the mesh `mesh`'s corners.
+fn box_of(mesh: &Mesh) -> RaisedBox {
+    let mut bounds = RaisedBox { low: [f64::INFINITY; 3], high: [f64::NEG_INFINITY; 3] };
+    for p in &mesh.positions {
+        for (i, &v) in p.iter().enumerate() {
+            bounds.low[i] = bounds.low[i].min(f64::from(v));
+            bounds.high[i] = bounds.high[i].max(f64::from(v));
+        }
+    }
+    bounds
+}
+
+/// The box of each of `scene`'s raised shapes, in the order of [`MapScene::raised`]: worked out
+/// once for a scene that's clicked on, so that a click tests each box before its triangles.
+pub fn raised_boxes(scene: &MapScene) -> Vec<RaisedBox> {
+    scene.model.meshes.iter().skip(2).take(scene.raised.len()).map(box_of).collect()
+}
+
 /// What the click at `at`, in pixels of a frame `w` by `h` showing the tilted view `look` of a box
 /// `room`, meets in `scene`, laid on `ground`: the nearest raised shape the ray through it meets,
 /// top or wall; else the feature at the ground point it meets, as the flat map at the ground's
 /// view finds one there; else [`Picked::Nothing`]; or [`Picked::Sky`] if it meets no ground.
+/// `boxes`, the scene's [`raised_boxes`] or none, are tested before each shape's triangles; with
+/// none, past 100,000 shapes each box is worked out as it's tested.
 #[allow(clippy::too_many_arguments)]
-pub fn feature_at_tilted(projected: &Projected, styles: &[MapStyle], scene: &MapScene, look: &MapLook, room: (f64, f64), ground: &GroundView, w: u32, h: u32, at: (f32, f32)) -> Picked {
+pub fn feature_at_tilted(projected: &Projected, styles: &[MapStyle], scene: &MapScene, boxes: &[RaisedBox], look: &MapLook, room: (f64, f64), ground: &GroundView, w: u32, h: u32, at: (f32, f32)) -> Picked {
     let Some((eye, way)) = ray(scene_view(look.view, room, ground), w, h, at) else { return Picked::Sky };
-    let boxes_first = scene.raised.len() > BOXES_FIRST_PAST;
+    let boxes = Some(boxes).filter(|boxes| boxes.len() == scene.raised.len());
+    let boxes_first = boxes.is_some() || scene.raised.len() > BOXES_FIRST_PAST;
     let mut nearest: Option<(f64, (usize, usize))> = None;
-    for (mesh, &feature) in scene.model.meshes.iter().skip(2).zip(&scene.raised) {
+    for (at, (mesh, &feature)) in scene.model.meshes.iter().skip(2).zip(&scene.raised).enumerate() {
         if look.hides(feature.0) {
             continue;
         }
         let corner = |i: u32| mesh.positions.get(i as usize).map(|p| p.map(f64::from));
         let before = nearest.map_or(f64::INFINITY, |(t, _)| t);
         if boxes_first {
-            let mut bounds = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for p in &mesh.positions {
-                for (i, &v) in p.iter().enumerate() {
-                    bounds.0[i] = bounds.0[i].min(f64::from(v));
-                    bounds.1[i] = bounds.1[i].max(f64::from(v));
-                }
-            }
-            if !meets_box(eye, way, bounds, before) {
+            let bounds = boxes.map_or_else(|| box_of(mesh), |boxes| boxes[at]);
+            if !meets_box(eye, way, (bounds.low, bounds.high), before) {
                 continue;
             }
         }

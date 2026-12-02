@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use slides_engine::{
-    Basemap, Feature, Fonts, FontsSeed, Got, Ground, GroundView, Heights, LonLat, MAP_MOST_TILT, MapScene, MapTiles, Picked, TileId, TileSet, feature_at_tilted, feature_heights, finish_tilted_frame, ground_point, ground_still_fits, ground_view, scene_view, tilted_scene, tiles_box, tiles_changed,
+    Basemap, Feature, Fonts, FontsSeed, Got, Ground, GroundView, Heights, LonLat, MAP_MOST_TILT, MapScene, MapTiles, Picked, RaisedBox, TileId, TileSet, feature_at_tilted, feature_heights, finish_tilted_frame, ground_point, ground_still_fits, ground_view, scene_view, tilted_scene, tiles_box, tiles_changed,
     tiles_seen, to_world, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world, layer_styles, map_bounds, picture_layer,
     read_map_data, to_bgra_frame,
 };
@@ -86,7 +86,8 @@ impl MapShowState {
     }
 
     /// Flies to `to` from where it is at `now`: its panel closing, as for a click step, or kept
-    /// if `keep_panel`, for one the same action has just opened.
+    /// if `keep_panel`, for one the same action has just opened. The next frame each window asks
+    /// for says where it's going, so that a tilted map's scene there is built first.
     pub(crate) fn fly_to(&mut self, to: MapView, now: Instant, keep_panel: bool) {
         let from = self.view_at(now);
         self.flight = Some((from, to, now));
@@ -153,13 +154,13 @@ impl MapShowState {
 
     /// Pans it, a tilted map, as a drag from `from` to `to`, places in a frame `size` pixels large
     /// showing its box, does: the ground under the pointer at `from` is under it at `to`. A drag
-    /// to or from above the horizon does nothing. Its panel closes, and its highlight stays.
+    /// to or from past the ground square, out by the horizon, does nothing. Its panel closes, and
+    /// its highlight stays.
     pub fn pan_tilted(&mut self, map: &LoadedMap, from: (f32, f32), to: (f32, f32), size: (u32, u32), now: Instant) {
         self.settle(now);
         let view = self.view.cleaned();
         let room = box_size(&map.on);
-        let ground = ground_view(view, room, 1.0);
-        let (Some(was), Some(is)) = (ground_point(view, room, &ground, size.0, size.1, from), ground_point(view, room, &ground, size.0, size.1, to)) else { return };
+        let (Some(was), Some(is)) = (on_ground(view, room, size, from), on_ground(view, room, size, to)) else { return };
         // Moving the camera along the ground moves what it shows the same way: by as much as
         // keeps the place under `from` under `to`.
         let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
@@ -169,8 +170,8 @@ impl MapShowState {
 
     /// Zooms it, a tilted map, in by `levels`, out with fewer than none, about `at`, a place in a
     /// frame `size` pixels large showing its box: the ground under it stays under it, or, with
-    /// the pointer above the horizon, it zooms about its middle. Held within 0 and 20. Its panel
-    /// closes.
+    /// the pointer past the ground square, out by the horizon or above it, it zooms about its
+    /// middle. Held within 0 and 20. Its panel closes.
     pub fn zoom_about_tilted(&mut self, map: &LoadedMap, at: (f32, f32), levels: f64, size: (u32, u32), now: Instant) {
         self.settle(now);
         let view = self.view.cleaned();
@@ -181,7 +182,7 @@ impl MapShowState {
         let room = box_size(&map.on);
         let zoomed = MapView { zoom, ..view };
         let under = |view: MapView| ground_point(view, room, &ground_view(view, room, 1.0), size.0, size.1, at);
-        self.view = match (under(view), under(zoomed)) {
+        self.view = match (on_ground(view, room, size, at), under(zoomed)) {
             (Some(was), Some(is)) => {
                 let middle = to_world(LonLat { lon: view.lon, lat: view.lat });
                 centred(zoomed, (middle.0 + was.0 - is.0, middle.1 + was.1 - is.1))
@@ -203,7 +204,7 @@ impl MapShowState {
         let hit = match map.picking().filter(|_| view.cleaned().tilt > 0.0) {
             Some(picking) => {
                 let (at, (fw, fh)) = in_frame(&map.on, at);
-                match feature_at_tilted(&map.projected, &map.styles, &picking.scene, &look, (w, h), &picking.ground, fw, fh, at) {
+                match feature_at_tilted(&map.projected, &map.styles, &picking.scene, &picking.boxes, &look, (w, h), &picking.ground, fw, fh, at) {
                     Picked::Feature(layer, feature) => Some((layer, feature)),
                     Picked::Nothing | Picked::Sky => None,
                 }
@@ -273,6 +274,18 @@ impl MapShowState {
     }
 }
 
+/// The ground under `at`, a place in a frame `size` pixels large showing the tilted `view` of a
+/// box `room`, in world units at zoom 0: only where it lies on the view's ground square. Past it,
+/// out on the skirt by the horizon, a pixel spans so much ground that moving about it would
+/// fling the map.
+fn on_ground(view: MapView, room: (f64, f64), size: (u32, u32), at: (f32, f32)) -> Option<(f64, f64)> {
+    let ground = ground_view(view, room, 1.0);
+    let point = ground_point(view, room, &ground, size.0, size.1, at)?;
+    let middle = to_world(LonLat { lon: ground.view.lon, lat: ground.view.lat });
+    let half = ground.side / 2.0 / ground.view.zoom.exp2();
+    ((point.0 - middle.0).abs() <= half && (point.1 - middle.1).abs() <= half).then_some(point)
+}
+
 /// `view` with its middle at `world`, a place in world units at zoom 0.
 fn centred(view: MapView, world: (f64, f64)) -> MapView {
     let place = from_world(world);
@@ -312,6 +325,8 @@ pub(crate) fn in_box(on: &MapOn, (x, y): (f32, f32)) -> (f64, f64) {
 /// corners and triangles of its shapes kept, and the ground it's laid on.
 pub(crate) struct Picking {
     scene: MapScene,
+    /// Each raised shape's box, worked out once, so that a click tests it before its triangles.
+    boxes: Vec<RaisedBox>,
     ground: GroundView,
 }
 
@@ -320,7 +335,7 @@ impl Picking {
     fn of(scene: &MapScene, ground: GroundView) -> Picking {
         let meshes = scene.model.meshes.iter().map(|mesh| slides_model::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone(), ..slides_model::Mesh::default() }).collect();
         let model = slides_model::Model { meshes, points: None, texture: None, facts: scene.model.facts };
-        Picking { scene: MapScene { model, raised: scene.raised.clone(), notices: Vec::new() }, ground }
+        Picking { scene: MapScene { model, raised: scene.raised.clone(), notices: Vec::new() }, boxes: slides_engine::raised_boxes(scene), ground }
     }
 }
 
@@ -452,6 +467,17 @@ pub fn hold_builds_for_tests(held: bool) {
     HOLD_BUILDS.store(held, Ordering::SeqCst);
 }
 
+/// The views of the scenes asked of every runner's builder, in the order asked.
+#[cfg(feature = "test-hooks")]
+static SCENES_ASKED: Mutex<Vec<MapView>> = Mutex::new(Vec::new());
+
+/// The views of the scenes of tilted maps asked of every runner's builder so far, in the order
+/// asked.
+#[cfg(feature = "test-hooks")]
+pub fn scenes_asked_for_tests() -> Vec<MapView> {
+    SCENES_ASKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// Has the next frame any runner draws fail, as a draw that panics would.
 #[cfg(feature = "test-hooks")]
 pub fn fail_next_frame_for_tests() {
@@ -472,11 +498,12 @@ pub fn frames_drawn() -> usize {
     FRAMES_DRAWN.load(Ordering::SeqCst)
 }
 
-/// A frame asked of a runner: how the map is looked at, the size of its box in pixels, and
-/// whether the tiles of its background it lacks are fetched.
+/// A frame asked of a runner: how the map is looked at, the size of its box in pixels, whether
+/// the tiles of its background it lacks are fetched, and where it's flying to, while it flies.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FrameAsk {
     pub view: MapView,
+    pub toward: Option<MapView>,
     pub hidden: Vec<bool>,
     pub highlight: Vec<(usize, usize)>,
     pub scale: f32,
@@ -548,10 +575,12 @@ impl MapRunner {
     }
 
     /// Asks for a frame of the map as `look` has it, `w` by `h` pixels, turned with its box: its
-    /// background drawn from the tiles at hand, and those it lacks fetched if `fetch`.
-    pub fn ask(&mut self, look: &MapLook, w: u32, h: u32, fetch: bool) {
+    /// background drawn from the tiles at hand, and those it lacks fetched if `fetch`. While it
+    /// flies, `toward` is where to: a tilted map's scene there is built first, so that it's on
+    /// the card by the time it lands.
+    pub fn ask(&mut self, look: &MapLook, w: u32, h: u32, fetch: bool, toward: Option<MapView>) {
         self.asked += 1;
-        let ask = FrameAsk { view: look.view, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h, fetch };
+        let ask = FrameAsk { view: look.view, toward, hidden: look.hidden.to_vec(), highlight: look.highlight.to_vec(), scale: look.scale, w, h, fetch };
         self.asks.send(Ask::Frame(self.asked, ask)).ok();
     }
 
@@ -649,7 +678,7 @@ fn run(map: &Arc<LoadedMap>, asked: &Receiver<Ask>, answer: &Sender<Answer>, mut
         }
         // A scene built for the tilted map drawn last is put on the card, and shown at once.
         let tilted_last = last.as_ref().is_some_and(|(_, ask)| ask.view.cleaned().tilt > 0.0);
-        if three_d.in_flight && three_d.take_built(map, false, tilted_last) && frame.is_none() {
+        if three_d.in_flight && three_d.take_built(map, false, last.as_ref().map(|(_, ask)| ask)) && tilted_last && frame.is_none() {
             frame = last.clone();
         }
         // A draw that panics ends the thread: the window sees it's gone, and shows the still.
@@ -678,7 +707,7 @@ fn run(map: &Arc<LoadedMap>, asked: &Receiver<Ask>, answer: &Sender<Answer>, mut
             let before = tiles_changed();
             let tilted = ask.view.cleaned().tilt > 0.0;
             if !tilted {
-                three_d.let_go(map);
+                three_d.flat(map, &ask);
             }
             let drawn = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(feature = "test-hooks")]
@@ -759,10 +788,10 @@ fn build_scene(map: &LoadedMap, fonts: &mut Fonts, ask: FrameAsk) -> Built {
     Built { ground, hidden: ask.hidden, highlight: ask.highlight, lacked: (!lacking.is_empty()).then_some(before), model: slides_engine::scene_for_card(scene.model), picking }
 }
 
-/// The scene a runner draws a tilted map from: the ground it's laid on, the layers hidden and the
+/// A scene a runner draws a tilted map from: the ground it's laid on, the layers hidden and the
 /// highlights it was built with, what [`tiles_changed`] was before its ground was drawn if tiles
-/// of it were missing, when it was put on the card, and the scene there, or `None` once 3D was
-/// found not to be drawable.
+/// of it were missing, when it was put on the card, the scene there, or `None` once 3D was found
+/// not to be drawable, and what clicks are found with while it's drawn from.
 struct Live {
     ground: GroundView,
     hidden: Vec<bool>,
@@ -770,51 +799,117 @@ struct Live {
     lacked: Option<u64>,
     since: Instant,
     uploaded: Option<Uploaded>,
+    picking: Arc<Picking>,
+}
+
+impl Live {
+    /// Whether it was built for what `ask` looks at: the same layers hidden and highlights, and a
+    /// ground that still does for its view.
+    fn fits(&self, map: &LoadedMap, ask: &FrameAsk) -> bool {
+        self.hidden == ask.hidden && self.highlight == ask.highlight && ground_still_fits(&self.ground, ask.view, box_size(&map.on), ask.scale)
+    }
+
+    /// How far its ground is from doing for `view`: the zooms apart, and the middles apart in
+    /// sides of the ground.
+    fn apart(&self, view: MapView) -> f64 {
+        let (ground, view) = (self.ground.view.cleaned(), view.cleaned());
+        let (from, to) = (to_world(LonLat { lon: ground.lon, lat: ground.lat }), to_world(LonLat { lon: view.lon, lat: view.lat }));
+        let side = self.ground.side.max(f64::MIN_POSITIVE) / ground.zoom.exp2();
+        let apart = (view.zoom - ground.zoom).abs() + (to.0 - from.0).hypot(to.1 - from.1) / side;
+        if apart.is_nan() { f64::INFINITY } else { apart }
+    }
+}
+
+/// `ask` looking where its flight is going instead, if it's flying to a tilted view: what a scene
+/// built ahead is built for.
+fn ahead(ask: &FrameAsk) -> Option<FrameAsk> {
+    let to = ask.toward.filter(|to| to.cleaned().tilt > 0.0)?;
+    Some(FrameAsk { view: to, toward: None, ..ask.clone() })
 }
 
 /// What a runner keeps of a tilted map's 3D: its builder, started the first time a scene is
-/// wanted, and whether it's building; the scene it draws from; and whether 3D was found not to be
-/// drawable here, so that it's drawn flat.
+/// wanted, whether it's building, and the scene to ask for once that's in; the scenes it has,
+/// the one it draws from first, and at most one more, built ahead for where a flight is going;
+/// where that flight is going, once its scene has been asked for; and whether 3D was found not to
+/// be drawable here, so that it's drawn flat.
 struct ThreeD {
     builder: Option<(Sender<FrameAsk>, Receiver<Built>)>,
     in_flight: bool,
     building: Arc<AtomicBool>,
-    live: Option<Live>,
+    queued: Option<FrameAsk>,
+    scenes: Vec<Live>,
+    toward: Option<MapView>,
     off: bool,
 }
 
 impl ThreeD {
     fn new(building: Arc<AtomicBool>) -> ThreeD {
-        ThreeD { builder: None, in_flight: false, building, live: None, off: false }
+        ThreeD { builder: None, in_flight: false, building, queued: None, scenes: Vec::new(), toward: None, off: false }
     }
 
-    /// The ground of the scene on the card, if one is.
+    /// The ground of the scene on the card it draws from, if one is.
     fn ground(&self) -> Option<&GroundView> {
-        self.live.as_ref().filter(|live| live.uploaded.is_some()).map(|live| &live.ground)
+        self.scenes.first().filter(|live| live.uploaded.is_some()).map(|live| &live.ground)
+    }
+
+    /// Whether a scene is on the card.
+    fn on_card(&self) -> bool {
+        self.scenes.iter().any(|live| live.uploaded.is_some())
     }
 
     /// Whether the scene it draws from won't do for `ask`, so that it's built again: there's
     /// none on the card, or it's [`Self::outgrown`].
     fn stale(&self, map: &LoadedMap, ask: &FrameAsk) -> bool {
-        self.live.as_ref().is_none_or(|live| live.uploaded.is_none()) || self.outgrown(map, ask)
+        self.scenes.first().is_none_or(|live| live.uploaded.is_none()) || self.outgrown(map, ask)
     }
 
-    /// Whether the scene last built, on the card or not, was built for other than `ask`: none
+    /// Whether the scene it draws from, on the card or not, was built for other than `ask`: none
     /// was; the layers hidden or the highlights have changed; the view's middle has moved a
     /// quarter of the ground's side, its zoom by 1, or the frame's size by a quarter; or tiles
     /// have come since its ground was drawn without some, a look after it was put on.
     fn outgrown(&self, map: &LoadedMap, ask: &FrameAsk) -> bool {
-        let Some(live) = &self.live else { return true };
-        live.hidden != ask.hidden
-            || live.highlight != ask.highlight
-            || !ground_still_fits(&live.ground, ask.view, box_size(&map.on), ask.scale)
-            || (live.lacked.is_some_and(|before| before != tiles_changed()) && live.since.elapsed() >= crate::slide_canvas::MAP_TILES_LOOK)
+        let Some(live) = self.scenes.first() else { return true };
+        !live.fits(map, ask) || (live.lacked.is_some_and(|before| before != tiles_changed()) && live.since.elapsed() >= crate::slide_canvas::MAP_TILES_LOOK)
     }
 
-    /// Asks the builder for the scene of `ask`, starting it the first time, unless one is being
-    /// built: false if none can be.
-    fn build(&mut self, map: &Arc<LoadedMap>, ask: &FrameAsk) -> bool {
+    /// Puts first, to draw `ask` from, the scene on the card that does best for it: of those that
+    /// fit its view, the one built ahead for where it's flying, else the newest; of none, the
+    /// nearest. The rest are let go of, but for one built ahead.
+    fn pick(&mut self, map: &LoadedMap, ask: &FrameAsk) {
+        let ahead = ahead(ask);
+        let for_ahead = |live: &Live| ahead.as_ref().is_some_and(|ahead| live.fits(map, ahead));
+        let better = |a: &Live, b: &Live| {
+            let (fits_a, fits_b) = (a.fits(map, ask), b.fits(map, ask));
+            fits_a
+                .cmp(&fits_b)
+                .then((fits_a && for_ahead(a)).cmp(&(fits_b && for_ahead(b))))
+                .then(b.apart(ask.view).total_cmp(&a.apart(ask.view)))
+                .then(a.since.cmp(&b.since))
+        };
+        let Some((best, _)) = self.scenes.iter().enumerate().filter(|(_, live)| live.uploaded.is_some()).max_by(|(_, a), (_, b)| better(a, b)) else { return };
+        self.scenes.swap(0, best);
+        let mut kept_ahead = false;
+        let mut at = 0;
+        self.scenes.retain(|live| {
+            at += 1;
+            if at == 1 {
+                return true;
+            }
+            let keep = !kept_ahead && live.uploaded.is_some() && for_ahead(live);
+            kept_ahead |= keep;
+            keep
+        });
+        map.set_picking(Some(self.scenes[0].picking.clone()));
+    }
+
+    /// Asks the builder for the scene of `ask`, starting it the first time: false if none can be.
+    /// While one is being built, a scene `ahead` for where a flight is going is asked for once
+    /// that's in; any other is left, as the frames drawn meanwhile ask again.
+    fn build(&mut self, map: &Arc<LoadedMap>, ask: &FrameAsk, ahead: bool) -> bool {
         if self.in_flight {
+            if ahead {
+                self.queued = Some(ask.clone());
+            }
             return true;
         }
         if self.builder.is_none() {
@@ -827,20 +922,46 @@ impl ThreeD {
             }
             self.builder = Some((asks, built));
         }
+        self.send(ask)
+    }
+
+    /// Sends `ask` to the builder: false if it has ended.
+    fn send(&mut self, ask: &FrameAsk) -> bool {
         let Some((asks, _)) = &self.builder else { return false };
         if asks.send(ask.clone()).is_err() {
             self.builder = None;
             return false;
         }
+        #[cfg(feature = "test-hooks")]
+        SCENES_ASKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(ask.view);
         self.in_flight = true;
         self.building.store(true, Ordering::SeqCst);
         true
     }
 
-    /// Takes in the scene being built, waiting for it if `wait`, and puts it on the card if
-    /// `keep`, the one before let go of once it's there: true if it was. One built while 3D was
-    /// found not to be drawable, or not kept, is let go of.
-    fn take_built(&mut self, map: &LoadedMap, wait: bool, keep: bool) -> bool {
+    /// Asks for the scene of where `ask`'s flight is going, if it's going to a tilted view whose
+    /// scene it has neither nor has asked for: ahead of any other, so that it's on the card by the
+    /// time the map lands. False if none can be built.
+    fn want_ahead(&mut self, map: &Arc<LoadedMap>, ask: &FrameAsk) -> bool {
+        let Some(ahead) = ahead(ask) else {
+            self.toward = None;
+            return true;
+        };
+        if self.toward == Some(ahead.view) {
+            return true;
+        }
+        self.toward = Some(ahead.view);
+        if self.scenes.iter().any(|live| live.uploaded.is_some() && live.fits(map, &ahead)) {
+            return true;
+        }
+        self.build(map, &ahead, true)
+    }
+
+    /// Takes in the scene being built, waiting for it if `wait`, asking for the one queued, and
+    /// puts it on the card if the frame drawn last, `last`, is tilted or flying to where it was
+    /// built for: true if it was. One built while 3D was found not to be drawable, or not
+    /// wanted, is let go of.
+    fn take_built(&mut self, map: &LoadedMap, wait: bool, last: Option<&FrameAsk>) -> bool {
         let Some((_, built)) = self.builder.as_ref().filter(|_| self.in_flight) else { return false };
         let came = if wait { built.recv().map_err(|_| TryRecvError::Disconnected) } else { built.try_recv() };
         let built = match came {
@@ -850,36 +971,70 @@ impl ThreeD {
                 // Its builder has ended: no scene comes from it again.
                 self.builder = None;
                 self.in_flight = false;
+                self.queued = None;
                 self.building.store(false, Ordering::SeqCst);
                 return false;
             }
         };
         self.in_flight = false;
         self.building.store(false, Ordering::SeqCst);
-        if self.off || !keep {
+        if let Some(next) = self.queued.take() {
+            self.send(&next);
+        }
+        let Some(last) = last.filter(|_| !self.off) else { return false };
+        let Some(drawer) = crate::model_view::drawer() else { return false };
+        let live = Live { ground: built.ground, hidden: built.hidden, highlight: built.highlight, lacked: built.lacked, since: Instant::now(), uploaded: None, picking: built.picking };
+        let wanted = last.view.cleaned().tilt > 0.0 || ahead(last).is_some_and(|ahead| live.fits(map, &ahead));
+        if !wanted {
             return false;
         }
-        let Some(drawer) = crate::model_view::drawer() else { return false };
-        let uploaded = Uploaded::new(drawer, built.model);
-        map.set_picking(Some(built.picking));
-        self.live = Some(Live { ground: built.ground, hidden: built.hidden, highlight: built.highlight, lacked: built.lacked, since: Instant::now(), uploaded: Some(uploaded) });
+        self.scenes.push(Live { uploaded: Some(Uploaded::new(drawer, built.model)), ..live });
+        self.pick(map, last);
         true
     }
 
-    /// Draws flat from now on: the scene is let go of, what it was built for kept, so that 3D is
-    /// tried again once it would be built again and the drawer says it can draw.
+    /// Waits, on the runner's thread, until a scene is on the card to draw `ask` from: false if
+    /// none comes.
+    fn wait_for_card(&mut self, map: &LoadedMap, ask: &FrameAsk) -> bool {
+        loop {
+            if self.on_card() {
+                self.pick(map, ask);
+                return true;
+            }
+            if !self.in_flight {
+                return false;
+            }
+            self.take_built(map, true, Some(ask));
+        }
+    }
+
+    /// Draws flat from now on: the scenes are let go of, what the one drawn from was built for
+    /// kept, so that 3D is tried again once it would be built again and the drawer says it can
+    /// draw.
     fn go_flat(&mut self, map: &LoadedMap) {
         self.off = true;
-        if let Some(live) = &mut self.live {
+        self.scenes.truncate(1);
+        if let Some(live) = self.scenes.first_mut() {
             live.uploaded = None;
         }
+        self.queued = None;
+        self.toward = None;
         map.set_picking(None);
     }
 
-    /// Lets go of its scene, as the map is flat now.
-    fn let_go(&mut self, map: &LoadedMap) {
-        if self.live.take().is_some() {
+    /// The map is drawn flat for `ask`: its scenes are let go of, but one built ahead for where
+    /// it's flying, if that's tilted, whose scene is asked for ahead of time.
+    fn flat(&mut self, map: &Arc<LoadedMap>, ask: &FrameAsk) {
+        let ahead = ahead(ask);
+        let had = self.scenes.len();
+        self.scenes.retain(|live| live.uploaded.is_some() && ahead.as_ref().is_some_and(|ahead| live.fits(map, ahead)));
+        if self.scenes.is_empty() && had > 0 {
             map.set_picking(None);
+        }
+        if self.off || crate::model_view::cant_draw_3d() {
+            self.toward = None;
+        } else {
+            self.want_ahead(map, ask);
         }
     }
 
@@ -887,7 +1042,8 @@ impl ThreeD {
     /// ground were missing as that was drawn, what [`tiles_changed`] was then. `None` where it's
     /// to be drawn flat: no adapter, a device lost and not made again, the drawer closed, or a
     /// scene the card refuses. A scene lost from the card is built and put on again once. Until a
-    /// scene built again is on the card, frames are drawn from the one there.
+    /// scene built again is on the card, frames are drawn from the one there that does best; a
+    /// flight's destination is built first, as the flight starts.
     fn frame(&mut self, map: &Arc<LoadedMap>, fonts: &mut Fonts, ask: &FrameAsk) -> Option<(Pixmap, Option<u64>)> {
         if self.off {
             // Tried again only as the scene would be built again anyway, once the drawer says it
@@ -898,20 +1054,24 @@ impl ThreeD {
             }
             self.off = false;
         }
-        if crate::model_view::cant_draw_3d() || (self.stale(map, ask) && !self.build(map, ask)) {
+        if crate::model_view::cant_draw_3d() {
             self.go_flat(map);
             return None;
         }
-        // With nothing on the card, the scene asked for is waited for, on this thread.
-        let on_card = |three_d: &ThreeD| three_d.live.as_ref().is_some_and(|live| live.uploaded.is_some());
-        if !on_card(self) && !self.take_built(map, true, true) {
+        self.take_built(map, false, Some(ask));
+        if !self.want_ahead(map, ask) {
             self.go_flat(map);
             return None;
         }
-        self.take_built(map, false, true);
+        self.pick(map, ask);
+        // With nothing on the card, a scene is waited for, on this thread.
+        if (self.stale(map, ask) && !self.build(map, ask, false)) || !self.wait_for_card(map, ask) {
+            self.go_flat(map);
+            return None;
+        }
         let room = box_size(&map.on);
         for again in [false, true] {
-            let live = self.live.as_ref()?;
+            let live = self.scenes.first()?;
             let uploaded = live.uploaded.as_ref()?;
             match uploaded.draw(scene_view(ask.view, room, &live.ground), (ask.w.max(1), ask.h.max(1))).recv() {
                 Ok(picture) => {
@@ -922,12 +1082,13 @@ impl ThreeD {
                     }
                     return Some((pixmap, live.lacked));
                 }
-                // Lost from the card: built and put on again, once.
+                // Lost from the card, and every scene with it: built and put on again, once.
                 Err(NotDrawn::UploadAgain) if !again => {
-                    if let Some(live) = &mut self.live {
+                    for live in &mut self.scenes {
                         live.uploaded = None;
                     }
-                    if !(self.build(map, ask) && self.take_built(map, true, true)) {
+                    self.toward = None;
+                    if !(self.build(map, ask, false) && self.wait_for_card(map, ask)) {
                         break;
                     }
                 }

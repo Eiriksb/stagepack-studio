@@ -384,7 +384,7 @@ fn ground_point_is_none_above_the_horizon_at_tilt_60_in_a_tall_box() {
     assert!(ground_point(tilted, room, &ground, 300, 900, (150.0, 899.0)).is_some());
     let data = data(vec![vec![polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.0005)], Some("30"))]]);
     let (scene, projected, styles, _) = scene_of(&data, tilted, room);
-    assert_eq!(feature_at_tilted(&projected, &styles, &scene, &look(tilted), room, &ground, 300, 900, (150.0, 0.0)), Picked::Sky);
+    assert_eq!(feature_at_tilted(&projected, &styles, &scene, &[], &look(tilted), room, &ground, 300, 900, (150.0, 0.0)), Picked::Sky);
     // What the scene leaves clear is the map's ground; what it partly covers is laid on it.
     let theme = Theme::default();
     let mut bgra = vec![0u8; 3 * 4];
@@ -409,7 +409,7 @@ fn a_click_picks_the_nearest_raised_shape_then_the_ground() {
     let room = (960.0, 540.0);
     let tilted = view(45.0);
     let (scene, projected, styles, ground) = scene_of(&data, tilted, room);
-    let pick = |look: &MapLook, at: (f32, f32)| feature_at_tilted(&projected, &styles, &scene, look, room, &ground, 960, 540, at);
+    let pick = |look: &MapLook, at: (f32, f32)| feature_at_tilted(&projected, &styles, &scene, &[], look, room, &ground, 960, 540, at);
     assert_eq!(pick(&look(tilted), (480.0, 270.0)), Picked::Feature(0, 0));
     // Higher in the frame, past the middle, the ray still meets the square, raised.
     assert_eq!(pick(&look(tilted), (480.0, 230.0)), Picked::Feature(0, 0));
@@ -417,6 +417,32 @@ fn a_click_picks_the_nearest_raised_shape_then_the_ground() {
     assert_eq!(pick(&look(tilted), (20.0, 20.0)), Picked::Feature(1, 0));
     let hidden = [false, true];
     assert_eq!(pick(&MapLook { hidden: &hidden, ..look(tilted) }, (480.0, 530.0)), Picked::Nothing);
+}
+
+#[test]
+fn a_click_tests_each_raised_shapes_box_worked_out_once_before_its_triangles() {
+    let data = data(vec![vec![polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.0005)], Some("30"))], vec![polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.05)], None)]]);
+    let room = (960.0, 540.0);
+    let tilted = view(45.0);
+    let (scene, projected, styles, ground) = scene_of(&data, tilted, room);
+    // One box a raised shape, holding each of its corners.
+    let boxes = raised_boxes(&scene);
+    assert_eq!(boxes.len(), scene.raised.len());
+    for (mesh, bounds) in scene.model.meshes[2..].iter().zip(&boxes) {
+        for p in &mesh.positions {
+            assert!((0..3).all(|i| bounds.low[i] <= f64::from(p[i]) && f64::from(p[i]) <= bounds.high[i]), "{p:?} lies outside {bounds:?}");
+        }
+    }
+    let pick = |boxes: &[RaisedBox], at: (f32, f32)| feature_at_tilted(&projected, &styles, &scene, boxes, &look(tilted), room, &ground, 960, 540, at);
+    // With its boxes, a click finds what it finds without them.
+    for at in [(480.0, 270.0), (480.0, 230.0), (480.0, 530.0), (20.0, 20.0)] {
+        assert_eq!(pick(&boxes, at), pick(&[], at), "at {at:?}");
+    }
+    // The box is tested first: a ray that misses it never reaches the triangles, so a box moved
+    // away leaves the click to the ground.
+    let away: Vec<RaisedBox> = boxes.iter().map(|bounds| RaisedBox { low: bounds.low.map(|v| v + 1e6), high: bounds.high.map(|v| v + 1e6) }).collect();
+    assert_eq!(pick(&boxes, (480.0, 230.0)), Picked::Feature(0, 0));
+    assert_eq!(pick(&away, (480.0, 230.0)), Picked::Feature(1, 0));
 }
 
 #[test]
@@ -504,7 +530,7 @@ proptest! {
             prop_assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.positions.len()));
             prop_assert_eq!(mesh.indices.len() % 3, 0);
         }
-        let _ = feature_at_tilted(&projected, &styles, &scene, &look(view(tilt)), (960.0, 540.0), &ground, 960, 540, (480.0, 270.0));
+        let _ = feature_at_tilted(&projected, &styles, &scene, &[], &look(view(tilt)), (960.0, 540.0), &ground, 960, 540, (480.0, 270.0));
     }
 }
 

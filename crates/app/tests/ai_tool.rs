@@ -866,6 +866,13 @@ fn the_map_example_checks_clean_with_its_3d_slide_packed() {
     let slides = std::fs::read_to_string(talk.join("slides.md")).unwrap();
     assert!(slides.contains("# The farm in 3D"), "the example has its 3D slide");
     assert!(slides.contains("tilt=\"45\"") && slides.contains("turn=\"-35\""), "the 3D slide is tilted and turned");
+    // Two tilted views, far apart, to fly between by hand.
+    let tag = slides.lines().find(|line| line.contains("id=\"farm3d\"")).expect("the 3D slide's map");
+    let views = tag.split("views=\"").nth(1).and_then(|rest| rest.split('"').next()).expect("the 3D slide has views");
+    let views: Vec<Vec<f64>> = views.split(';').map(|view| view.split_whitespace().map(|n| n.parse().unwrap()).collect()).collect();
+    assert_eq!(views.len(), 2, "{views:?}");
+    assert!(views.iter().all(|view| view.len() == 5 && view[4] > 0.0), "each view is tilted: {views:?}");
+    assert!((views[0][0] - views[1][0]).abs() + (views[0][1] - views[1][1]).abs() > 0.03, "the views are far apart: {views:?}");
     assert!(slides.contains("assets/buildings.geojson"), "the 3D slide shows the buildings");
     let buildings = std::fs::read_to_string(talk.join("assets/buildings.geojson")).unwrap();
     assert!(buildings.matches("\"height\"").count() >= 12, "about a dozen buildings, each with a height");

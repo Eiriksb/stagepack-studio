@@ -47,6 +47,8 @@ These are the runs of the last task's commit on 2026-12-02. Every count is from 
 ## Hand checks for the owner
 
 - [ ] **The example's 3D slide, on your laptop.** Open `fixtures/map` (a copy in a scratch folder) and go to *The farm in 3D*. Present it: drag to turn and tilt (dragging down should look from higher up, and the tilt should stop at 5 and 60), Shift-drag to pan, wheel to zoom, and click a block: it should highlight and open its panel. Check the drag's direction feels like a 3D model's.
+- [ ] **Flying between the 3D slide's two views.** On *The farm in 3D*, press the right arrow to fly to its first view and again to fly to its second (both tilted, far apart). The map never goes plain mid-flight (no wide stretch of bare ground colour where the map should be), and it settles on landing, with no late jump.
+- [ ] **Shimmer on the far ground.** At tilt 60, drag slowly and watch the far ground near the horizon for shimmer: the ground picture has no mipmaps.
 - [ ] **The frame timing there.** Drag the 3D slide and watch for stalls; the release timing test `a_tilted_frame_of_100000_blocks` in `map_timing` (ignored; release; hardware only) gives the median on your adapter.
 - [ ] **PDF and PowerPoint.** Export the example and open both: the tilted still of *The farm in 3D* shows in 3D with its attribution at the bottom right.
 - [ ] **A computer or VM with no 3D.** The tilted map is drawn flat, the editor says *This computer can't draw 3D maps, so this map is drawn flat.*, the show doesn't stall, and an export says how many tilted maps went flat.
@@ -72,5 +74,32 @@ Left for later, each small:
 - `view_tiles_box` has no unit test in the engine, and `check`'s single-zoom test has no comment saying it is a subset of pack's.
 
 ## The final review
+
+### Fix wave
+
+The final whole-branch review's six findings, fixed in commits starting *H5 final fixes:*.
+
+- **Flights between tilted views.** A frame asked for during a flight now says where the flight is going. A tilted map's runner asks its builder for the destination's scene first, as the flight starts, and while a build is in flight it queues the destination to be asked next. A runner holds the scene it draws from and at most one more, built ahead for the destination. Each frame is drawn from the scene that does best: one whose ground fits the view, preferring the destination's, else the newest; if none fits, the nearest. Once landed, the other scene is let go of. A flight from flat to tilted builds its destination while the map is still flat. The window's thread still never builds or waits.
+- **The example's 3D slide** has two tilted views, far apart: `views="59.9235 10.7180 14.6 20 50; 59.9380 10.7700 14.2 -60 40"`. `check` still says *No problems found.* The tiles weren't cut again, as the pack already holds every tile the fixture has.
+- **Picking** works out each raised shape's box once, with the scene, off the window's thread (`raised_boxes`). A click tests the box before the triangles.
+- **Shift-drag and the wheel by the horizon.** A ground point past the view's ground square, out on the skirt, is ignored: a Shift-drag to or from there doesn't pan, and the wheel zooms about the middle.
+- **These hand checks** gained the flight between the 3D slide's views and the far-ground shimmer at tilt 60.
+- **The plan** has a note at its drag line: the code turns by `+dx · 0.3` and tilts by `−dy · 0.3`, per ruling R12.
+
+New tests:
+
+- `ui_map_3d`:
+  - `a_flight_between_far_tilted_views_builds_the_destination_first_and_lands_on_it`;
+  - `shift_dragging_by_the_horizon_moves_the_map_at_most_one_ground_side`, which also covers the wheel.
+- `map_scene`: `a_click_tests_each_raised_shapes_box_worked_out_once_before_its_triangles`.
+- `ai_tool`: `the_map_example_checks_clean_with_its_3d_slide_packed` now checks the two tilted views.
+
+Runs on Linux, after the fixes:
+
+- ui_map_3d: 14 passed.
+- map_scene: 16 passed, 1 ignored.
+- ai_tool: 37 passed.
+- ui_map 26, ui_map_editor 8, ui_basemap 14, present 35 and map_3d_stills 6 (1 ignored): all passed.
+- clippy, the workspace and the app with its test hooks: no warnings.
 
 Left for the controller.
