@@ -229,7 +229,7 @@ fn processes_with(needle: &str) -> Vec<u32> {
             let entry = entry.ok()?;
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
             let line = std::fs::read(entry.path().join("cmdline")).ok()?;
-            if !String::from_utf8_lossy(&line).replace('\0', " ").contains(needle) {
+            if !starts_a_number(&String::from_utf8_lossy(&line).replace('\0', " "), needle) {
                 return None;
             }
             // One that has ended and waits to be looked at is gone.
@@ -240,7 +240,14 @@ fn processes_with(needle: &str) -> Vec<u32> {
         .collect()
 }
 
-fn screen_text(session: &stagepack_studio::live_terminal::Session) -> String {
+/// Whether `needle` is in `line` with no digit just before it: `31306` is in `: 31306`, not in
+/// another program's `…067313065475`, as a browser's long numbers would otherwise match.
+fn starts_a_number(line: &str, needle: &str) -> bool {
+    line.match_indices(needle)
+        .any(|(at, _)| !line[..at].ends_with(|c: char| c.is_ascii_digit()))
+}
+
+fn screen_text(session:&stagepack_studio::live_terminal::Session) -> String {
     let screen = session.screen();
     let mut text = String::new();
     for row in screen.rows() {
