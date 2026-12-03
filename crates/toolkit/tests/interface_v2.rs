@@ -25,6 +25,7 @@ fn data() -> CtxData {
             accent: Color::rgb(37, 99, 235),
             font: "Inter".into(),
             mono_font: "JetBrains Mono".into(),
+            colours: Vec::new(),
         },
     )
 }

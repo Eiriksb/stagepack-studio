@@ -280,10 +280,12 @@ fn something_that_is_not_webassembly_is_refused() {
 }
 
 #[test]
-fn a_module_saying_three_is_refused() {
-    let wasm = wat(Wat { abi_version: Some(3), render: "(i64.const 0)", ..Wat::default() });
+fn a_version_3_module_loads_and_a_version_4_is_newer() {
+    let three = wat(Wat { abi_version: Some(3), render: "(i64.const 0)", ..Wat::default() });
+    assert!(WasmComponent::load(&three).is_ok());
+    let wasm = wat(Wat { abi_version: Some(4), render: "(i64.const 0)", ..Wat::default() });
     let error = WasmComponent::load(&wasm).err().unwrap();
-    assert_eq!(error, ComponentError::NewerVersion(3));
+    assert_eq!(error, ComponentError::NewerVersion(4));
     assert_eq!(error.short(), "built by a newer version of this app");
 }
 
@@ -435,7 +437,7 @@ fn a_v1_module_still_runs() {
     input.props = [("team", "Oslo"), ("points", "3"), ("colour", "green")].map(|(k, v)| (k.to_string(), v.to_string())).into();
     let output = component.render(&input, no_assets()).unwrap();
     let green = Color::rgb(0, 128, 0);
-    let points = Element::Text { text: "3".into(), size: Some(40.0), bold: true, color: None };
+    let points = Element::Text { text: "3".into(), size: Some(40.0), bold: true, color: None, weight: None, caps: false, spacing: None };
     let badge = Element::Shape {
         kind: ShapeKind::Rounded,
         width: 120.0,
@@ -447,7 +449,7 @@ fn a_v1_module_still_runs() {
         padding: 8.0,
         child: Some(Box::new(points)),
     };
-    let team = Element::Text { text: "Oslo".into(), size: Some(48.0), bold: false, color: None };
+    let team = Element::Text { text: "Oslo".into(), size: Some(48.0), bold: false, color: None, weight: None, caps: false, spacing: None };
     assert_eq!(
         output,
         RenderOutput::new(Element::Stack { horizontal: true, gap: 24.0, children: vec![team, badge] }, 0, false, false)
@@ -470,6 +472,18 @@ fn an_answer_placing_children_twice_is_refused() {
     assert!(render(&answering(once)).is_ok());
     let twice = r#"{"element":{"Stack":{"horizontal":false,"gap":0,"children":["Children",{"Shape":{"kind":"Rect","width":1,"height":1,"fill":null,"outline":null,"outline_width":0,"radius":0,"padding":0,"child":"Children"}}]}}}"#;
     assert_bad_output(render(&answering(twice)));
+}
+
+#[test]
+fn a_styled_wrapper_and_items_count_as_placing_the_content() {
+    let styled = |child: &str| format!(r#"{{"Styled":{{"style":{{"size":null,"weight":null,"bold":true,"caps":false,"spacing":null,"color":null}},"child":{child}}}}}"#);
+    let stack = |children: &[&str]| format!(r#"{{"element":{{"Stack":{{"horizontal":false,"gap":0,"children":[{}]}}}}}}"#, children.join(","));
+    let item = |index: u32| format!(r#"{{"Item":{{"index":{index}}}}}"#);
+    assert!(render(&answering(&stack(&[&styled(r#""Children""#)]))).is_ok());
+    assert!(render(&answering(&stack(&[&item(0), &styled(&item(1))]))).is_ok());
+    assert_bad_output(render(&answering(&stack(&[&styled(r#""Children""#), r#""Children""#]))));
+    assert_bad_output(render(&answering(&stack(&[&item(0), &styled(r#""Children""#)]))));
+    assert_bad_output(render(&answering(&stack(&[r#""Children""#, &styled(&item(0))]))));
 }
 
 #[test]
@@ -548,8 +562,8 @@ fn render_with(wasm: &[u8]) -> Result<RenderOutput, ComponentError> {
 
 #[test]
 fn a_toolkit_function_of_a_newer_version_says_so() {
-    let wasm = wat(Wat { abi_version: Some(3), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
-    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(3)));
+    let wasm = wat(Wat { abi_version: Some(4), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
+    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(4)));
 }
 
 #[test]
@@ -575,6 +589,19 @@ fn a_version_two_module_keeps_state_and_says_it_is_interactive() {
     let output = component.render(&input(), no_assets()).unwrap();
     assert_eq!(output.element, toolkit::hit("plus", Element::Empty));
     assert_eq!(output.state, Some(serde_json::json!({"count": 1})));
+}
+
+#[test]
+fn a_version_three_module_is_interactive_too() {
+    let schema = r#"{"name":"Test","props":[],"children":false,"interactive":true}"#;
+    let answer = r#"{"element":"Empty","state":{"count":1}}"#;
+    let extra = format!("{}\n{}", data(ANSWER_AT, answer.as_bytes()), data(SCHEMA_AT + 512, schema.as_bytes()));
+    let render = format!("(i64.const {})", packed(ANSWER_AT, answer.len()));
+    let schema_body = format!("(i64.const {})", packed(SCHEMA_AT + 512, schema.len()));
+    let wasm = wat(Wat { abi_version: Some(3), extra: &extra, schema: Some(&schema_body), render: &render, pages: Some(64), ..Wat::default() });
+    let component = load(&wasm);
+    assert!(component.schema().interactive);
+    assert_eq!(component.render(&input(), no_assets()).unwrap().state, Some(serde_json::json!({"count": 1})));
 }
 
 #[test]

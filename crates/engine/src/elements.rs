@@ -288,7 +288,7 @@ impl Flow<'_, '_> {
                 Some((picture.width() as f32, picture.height() as f32))
             }
             Element::Icon { size, .. } => Some((icon_side(*size), icon_side(*size))),
-            Element::Hit { child, .. } => self.natural_size(child),
+            Element::Hit { child, .. } | Element::Styled { child, .. } => self.natural_size(child),
             _ => None,
         }
     }
@@ -356,7 +356,7 @@ impl Flow<'_, '_> {
 
     fn element_node(&mut self, element: &Element, blocks: &[Block], align: Align, boxed: bool) -> Option<NodeId> {
         match element {
-            Element::Text { text, size, bold, color } => Some(self.plain_text(text, *size, *bold, *color, align)),
+            Element::Text { text, size, bold, color, .. } => Some(self.plain_text(text, *size, *bold, *color, align)),
             Element::Stack { horizontal, gap, children } => self.stack(*horizontal, *gap, children, blocks, align),
             Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, child } => {
                 let child = child.as_deref();
@@ -413,6 +413,9 @@ impl Flow<'_, '_> {
             }
             Element::Children if self.place_children() => self.child_blocks(blocks, align),
             Element::Children => None,
+            // Task 3 draws the style and lays out each item; until then a styled element is its
+            // child, and an item is nothing.
+            Element::Styled { child, .. } => self.element(child, blocks, align, boxed),
             // Empty, and whatever a later version adds that this one can't draw.
             _ => None,
         }

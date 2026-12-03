@@ -398,6 +398,8 @@ struct Measure {
     elements: usize,
     text_bytes: usize,
     children: bool,
+    /// Whether an item of the tag's content has been placed.
+    items: bool,
 }
 
 impl Measure {
@@ -417,11 +419,19 @@ impl Measure {
             Element::Icon { name, .. } => self.text(name),
             Element::Picture { src, .. } => self.text(src),
             Element::Path { data, .. } => self.text(data),
-            Element::Children if self.children => Err(ComponentError::BadOutput("it places the tag's content more than once".into())),
+            Element::Children if self.children || self.items => Err(placed_twice()),
             Element::Children => {
                 self.children = true;
                 Ok(())
             }
+            // Task 3 holds each item to being placed once; here an item is content placed, which
+            // the content as a whole can't be as well.
+            Element::Item { .. } if self.children => Err(placed_twice()),
+            Element::Item { .. } => {
+                self.items = true;
+                Ok(())
+            }
+            Element::Styled { child, .. } => self.element(child, depth + 1),
             Element::Stack { children, .. } => children.iter().try_for_each(|child| self.element(child, depth + 1)),
             Element::Shape { child: Some(child), .. } => self.element(child, depth + 1),
             Element::Canvas { items, .. } => items.iter().try_for_each(|item| self.element(&item.element, depth + 1)),
@@ -442,6 +452,10 @@ impl Measure {
     }
 }
 
+fn placed_twice() -> ComponentError {
+    ComponentError::BadOutput("it places the tag's content more than once".into())
+}
+
 fn keep_pictures_in_assets(element: &mut Element) {
     match element {
         Element::Picture { src, .. } if !asset_path_allowed(src) => {
@@ -450,7 +464,7 @@ fn keep_pictures_in_assets(element: &mut Element) {
         Element::Stack { children, .. } => children.iter_mut().for_each(keep_pictures_in_assets),
         Element::Shape { child: Some(child), .. } => keep_pictures_in_assets(child),
         Element::Canvas { items, .. } => items.iter_mut().for_each(|item| keep_pictures_in_assets(&mut item.element)),
-        Element::Hit { child, .. } => keep_pictures_in_assets(child),
+        Element::Hit { child, .. } | Element::Styled { child, .. } => keep_pictures_in_assets(child),
         _ => {}
     }
 }

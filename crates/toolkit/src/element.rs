@@ -15,7 +15,21 @@ pub enum ShapeKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Element {
-    Text { text: String, size: Option<f32>, bold: bool, color: Option<Color> },
+    Text {
+        text: String,
+        size: Option<f32>,
+        bold: bool,
+        color: Option<Color>,
+        /// From 100 to 900, where `None` is the usual one, or bold's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u16>,
+        /// Drawn in capitals.
+        #[serde(default, skip_serializing_if = "is_false")]
+        caps: bool,
+        /// Letter spacing, in em.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spacing: Option<f32>,
+    },
     Stack { horizontal: bool, gap: f32, children: Vec<Element> },
     Shape {
         kind: ShapeKind,
@@ -51,7 +65,34 @@ pub enum Element {
     /// Where the content between a component's tags goes.
     Children,
     Empty,
+    /// `child`, with the text in it drawn in `style` where the text doesn't set its own.
+    Styled { style: TextStyle, child: Box<Element> },
+    /// Where one item of the list between a component's tags goes, the first being 0.
+    Item { index: u32 },
 }
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// How the text inside a `Styled` element is drawn, for what it doesn't set itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStyle {
+    pub size: Option<f32>,
+    /// From 100 to 900.
+    pub weight: Option<u16>,
+    pub bold: bool,
+    /// Drawn in capitals.
+    pub caps: bool,
+    /// Letter spacing, in em.
+    pub spacing: Option<f32>,
+    pub color: Option<Color>,
+}
+
+/// The lightest and heaviest weight, and the least and most letter spacing in em.
+const WEIGHTS: (u16, u16) = (100, 900);
+const SPACINGS: (f32, f32) = (-0.5, 2.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -91,8 +132,25 @@ impl Placed {
     }
 }
 
-/// What a component's body receives for the content between its tags.
-pub struct Children;
+/// What a component's body receives for the content between its tags. As an element, it is
+/// all of that content; `items` gives each item of the list written there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Children {
+    items: u32,
+}
+
+impl Children {
+    /// Content with `items` items.
+    pub fn new(items: u32) -> Children {
+        Children { items }
+    }
+
+    /// One element for each item of the list between the tags, first to last: none if there is
+    /// no content, and one holding all of it if it isn't one list.
+    pub fn items(&self) -> Vec<Element> {
+        (0..self.items).map(|index| Element::Item { index }).collect()
+    }
+}
 
 impl From<Children> for Element {
     fn from(_: Children) -> Element {
@@ -101,7 +159,7 @@ impl From<Children> for Element {
 }
 
 pub fn text(text: impl Into<String>) -> Element {
-    Element::Text { text: text.into(), size: None, bold: false, color: None }
+    Element::Text { text: text.into(), size: None, bold: false, color: None, weight: None, caps: false, spacing: None }
 }
 
 pub fn shape(kind: ShapeKind, width: f32, height: f32) -> Element {
@@ -154,8 +212,33 @@ macro_rules! col {
 }
 
 impl Element {
-    /// Font size for text, edge length for an icon. Other elements are unchanged.
+    /// Whether a text style set on this element wraps it in `Styled`, or merges into its style.
+    fn takes_a_wrapper(&self) -> bool {
+        matches!(self, Element::Children | Element::Item { .. } | Element::Stack { .. } | Element::Styled { .. })
+    }
+
+    /// This element with `change` made to its style: merged into a `Styled` one's, or else in a
+    /// new `Styled` around it.
+    fn restyled(self, change: impl FnOnce(&mut TextStyle)) -> Element {
+        match self {
+            Element::Styled { mut style, child } => {
+                change(&mut style);
+                Element::Styled { style, child }
+            }
+            other => {
+                let mut style = TextStyle::default();
+                change(&mut style);
+                Element::Styled { style, child: Box::new(other) }
+            }
+        }
+    }
+
+    /// Font size for text, edge length for an icon, and the size of the text in the tag's
+    /// content, an item, a stack or a styled element. Other elements are unchanged.
     pub fn size(mut self, value: f32) -> Element {
+        if self.takes_a_wrapper() {
+            return self.restyled(|style| style.size = Some(value));
+        }
         match &mut self {
             Element::Text { size, .. } => *size = Some(value),
             Element::Icon { size, .. } => *size = value,
@@ -164,21 +247,64 @@ impl Element {
         self
     }
 
+    /// Bold text, here or in the tag's content, an item, a stack or a styled element. Other
+    /// elements are unchanged.
     pub fn bold(mut self) -> Element {
+        if self.takes_a_wrapper() {
+            return self.restyled(|style| style.bold = true);
+        }
         if let Element::Text { bold, .. } = &mut self {
             *bold = true;
         }
         self
     }
 
-    /// Text and icon colour, or the fill of a shape or path.
+    /// Text and icon colour, or the fill of a shape or path, or the colour of the text in the
+    /// tag's content, an item, a stack or a styled element.
     pub fn fill(mut self, value: Color) -> Element {
+        if self.takes_a_wrapper() {
+            return self.restyled(|style| style.color = Some(value));
+        }
         match &mut self {
             Element::Text { color, .. } | Element::Icon { color, .. } => *color = Some(value),
             Element::Shape { fill, .. } | Element::Path { fill, .. } => *fill = Some(value),
             _ => {}
         }
         self
+    }
+
+    /// Text drawn in capitals. Anything but text is wrapped in, or merged into, a `Styled`.
+    pub fn caps(mut self) -> Element {
+        if let Element::Text { caps, .. } = &mut self {
+            *caps = true;
+            return self;
+        }
+        self.restyled(|style| style.caps = true)
+    }
+
+    /// Letter spacing in em, from -0.5 to 2. A value that isn't a number is ignored. Anything
+    /// but text is wrapped in, or merged into, a `Styled`.
+    pub fn spacing(mut self, em: f32) -> Element {
+        if !em.is_finite() {
+            return self;
+        }
+        let em = em.clamp(SPACINGS.0, SPACINGS.1);
+        if let Element::Text { spacing, .. } = &mut self {
+            *spacing = Some(em);
+            return self;
+        }
+        self.restyled(|style| style.spacing = Some(em))
+    }
+
+    /// The weight of text, from 100 to 900. Anything but text is wrapped in, or merged into, a
+    /// `Styled`.
+    pub fn weight(mut self, w: u16) -> Element {
+        let w = w.clamp(WEIGHTS.0, WEIGHTS.1);
+        if let Element::Text { weight, .. } = &mut self {
+            *weight = Some(w);
+            return self;
+        }
+        self.restyled(|style| style.weight = Some(w))
     }
 
     /// Outlines a shape; a shape with no width yet gets one of 1.

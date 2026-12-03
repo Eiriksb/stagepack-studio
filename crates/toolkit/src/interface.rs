@@ -1,14 +1,15 @@
 //! What crosses between the app and a talk's own components, as JSON. Components already
 //! built depend on this, so `tests/interface_v1.rs` and `tests/interface_v2.rs` hold it fixed.
 //! What version 2 added is left out of the text when it's empty, so that a version-1 module
-//! is sent, and gives back, exactly what it was before.
+//! is sent, and gives back, exactly what it was before. What version 3 added is left out in the
+//! same way when it holds its default, and `tests/interface_v3.rs` holds it.
 
 use crate::color::Theme;
 use crate::element::Element;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// The moment a component is drawn at, and the room it has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,13 @@ pub struct CtxData {
     /// The height of that box, or 0 if it grows with its content.
     pub height: f32,
     pub theme: Theme,
+    /// How many items the list between the component's tags has, as `Children::items` gives them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub items: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,7 +129,7 @@ pub enum PropKind {
 impl CtxData {
     #[allow(clippy::too_many_arguments)]
     pub fn new(click_step: u32, time: f32, slide_width: f32, slide_height: f32, width: f32, height: f32, theme: Theme) -> CtxData {
-        CtxData { click_step, time, slide_width, slide_height, width, height, theme }
+        CtxData { click_step, time, slide_width, slide_height, width, height, theme, items: 0 }
     }
 }
 

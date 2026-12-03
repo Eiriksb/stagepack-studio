@@ -1,5 +1,5 @@
 use crate::color::{Color, Theme};
-use crate::element::Element;
+use crate::element::{Children, Element};
 use crate::interface::{ComponentSchema, CtxData, Event, PropKind, RenderOutput};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -102,6 +102,11 @@ impl<'a> Ctx<'a> {
         &self.data.theme
     }
 
+    /// The talk's colour named `name`, or what that name falls back to: see `Theme::colour`.
+    pub fn colour(&self, name: &str) -> Color {
+        self.data.theme.colour(name)
+    }
+
     /// The bytes of a file in the talk's `assets` folder.
     pub fn asset(&self, path: &str) -> Option<Vec<u8>> {
         (self.assets)(path)
@@ -116,6 +121,12 @@ impl<'a> Ctx<'a> {
     pub fn finish(self, element: Element) -> RenderOutput {
         RenderOutput::new(element, self.steps.get(), self.stepped.get(), self.animated.get()).with_state(self.new_state.into_inner())
     }
+}
+
+/// What the `#[component]` macro gives a component for the content between its tags.
+#[doc(hidden)]
+pub fn children_of(ctx: &Ctx) -> Children {
+    Children::new(ctx.data.items)
 }
 
 /// A type a component argument can have. Bad or missing values never fail.

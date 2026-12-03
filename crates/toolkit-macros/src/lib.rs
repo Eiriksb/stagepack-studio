@@ -28,10 +28,9 @@ fn kind_of(ty: &Type) -> Kind {
     }
 }
 
-/// The interface version a component built now says it speaks: 2 for an interactive one, which
-/// needs it, and 1 for any other, so that it runs in any app that runs version 1.
-const PLAIN_VERSION: u32 = 1;
-const INTERACTIVE_VERSION: u32 = 2;
+/// The interface version every component built now says it speaks. It can't be lower for one
+/// that uses nothing newer, as the macro can't see what a component's helpers use.
+const VERSION: u32 = 3;
 
 #[proc_macro_attribute]
 pub fn component(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -40,7 +39,7 @@ pub fn component(args: TokenStream, input: TokenStream) -> TokenStream {
         "interactive" => true,
         _ => return quote!(compile_error!("a component can only be `#[component]` or `#[component(interactive)]`");).into(),
     };
-    let version = if interactive { INTERACTIVE_VERSION } else { PLAIN_VERSION };
+    let version = VERSION;
     let function = parse_macro_input!(input as ItemFn);
     let name = &function.sig.ident;
     let constructor = format_ident!("{}_component", name);
@@ -61,7 +60,7 @@ pub fn component(args: TokenStream, input: TokenStream) -> TokenStream {
             Kind::Ctx => call_args.push(quote!(ctx)),
             Kind::Children => {
                 children = true;
-                call_args.push(quote!(::toolkit::Children));
+                call_args.push(quote!(::toolkit::__private::children_of(ctx)));
             }
             Kind::Attribute => {
                 let attr = pat.ident.to_string().trim_start_matches("r#").replace('_', "-");

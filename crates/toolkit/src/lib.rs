@@ -7,8 +7,8 @@ mod props;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use color::{Color, Theme};
-pub use element::{at, canvas, hit, icon, path, picture, problem, shape, text, Children, Element, Placed, ShapeKind, TextAlign};
+pub use color::{is_colour_name, Color, Theme};
+pub use element::{at, canvas, hit, icon, path, picture, problem, shape, text, Children, Element, Placed, ShapeKind, TextAlign, TextStyle};
 #[doc(hidden)]
 pub use element::stack;
 pub use interface::{
@@ -22,14 +22,15 @@ pub use toolkit_macros::{component, Prop};
 /// this crate, so everything that code needs is reached from here.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::props::children_of;
     #[cfg(target_arch = "wasm32")]
     pub use crate::wasm::{alloc, render, schema};
 }
 
 pub mod prelude {
     pub use crate::{
-        asset_path_allowed, at, canvas, col, component, hit, icon, path, picture, problem, row, shape, text, Children, Color,
+        asset_path_allowed, at, canvas, col, component, hit, icon, is_colour_name, path, picture, problem, row, shape, text, Children, Color,
         ComponentSchema, Ctx, CtxData, DataFile, Element, Event, NativeComponent, PictureFile, Placed, PointerKind, Prop,
-        PropField, PropKind, Props, Registry, RenderInput, RenderOutput, ShapeKind, TextAlign, Theme, ABI_VERSION,
+        PropField, PropKind, Props, Registry, RenderInput, RenderOutput, ShapeKind, TextAlign, TextStyle, Theme, ABI_VERSION,
     };
 }

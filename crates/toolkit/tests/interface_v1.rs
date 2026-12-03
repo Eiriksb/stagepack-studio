@@ -27,11 +27,11 @@ fn holds<T: Serialize + DeserializeOwned + PartialEq + Debug>(literal: &str, val
     assert_eq!(serde_json::to_string(&parsed).unwrap(), literal);
 }
 
-/// The app speaks version 2 now, and what it sends a version-1 module, and reads back from one,
+/// The app speaks version 3 now, and what it sends a version-1 module, and reads back from one,
 /// is the same text as before: no state, no events, and no `interactive` in its schema.
 #[test]
 fn a_v1_module_still_runs() {
-    assert_eq!(ABI_VERSION, 2);
+    assert_eq!(ABI_VERSION, 3);
     let input: RenderInput = serde_json::from_str(INPUT).unwrap();
     assert_eq!(input.state, None);
     assert!(input.events.is_empty());
@@ -52,7 +52,7 @@ fn a_stack_of_text_holds() {
             horizontal: true,
             gap: 8.0,
             children: vec![
-                Element::Text { text: "Hi".into(), size: Some(48.0), bold: true, color: Some(Color::rgb(1, 2, 3)) },
+                Element::Text { text: "Hi".into(), size: Some(48.0), bold: true, color: Some(Color::rgb(1, 2, 3)), weight: None, caps: false, spacing: None },
                 Element::Children,
                 Element::Empty,
             ],
@@ -198,6 +198,7 @@ fn an_input_holds() {
                     accent: Color::rgb(37, 99, 235),
                     font: "Inter".into(),
                     mono_font: "JetBrains Mono".into(),
+                    colours: Vec::new(),
                 },
             ),
         ),

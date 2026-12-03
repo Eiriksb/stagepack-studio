@@ -253,3 +253,114 @@ fn the_names_kept_for_the_slide_cover_its_placement() {
         assert!(toolkit::RESERVED_NAMES.contains(&name), "{name}");
     }
 }
+
+#[test]
+fn caps_spacing_and_weight_set_text_and_wrap_the_rest() {
+    let styled = text("a").caps().spacing(0.16).weight(600);
+    let Element::Text { caps, spacing, weight, .. } = &styled else { panic!("not text: {styled:?}") };
+    assert!(*caps);
+    assert_eq!(*spacing, Some(0.16));
+    assert_eq!(*weight, Some(600));
+
+    let wrapped = Element::from(Children::new(0)).caps().size(20.0);
+    let expected = TextStyle { caps: true, size: Some(20.0), ..TextStyle::default() };
+    assert_eq!(wrapped, Element::Styled { style: expected, child: Box::new(Element::Children) });
+
+    let weight_of = |element: Element| match element {
+        Element::Text { weight, .. } => weight,
+        other => panic!("not text: {other:?}"),
+    };
+    let spacing_of = |element: Element| match element {
+        Element::Text { spacing, .. } => spacing,
+        other => panic!("not text: {other:?}"),
+    };
+    assert_eq!(weight_of(text("a").weight(1200)), Some(900));
+    assert_eq!(weight_of(text("a").weight(20)), Some(100));
+    assert_eq!(spacing_of(text("a").spacing(f32::NAN)), None);
+    assert_eq!(spacing_of(text("a").spacing(5.0)), Some(2.0));
+    assert_eq!(spacing_of(text("a").spacing(-3.0)), Some(-0.5));
+
+    // A wrapper merges what is set on it after, rather than wrapping again.
+    let merged = Element::from(Children::new(0)).bold().weight(500).fill(Color::rgb(1, 2, 3)).spacing(0.1);
+    let style = TextStyle { bold: true, weight: Some(500), color: Some(Color::rgb(1, 2, 3)), spacing: Some(0.1), ..TextStyle::default() };
+    assert_eq!(merged, Element::Styled { style, child: Box::new(Element::Children) });
+
+    // Size, bold and fill keep their meaning where they had one.
+    assert_eq!(icon("star", 10.0).size(20.0), icon("star", 20.0));
+    assert!(matches!(shape(ShapeKind::Rect, 1.0, 1.0).fill(Color::rgb(1, 2, 3)), Element::Shape { fill: Some(_), .. }));
+    assert!(matches!(shape(ShapeKind::Rect, 1.0, 1.0).caps(), Element::Styled { .. }));
+    assert!(matches!(Element::Item { index: 1 }.bold(), Element::Styled { style: TextStyle { bold: true, .. }, .. }));
+    assert!(matches!(col![text("a")].size(30.0), Element::Styled { style: TextStyle { size: Some(30.0), .. }, .. }));
+}
+
+#[test]
+fn items_are_one_element_an_item() {
+    assert_eq!(Children::new(3).items(), vec![Element::Item { index: 0 }, Element::Item { index: 1 }, Element::Item { index: 2 }]);
+    assert!(Children::new(0).items().is_empty());
+}
+
+#[component]
+fn Listed(children: Children) -> Element {
+    text(children.items().len().to_string())
+}
+
+#[test]
+fn the_macro_gives_a_component_its_items() {
+    let mut data = data(0);
+    data.items = 4;
+    let ctx = Ctx::new(data, &no_assets);
+    assert_eq!((Listed_component().render)(&props(&[]), &ctx), text("4"));
+}
+
+fn named_theme(background: Color) -> Theme {
+    Theme {
+        background,
+        text: Color::rgb(0xee, 0xf0, 0xf2),
+        accent: Color::rgb(0x5b, 0x93, 0xff),
+        colours: vec![("ok".into(), Color::rgb(0x4c, 0xc3, 0x8a))],
+        ..Theme::default()
+    }
+}
+
+#[test]
+fn named_colours_fall_back() {
+    let background = Color::rgb(0x0e, 0x11, 0x14);
+    let theme = named_theme(background);
+    assert_eq!(theme.colour("ok"), Color::rgb(0x4c, 0xc3, 0x8a));
+    assert_eq!(theme.colour("muted"), Color::mix(theme.text, background, 0.65));
+    // Each channel c + (255 - c) * 0.04, rounded.
+    assert_eq!(theme.colour("panel"), Color::rgb(24, 27, 29));
+    assert_eq!(named_theme(Color::rgb(255, 255, 255)).colour("panel"), Color::rgb(0xf5, 0xf5, 0xf5));
+    assert_eq!(theme.colour("warn"), Color::rgb(0xea, 0x58, 0x0c));
+    assert_eq!(theme.colour("no"), Color::rgb(0xdc, 0x26, 0x26));
+    assert_eq!(Theme::default().colour("ok"), Color::rgb(0x16, 0xa3, 0x4a));
+    assert_eq!(theme.colour("brand"), theme.accent);
+    assert_eq!(theme.colour("background"), background);
+    assert_eq!(theme.colour("text"), theme.text);
+    assert_eq!(theme.colour("accent"), theme.accent);
+
+    let mut data = data(0);
+    data.theme = theme.clone();
+    assert_eq!(Ctx::new(data, &no_assets).colour("muted"), theme.colour("muted"));
+}
+
+#[test]
+fn mixing_rounds_each_channel_and_is_opaque() {
+    let a = Color { r: 255, g: 0, b: 100, a: 10 };
+    let b = Color::rgb(0, 255, 0);
+    assert_eq!(Color::mix(a, b, 0.5), Color::rgb(128, 128, 50));
+    assert_eq!(Color::mix(a, b, 1.0), Color::rgb(255, 0, 100));
+    assert_eq!(Color::mix(a, b, 0.0), b);
+}
+
+#[test]
+fn colour_names_follow_the_rule() {
+    for name in ["muted", "brand-2", "a", "z9-"] {
+        assert!(is_colour_name(name), "{name}");
+    }
+    let long = "a".repeat(33);
+    for name in ["Muted", "2nd", "red", "gray", long.as_str(), "", "-a", "a_b"] {
+        assert!(!is_colour_name(name), "{name}");
+    }
+    assert!(is_colour_name(&"a".repeat(32)));
+}
