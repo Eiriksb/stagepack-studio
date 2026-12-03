@@ -13,7 +13,7 @@ use crate::placeholder::placeholder_items;
 use crate::text_geometry::{LayerText, RegionBox};
 use crate::{
     Align, ComponentAsks, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
-    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text,
+    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
 };
 use crate::maps::read_map_tag;
 use crate::builtins::{MAP_TAG, BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
@@ -702,7 +702,7 @@ pub(crate) fn empty_region_layer(region: &EmptyRegion, theme: &Theme, fonts: &mu
         items.push(DisplayItem::Stroke { path, color: muted, width: OUTLINE });
     }
     let label = if region.name == "title" { "Click to add title" } else { "Click to add text" };
-    let run = TextRun { text: label.to_string(), size: region.size, bold: region.bold, italic: false, underline: false, color: muted, family: theme.font.clone() };
+    let run = TextRun { text: label.to_string(), size: region.size, weight: weight_for(region.bold), italic: false, underline: false, color: muted, family: theme.font.clone(), caps: false, spacing: 0.0 };
     let text = shape_text(fonts, &[run], Some(w), region.align);
     // A title's offer sits in the middle of its region; the rest start where text would.
     let y = if region.name == "title" { ((h - text.height) / 2.0).max(0.0) } else { 0.0 };

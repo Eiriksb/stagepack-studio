@@ -19,7 +19,7 @@ use super::mvt::{TileFeature, TileShape, TileValue, VectorTile};
 use super::tiles::{Got, TileId, TileSet, tile_zoom, tiles_seen};
 use super::MAP_WORLD;
 use crate::Basemap;
-use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text};
+use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text, weight_for};
 
 /// What's drawn over a background map, unless its packed file says otherwise.
 pub const MAP_ATTRIBUTION: &str = "OpenFreeMap © OpenMapTiles Data from OpenStreetMap";
@@ -804,7 +804,7 @@ impl GroundLabelsKept {
         if self.shaped.len() >= MOST_SHAPED_KEPT {
             self.shaped.clear();
         }
-        let run = TextRun { text: text.to_string(), size: kind.size(), bold: kind.bold(), italic: kind == LabelKind::Water, underline: false, color: colour, family: theme.font.clone() };
+        let run = TextRun { text: text.to_string(), size: kind.size(), weight: weight_for(kind.bold()), italic: kind == LabelKind::Water, underline: false, color: colour, family: theme.font.clone(), caps: false, spacing: 0.0 };
         let shaped = shape_text(fonts, &[run], None, Align::Left);
         self.shaped.insert(key.clone(), shaped.clone());
         (shaped, key)

@@ -124,6 +124,24 @@ fn each_face_is_embedded_once() {
 }
 
 #[test]
+fn the_bold_style_is_inter_bold_and_not_another_heavy_face() {
+    let out = export("# A\n\n<Text weight=\"600\">semi</Text> and <Text weight=\"500\">medium</Text>\n");
+    let names: Vec<String> = zip_names(&out.bytes).into_iter().filter(|n| n.starts_with("ppt/fonts/")).collect();
+    let mut archive = ZipArchive::new(Cursor::new(&out.bytes)).expect("a zip");
+    let mut stored = Vec::new();
+    for name in names {
+        let mut bytes = Vec::new();
+        archive.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
+        stored.push(bytes);
+    }
+    let eot = |ttf: &[u8]| eot_from_ttf(ttf).unwrap();
+    assert!(stored.contains(&eot(INTER)));
+    assert!(stored.contains(&eot(include_bytes!("../../engine/assets/fonts/Inter-Bold.ttf"))));
+    assert!(!stored.contains(&eot(include_bytes!("../../engine/assets/fonts/Inter-SemiBold.ttf"))));
+    assert!(!stored.contains(&eot(include_bytes!("../../engine/assets/fonts/Inter-Medium.ttf"))));
+}
+
+#[test]
 fn unused_families_are_not_embedded() {
     let xml = part(&export("# A\n").bytes, "ppt/presentation.xml");
     assert!(!xml.contains("JetBrains Mono"));

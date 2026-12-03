@@ -293,3 +293,68 @@ fn the_engines_layouts_are_the_formats() {
         assert_eq!(regions, theirs.regions, "{}", ours.name);
     }
 }
+
+/// The runs of the paragraphs of a layer's text boxes, as they're exported.
+fn native_runs(layer: &LayerSpec) -> Vec<NativeRun> {
+    layer.native.iter().flat_map(|element| match &element.content {
+        NativeContent::Text { paragraphs, .. } => paragraphs.iter().flat_map(|p| p.runs.clone()).collect(),
+        _ => Vec::new(),
+    }).collect()
+}
+
+/// The weight of the face each glyph of the layer's first text is drawn with.
+fn glyph_weights(layer: &LayerSpec, fonts: &mut Fonts) -> Vec<u16> {
+    let text = first_text(layer);
+    text.buffer.layout_runs().flat_map(|run| run.glyphs.iter().map(|g| g.font_id).collect::<Vec<_>>())
+        .map(|id| fonts.system.db().face(id).unwrap().weight.0).collect()
+}
+
+#[test]
+fn a_text_tag_sets_weight_capitals_and_spacing() {
+    for src in ["<Text weight=\"600\" caps=\"true\" spacing=\"0.1\">ab</Text>\n", "go <Text weight=\"600\" caps=\"true\" spacing=\"0.1\">ab</Text>\n"] {
+        let (slide, mut fonts) = lay_out(src);
+        let layer = &slide.layers[1];
+        let runs = native_runs(layer);
+        let run = runs.iter().find(|run| run.text == "ab").unwrap_or_else(|| panic!("{src}: {runs:?}"));
+        assert_eq!((run.weight, run.caps, run.spacing), (600, true, 0.1), "{src}");
+        let drawn: String = first_text(layer).buffer.lines.iter().map(|line| line.text()).collect();
+        assert!(drawn.ends_with("AB"), "{src}: drawn {drawn}");
+        assert_eq!(*glyph_weights(layer, &mut fonts).last().unwrap(), 600, "{src}");
+        // What's drawn is the paragraph's own text, from its own place in the source.
+        assert!(source_of(src, layer).contains(">ab<"), "{src}");
+    }
+}
+
+#[test]
+fn the_spacing_of_a_text_tag_widens_its_text() {
+    let width = |src: &str| first_text(&lay_out(src).0.layers[1]).width;
+    let plain = width("<Text caps=\"true\">ab</Text>\n");
+    let spaced = width("<Text caps=\"true\" spacing=\"0.1\">ab</Text>\n");
+    // Two glyphs at the body's size of 40, each 0.1 em wider.
+    assert!((spaced - plain - 2.0 * 0.1 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
+}
+
+#[test]
+fn a_bold_span_inside_a_weighted_text_tag_is_700() {
+    for src in ["<Text weight=\"500\">a **b**</Text>\n", "<Text weight=\"500\">\n\na **b**\n\n</Text>\n"] {
+        let (slide, _) = lay_out(src);
+        let runs: Vec<(String, u16)> = native_runs(&slide.layers[1]).into_iter().map(|run| (run.text, run.weight)).collect();
+        assert_eq!(runs, [("a ".to_string(), 500), ("b".to_string(), 700)], "{src}");
+    }
+}
+
+#[test]
+fn a_heading_is_700_unless_its_text_says_otherwise() {
+    let (slide, _) = lay_out("# T\n\n## Sub <Text weight=\"500\">lighter</Text>\n");
+    let runs: Vec<(String, u16)> = native_runs(slide.layers.last().unwrap()).into_iter().map(|run| (run.text, run.weight)).collect();
+    assert_eq!(runs, [("Sub ".to_string(), 700), ("lighter".to_string(), 500)]);
+}
+
+#[test]
+fn a_text_tags_weight_and_spacing_are_held_to_the_toolkits_limits() {
+    for (attrs, weight, spacing) in [("weight=\"50\" spacing=\"-3\"", 100, -0.5), ("weight=\"2000\" spacing=\"9\"", 900, 2.0), ("weight=\"x\" spacing=\"NaN\"", 400, 0.0)] {
+        let (slide, _) = lay_out(&format!("<Text {attrs}>ab</Text>\n"));
+        let run = native_runs(&slide.layers[1]).into_iter().next().unwrap();
+        assert_eq!((run.weight, run.spacing), (weight, spacing), "{attrs}");
+    }
+}

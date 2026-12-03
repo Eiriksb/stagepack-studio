@@ -287,6 +287,12 @@ struct JsonSpan {
     size: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    caps: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spacing: Option<f32>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -880,6 +886,9 @@ fn json_para(para: &Para) -> JsonPara {
                 color: style.color.clone(),
                 size: style.size,
                 link: style.link.clone(),
+                weight: style.weight,
+                caps: style.caps,
+                spacing: style.spacing,
             }
         })
         .collect();
@@ -920,6 +929,13 @@ fn model_span(span: JsonSpan) -> Option<Span> {
     if span.link.as_deref().is_some_and(|link| !link_allowed(link)) {
         return None;
     }
+    // A weight and a spacing only as a `<Text>` tag can hold them.
+    if span.weight.is_some_and(|weight| !(100..=900).contains(&weight)) {
+        return None;
+    }
+    if span.spacing.is_some_and(|spacing| !(-0.5..=2.0).contains(&spacing)) {
+        return None;
+    }
     // Line and paragraph separators are line breaks here: a paragraph ends only between spans'
     // paragraphs.
     let text = clean_typed(&span.text).replace(['\u{2028}', '\u{2029}'], "\n");
@@ -931,6 +947,9 @@ fn model_span(span: JsonSpan) -> Option<Span> {
         color: span.color,
         size: span.size,
         link: span.link,
+        weight: span.weight,
+        caps: span.caps,
+        spacing: span.spacing,
     };
     Some(Span { text, style })
 }

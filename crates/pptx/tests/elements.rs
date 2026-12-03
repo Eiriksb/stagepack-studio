@@ -20,12 +20,14 @@ fn run(text: &str) -> NativeRun {
     NativeRun {
         text: text.into(),
         size: 48.0,
-        bold: false,
+        weight: 400,
         italic: false,
         underline: false,
         color: INK,
         family: "Inter".into(),
         link: None,
+        caps: false,
+        spacing: 0.0,
     }
 }
 
@@ -92,7 +94,7 @@ fn runs_match_the_reference() {
     assert_eq!(rpr(&run("x")), include_str!("reference/rpr-plain.xml"));
     let styled = NativeRun {
         size: 36.0,
-        bold: true,
+        weight: 700,
         italic: true,
         underline: true,
         color: Color::rgb(0x25, 0x63, 0xeb),
@@ -102,6 +104,24 @@ fn runs_match_the_reference() {
     assert_eq!(rpr(&styled), include_str!("reference/rpr-styled.xml"));
     let faint = NativeRun { color: Color { a: 128, ..INK }, ..run("x") };
     assert_eq!(rpr(&faint), include_str!("reference/rpr-alpha.xml"));
+}
+
+#[test]
+fn weight_capitals_and_spacing_are_written_on_the_run() {
+    let kicker = NativeRun { size: 20.0, weight: 600, caps: true, spacing: 0.16, ..run("ab") };
+    let xml = rpr(&kicker);
+    // A size of 20 units is `sz="1000"`: a unit is half a point, so sizes are written times 50 in
+    // hundredths of a point. The spacing is 0.16 em of 20 units, 3.2 units, written the same way.
+    assert!(xml.contains(" sz=\"1000\""), "{xml}");
+    assert!(xml.contains(" b=\"1\""), "600 is bold here: {xml}");
+    assert!(xml.contains(" cap=\"all\""), "{xml}");
+    assert!(xml.contains(" spc=\"160\""), "{xml}");
+    // The words are written as they are, and shown in capitals.
+    let body = text::tx_body_xml(&[para(vec![kicker], Align::Left, 0, Bullet::None)], &mut ctx(), &BodyOptions::default(), "p:txBody");
+    assert!(body.contains("<a:t>ab</a:t>"), "{body}");
+    let medium = rpr(&NativeRun { weight: 500, spacing: -0.5, ..run("x") });
+    assert!(!medium.contains(" b=") && !medium.contains(" cap=") && medium.contains(" spc=\"-1200\""), "{medium}");
+    assert!(!rpr(&run("x")).contains(" spc="), "no spacing says nothing");
 }
 
 #[test]
@@ -137,7 +157,7 @@ fn paragraphs_match_the_reference() {
     assert_eq!(body(&[three], Anchor::Top), include_str!("reference/body-numbered-start.xml"));
     let middle = para(vec![run("Middle")], Align::Center, 0, Bullet::None);
     assert_eq!(body(&[middle], Anchor::Center), include_str!("reference/body-centered.xml"));
-    let breaks = para(vec![NativeRun { bold: true, ..run("a\nb\n") }], Align::Left, 0, Bullet::None);
+    let breaks = para(vec![NativeRun { weight: 700, ..run("a\nb\n") }], Align::Left, 0, Bullet::None);
     assert_eq!(body(&[breaks], Anchor::Top), include_str!("reference/body-breaks.xml"));
     assert_eq!(body(&[], Anchor::Top), include_str!("reference/body-empty.xml"));
 }
@@ -371,7 +391,7 @@ fn graphic_frames_match_the_reference() {
 // ---- table.rs ----
 
 fn cell(text: &str, bold: bool) -> Vec<NativeParagraph> {
-    vec![para(vec![NativeRun { bold, ..run(text) }], Align::Left, 0, Bullet::None)]
+    vec![para(vec![NativeRun { weight: if bold { 700 } else { 400 }, ..run(text) }], Align::Left, 0, Bullet::None)]
 }
 
 #[test]

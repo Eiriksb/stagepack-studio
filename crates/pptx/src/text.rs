@@ -72,6 +72,9 @@ struct Look<'a> {
     color: Option<Color>,
     family: &'a str,
     link: Option<String>,
+    caps: bool,
+    /// Letter spacing in slide units.
+    spacing: f32,
 }
 
 /// `sz` in hundredths of a point, held to what PowerPoint accepts. Not finite or zero gives none.
@@ -80,6 +83,15 @@ fn size_attr(size: f32) -> Option<i64> {
         return None;
     }
     Some(round_half_up(f64::from(size) * 50.0).clamp(100.0, 400_000.0) as i64)
+}
+
+/// `spc`, letter spacing in hundredths of a point, from slide units as a size is converted, held to
+/// what PowerPoint accepts. None, or none that's a number, gives none.
+fn spacing_attr(units: f32) -> Option<i64> {
+    if !units.is_finite() || units == 0.0 {
+        return None;
+    }
+    Some(round_half_up(f64::from(units) * 50.0).clamp(-400_000.0, 400_000.0) as i64)
 }
 
 fn rpr(look: &Look, ctx: &mut TextCtx, tag: &str) -> String {
@@ -95,6 +107,12 @@ fn rpr(look: &Look, ctx: &mut TextCtx, tag: &str) -> String {
     }
     if look.underline {
         attrs.push_str(" u=\"sng\"");
+    }
+    if look.caps {
+        attrs.push_str(" cap=\"all\"");
+    }
+    if let Some(spc) = spacing_attr(look.spacing) {
+        attrs.push_str(&format!(" spc=\"{spc}\""));
     }
     attrs.push_str(" dirty=\"0\"");
     // Child order per CT_TextCharacterProperties: fill, ..., latin, ea, cs, sym, hlinkClick.
@@ -125,12 +143,15 @@ pub fn link_target(url: &str) -> Option<String> {
 fn run_look(run: &NativeRun, with_link: bool) -> Look<'_> {
     Look {
         size: run.size,
-        bold: run.bold,
+        // PowerPoint has bold or not: a weight of 600 or more is bold there.
+        bold: run.weight >= 600,
         italic: run.italic,
         underline: run.underline,
         color: Some(run.color),
         family: &run.family,
         link: run.link.as_deref().filter(|_| with_link).and_then(link_target),
+        caps: run.caps,
+        spacing: run.spacing * run.size,
     }
 }
 
@@ -238,7 +259,7 @@ fn para_xml(para: &NativeParagraph, previous: Option<&NativeParagraph>, ctx: &mu
     // endParaRPr keeps an empty trailing line (and an empty paragraph) at the last run's size and
     // font instead of PowerPoint's 18pt default.
     let (size, family) = para.runs.last().map_or((0.0, ""), |last| (last.size, last.family.as_str()));
-    let end = Look { size, bold: false, italic: false, underline: false, color: None, family, link: None };
+    let end = Look { size, bold: false, italic: false, underline: false, color: None, family, link: None, caps: false, spacing: 0.0 };
     let end = rpr(&end, ctx, "a:endParaRPr");
     format!("<a:p>{}{}{end}</a:p>", ppr_xml(para, previous, placeholder), runs_xml(&para.runs, ctx))
 }

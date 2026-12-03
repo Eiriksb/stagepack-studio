@@ -288,7 +288,9 @@ fn embed_fonts(pkg: &mut Package, fonts: &Fonts, notices: &mut Vec<String>) -> V
         let mut font = EmbeddedFont { typeface: family, ..EmbeddedFont::default() };
         let mut failed = false;
         for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-            let Some(face) = faces.iter().find(|f| f.bold == bold && f.italic == italic) else { continue };
+            // The regular and bold styles are the faces nearest 400 and 700: SemiBold is bold too.
+            let wanted = if bold { 700 } else { 400 };
+            let Some(face) = faces.iter().filter(|f| f.bold == bold && f.italic == italic).min_by_key(|f| f.weight.abs_diff(wanted)) else { continue };
             let Ok(eot) = eot_from_ttf(&face.data) else {
                 failed = true;
                 continue;

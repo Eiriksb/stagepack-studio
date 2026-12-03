@@ -37,7 +37,7 @@ fn a_region_of_text_is_one_text_box() {
     let NativeContent::Text { paragraphs, fill: None, .. } = &body.native[0].content else { panic!() };
     assert_eq!(paragraphs.iter().map(text_of).collect::<Vec<_>>(), ["First", "Sub", "a", "b"]);
     assert_eq!(paragraphs[2].bullet, Bullet::Dot);
-    assert!(paragraphs[1].runs[0].bold);
+    assert_eq!(paragraphs[1].runs[0].weight, 700);
 }
 
 #[test]
@@ -174,6 +174,11 @@ mod probe {
             child: Some(Box::new(col![text("one"), text("two")])),
         }
     }
+
+    #[component]
+    pub fn Lettered() -> Element {
+        col![text("one").weight(600).caps().spacing(0.16), text("two").bold().weight(500), text("three")]
+    }
 }
 
 fn probe_registry() -> Registry {
@@ -181,6 +186,7 @@ fn probe_registry() -> Registry {
     registry.add(probe::Apart_component());
     registry.add(probe::Traced_component());
     registry.add(probe::Divided_component());
+    registry.add(probe::Lettered_component());
     registry
 }
 
@@ -392,8 +398,8 @@ fn table_sizes_are_those_of_the_layout() {
     assert_eq!(row_heights.iter().sum::<f32>() + 1.0, element.rect.h);
     assert_eq!(*line, Theme::default().text);
     assert_eq!(text_of(&rows[1][1][0]), "2");
-    assert!(rows[0][0][0].runs[0].bold);
-    assert!(!rows[1][0][0].runs[0].bold);
+    assert_eq!(rows[0][0][0].runs[0].weight, 700);
+    assert_eq!(rows[1][0][0].runs[0].weight, 400);
 }
 
 #[test]
@@ -503,4 +509,15 @@ fn a_box_keeps_its_own_radius() {
     let slide = lay_out("<Box x=\"0\" y=\"0\" w=\"99\" h=\"99\" radius=\"30\" />\n");
     let NativeContent::Shape { kind, radius, .. } = &slide.layers.last().unwrap().native[0].content else { panic!() };
     assert_eq!((*kind, *radius), (ShapeKind::Rounded, 30.0));
+}
+
+#[test]
+fn a_components_text_carries_its_weight_capitals_and_spacing() {
+    let slide = lay_out_using("<Lettered x=\"0\" y=\"0\" w=\"400\" h=\"400\" />\n", &[], &probe_registry());
+    let runs: Vec<(String, u16, bool, f32)> = slide.layers.last().unwrap().native.iter()
+        .flat_map(|element| paragraphs_of(element)[0].runs.clone())
+        .map(|run| (run.text, run.weight, run.caps, run.spacing))
+        .collect();
+    // Bold is 700, whatever weight it's given as well.
+    assert_eq!(runs, [("one".into(), 600, true, 0.16), ("two".into(), 700, false, 0.0), ("three".into(), 400, false, 0.0)]);
 }

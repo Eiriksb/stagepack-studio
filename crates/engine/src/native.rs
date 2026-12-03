@@ -16,14 +16,19 @@ use crate::{Align, Rect, TextRun};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeRun {
+    /// The text as it's written; with `caps` it's shown in capitals.
     pub text: String,
     pub size: f32,
-    pub bold: bool,
+    /// 100 to 900; bold is 700.
+    pub weight: u16,
     pub italic: bool,
     pub underline: bool,
     pub color: Color,
     pub family: String,
     pub link: Option<String>,
+    pub caps: bool,
+    /// Letter spacing, in em.
+    pub spacing: f32,
 }
 
 impl NativeRun {
@@ -32,12 +37,14 @@ impl NativeRun {
         NativeRun {
             text: run.text.clone(),
             size: limited_size(run.size),
-            bold: run.bold,
+            weight: run.weight,
             italic: run.italic,
             underline: run.underline,
             color: run.color,
             family: run.family.clone(),
             link,
+            caps: run.caps,
+            spacing: if run.spacing.is_finite() { run.spacing } else { 0.0 },
         }
     }
 }

@@ -23,11 +23,13 @@ pub(crate) fn placeholder_run(label: &str, theme: &Theme) -> TextRun {
     TextRun {
         text: label.to_string(),
         size: LABEL_SIZE,
-        bold: false,
+        weight: 400,
         italic: false,
         underline: false,
         color: GREY,
         family: theme.font.clone(),
+        caps: false,
+        spacing: 0.0,
     }
 }
 

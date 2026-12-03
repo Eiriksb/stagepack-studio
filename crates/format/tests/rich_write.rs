@@ -249,6 +249,15 @@ fn bold_that_cannot_close_falls_back_to_a_tag() {
 }
 
 #[test]
+fn weight_capitals_and_spacing_are_written_back_as_they_read() {
+    let kicker = Style { weight: Some(600), caps: true, spacing: Some(0.16), ..Style::default() };
+    let spans = [plain("a "), styled("b", kicker.clone()), plain(" "), styled("c", Style { bold: true, ..kicker })];
+    let written = write_inline(&spans);
+    assert_eq!(written, "a <Text weight=\"600\" caps=\"true\" spacing=\"0.16\">b</Text> <Text weight=\"600\" caps=\"true\" spacing=\"0.16\">**c**</Text>");
+    assert_eq!(text_flows(&parse_talk(&written), 0)[0].paras[0].spans, spans);
+}
+
+#[test]
 fn styles_are_written_as_markdown_where_they_can_be() {
     let red = Style { color: Some("red".into()), size: Some(64), ..Style::default() };
     let spans = [plain("Revenue is "), styled("up", bold()), plain(" "), styled("12%", red), plain(" this year.")];
@@ -708,8 +717,9 @@ fn style() -> impl Strategy<Value = Style> {
         prop::option::of(prop::sample::select(vec!["red", "#ff0000", "a\"b&c"])),
         prop::option::of(prop::sample::select(vec![12u32, 64])),
         prop::option::of(prop::sample::select(vec!["https://example.com/a_b", "a b", "(x)", "", "x&amp;y"])),
+        (prop::option::of(prop::sample::select(vec![100u16, 600, 900])), any::<bool>(), prop::option::of(prop::sample::select(vec![-0.5f32, 0.16, 2.0]))),
     )
-        .prop_map(|([bold, italic, underline, code], color, size, link)| Style {
+        .prop_map(|([bold, italic, underline, code], color, size, link, (weight, caps, spacing))| Style {
             bold,
             italic,
             underline,
@@ -717,6 +727,9 @@ fn style() -> impl Strategy<Value = Style> {
             color: color.map(str::to_string),
             size,
             link: link.map(str::to_string),
+            weight,
+            caps,
+            spacing,
         })
 }
 

@@ -373,3 +373,29 @@ fn a_line_of_backticks_with_more_backticks_is_not_a_fence() {
     assert_eq!(parse_talk("~~~a`b\n---\n~~~\n").slides.len(), 1);
     assert_eq!(parse_talk("```rust\n---\n```\n").slides.len(), 1);
 }
+
+#[test]
+fn a_text_tag_gives_weight_capitals_and_spacing() {
+    let talk = parse_talk("a <Text weight=\"600\" caps=\"true\" spacing=\"0.16\">b</Text>\n");
+    let Block::Paragraph { spans, .. } = &talk.slides[0].blocks[0] else { panic!() };
+    assert_eq!(spans[1].style, Style { weight: Some(600), caps: true, spacing: Some(0.16), ..Style::default() });
+}
+
+#[test]
+fn a_text_tags_weight_and_spacing_are_held_as_the_toolkit_holds_them() {
+    let style = |attrs: &[(&str, &str)]| {
+        let mut style = Style::default();
+        for (name, value) in attrs {
+            style.apply_text_attr(name, value);
+        }
+        (style.weight, style.spacing, style.caps)
+    };
+    assert_eq!(style(&[("weight", "50"), ("spacing", "-3")]), (Some(100), Some(-0.5), false));
+    assert_eq!(style(&[("weight", "2000"), ("spacing", "9"), ("caps", "true")]), (Some(900), Some(2.0), true));
+    assert_eq!(style(&[("weight", "bold"), ("spacing", "NaN")]), (None, None, false));
+    assert_eq!(style(&[("spacing", "inf"), ("caps", "yes")]), (None, None, false));
+    // Only what reads as written is known, so that a paragraph holding it can be written back.
+    for (name, value, known) in [("weight", "600", true), ("weight", "950", false), ("weight", "x", false), ("caps", "false", true), ("caps", "1", false), ("spacing", "0.16", true), ("spacing", "-0.5", true), ("spacing", "3", false), ("spacing", "NaN", false)] {
+        assert_eq!(Style::knows_text_attr(name, value), known, "{name}={value}");
+    }
+}

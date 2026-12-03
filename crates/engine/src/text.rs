@@ -14,7 +14,9 @@ use tiny_skia::{
 };
 use toolkit::Color as ToolkitColor;
 
-const BUNDLED: [&[u8]; 8] = [
+/// The fonts that ship with the app. The faces added later come last, so the others keep their
+/// places.
+const BUNDLED: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Bold.ttf"),
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),
@@ -23,7 +25,50 @@ const BUNDLED: [&[u8]; 8] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
     include_bytes!("../assets/fonts/NotoColorEmoji.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
 ];
+
+/// The weight text of `weight` is drawn at: the nearest of Inter's bundled weights, 400, 500,
+/// 600 and 700. A font with fewer, such as JetBrains Mono, has the nearest of its own found for it.
+pub fn drawn_weight(weight: u16) -> u16 {
+    match weight {
+        0..=450 => 400,
+        451..=550 => 500,
+        551..=650 => 600,
+        _ => 700,
+    }
+}
+
+/// As [`drawn_weight`], for italic text too: the italics are bundled at 400 and 700 only, and
+/// the shaper would rather slant an upright face of the weight asked for than take one of them.
+fn drawn_weight_of(weight: u16, italic: bool) -> u16 {
+    match drawn_weight(weight) {
+        500 if italic => 400,
+        600 if italic => 700,
+        drawn => drawn,
+    }
+}
+
+/// The weight of text that's bold or not: 700 or 400.
+pub fn weight_for(bold: bool) -> u16 {
+    if bold { 700 } else { 400 }
+}
+
+/// `text` as it's drawn in capitals: each character whose capital is one character becomes it,
+/// and any other, such as `ß` or `ﬁ`, stays as it is, so there is one character drawn for each
+/// one written.
+pub fn drawn_caps(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(capital), None) => capital,
+                _ => c,
+            }
+        })
+        .collect()
+}
 
 /// Line height as a multiple of the font size.
 pub(crate) const LINE_HEIGHT: f32 = 1.25;
@@ -51,6 +96,7 @@ pub struct EmbeddableFace {
     pub family: String,
     /// Weight 600 or more.
     pub bold: bool,
+    pub weight: u16,
     pub italic: bool,
     pub data: Arc<Vec<u8>>,
 }
@@ -150,6 +196,7 @@ impl Fonts {
             faces.push(EmbeddableFace {
                 family: name.clone(),
                 bold: face.weight.0 >= 600,
+                weight: face.weight.0,
                 italic: face.style != fontdb::Style::Normal,
                 data,
             });
@@ -206,13 +253,19 @@ impl FontsSeed {
 
 #[derive(Clone)]
 pub struct TextRun {
+    /// The text as it's written; capitals are only drawn.
     pub text: String,
     pub size: f32,
-    pub bold: bool,
+    /// 100 to 900; bold is 700. It's drawn at the nearest bundled weight, [`drawn_weight`].
+    pub weight: u16,
     pub italic: bool,
     pub underline: bool,
     pub color: ToolkitColor,
     pub family: String,
+    /// Drawn in capitals, as [`drawn_caps`] makes them.
+    pub caps: bool,
+    /// Letter spacing, in em, added after each character.
+    pub spacing: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,7 +289,8 @@ fn run_attrs(run: &TextRun, index: usize) -> Attrs<'_> {
     let size = limited_size(run.size);
     Attrs::new()
         .family(Family::Name(&run.family))
-        .weight(if run.bold { Weight::BOLD } else { Weight::NORMAL })
+        .weight(Weight(drawn_weight_of(run.weight, run.italic)))
+        .letter_spacing(if run.spacing.is_finite() { run.spacing } else { 0.0 })
         .style(if run.italic { Style::Italic } else { Style::Normal })
         .color(TextColor::rgba(run.color.r, run.color.g, run.color.b, run.color.a))
         .metrics(Metrics::new(size, size * LINE_HEIGHT))
@@ -264,8 +318,10 @@ pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option
         Align::Center => TextAlign::Center,
         Align::Right => TextAlign::Right,
     };
+    // Capitals have one character for each written one, so a caret goes by characters alike.
+    let drawn: Vec<std::borrow::Cow<str>> = runs.iter().map(|run| if run.caps { drawn_caps(&run.text).into() } else { run.text.as_str().into() }).collect();
     buffer.set_rich_text(
-        runs.iter().enumerate().map(|(i, run)| (run.text.as_str(), run_attrs(run, i))),
+        runs.iter().zip(&drawn).enumerate().map(|(i, (run, text))| (text.as_ref(), run_attrs(run, i))),
         &Attrs::new().family(Family::Name("Inter")),
         Shaping::Advanced,
         Some(alignment),

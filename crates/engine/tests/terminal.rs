@@ -1118,7 +1118,7 @@ fn distinct_letters(letter: char) -> Vec<u8> {
 #[cfg_attr(debug_assertions, ignore = "this checks how quick a release build is")]
 fn a_screen_of_letters_shaped_one_at_a_time_is_laid_out_aside() {
     let mut fonts = Fonts::with_system_fallback();
-    let probe = shape_text(&mut fonts, &[TextRun { text: "\u{b94}".into(), size: 20.0, bold: false, italic: false, underline: false, color: toolkit::Color::rgb(0, 0, 0), family: "JetBrains Mono".into() }], None, Align::Left);
+    let probe = shape_text(&mut fonts, &[TextRun { text: "\u{b94}".into(), size: 20.0, weight: 400, italic: false, underline: false, color: toolkit::Color::rgb(0, 0, 0), family: "JetBrains Mono".into(), caps: false, spacing: 0.0 }], None, Align::Left);
     if probe.buffer.layout_runs().flat_map(|run| run.glyphs.iter()).any(|glyph| glyph.glyph_id == 0) {
         eprintln!("skipped: no font on this machine has Tamil letters");
         return;

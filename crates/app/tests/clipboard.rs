@@ -553,6 +553,10 @@ fn one_bad_field() -> Vec<(String, String)> {
         span("size", 0.into()),
         span("size", 513.into()),
         span("bold", "yes".into()),
+        span("weight", 950.into()),
+        span("weight", 50.into()),
+        span("spacing", 2.5.into()),
+        span("caps", "yes".into()),
         span("text", 5.into()),
         para("level", (MAX_LEVEL + 1).into()),
         numbered("level", (MAX_LEVEL + 1).into()),
@@ -1055,7 +1059,8 @@ fn kind() -> impl Strategy<Value = ParaKind> {
 fn style() -> impl Strategy<Value = Style> {
     let color = prop_oneof![Just(None), Just(Some("#abc".to_string())), Just(Some("#00ff7f".to_string())), Just(Some("red".to_string()))];
     let link = prop_oneof![Just(None), Just(Some("https://example.com/a?b=c".to_string())), Just(Some("#next".to_string())), Just(Some("mailto:a@b.c".to_string()))];
-    (any::<[bool; 4]>(), color, prop::option::of(1u32..=512), link).prop_map(|([bold, italic, underline, code], color, size, link)| Style {
+    let lettering = (prop::option::of(100u16..=900), any::<bool>(), prop::option::of(prop::sample::select(vec![-0.5f32, 0.16, 2.0])));
+    (any::<[bool; 4]>(), color, prop::option::of(1u32..=512), link, lettering).prop_map(|([bold, italic, underline, code], color, size, link, (weight, caps, spacing))| Style {
         bold,
         italic,
         underline,
@@ -1063,6 +1068,9 @@ fn style() -> impl Strategy<Value = Style> {
         color,
         size,
         link,
+        weight,
+        caps,
+        spacing,
     })
 }
 

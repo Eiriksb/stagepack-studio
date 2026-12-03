@@ -397,6 +397,21 @@ fn align_x(align: Align, width: f32) -> f32 {
     }
 }
 
+/// For a line drawn as `drawn` from text written as `written` (which may go on past the line),
+/// the offset in the written text of each character's start in the drawn one, and of the drawn
+/// line's end. Capitals are drawn one character for each written one. `None` when every character
+/// is as long as the one it's drawn for, so the offsets are the same.
+fn offsets_written(written: &str, drawn: &str) -> Option<HashMap<usize, usize>> {
+    let pairs = || drawn.char_indices().zip(written.char_indices());
+    if pairs().all(|((_, d), (_, w))| d.len_utf8() == w.len_utf8()) {
+        return None;
+    }
+    let mut offsets: HashMap<usize, usize> = pairs().map(|((d, _), (w, _))| (d, w)).collect();
+    let end = written.char_indices().nth(drawn.chars().count()).map_or(written.len(), |(at, _)| at);
+    offsets.insert(drawn.len(), end);
+    Some(offsets)
+}
+
 /// The lines of `drawn`, placed at `rect` on the slide, in a cell at `cell` if it's in one.
 fn para_lines(drawn: &DrawnText, rect: Rect, cell: Option<Rect>) -> ParaLines {
     let empty_x = rect.x + align_x(drawn.align, rect.w);
@@ -408,6 +423,10 @@ fn para_lines(drawn: &DrawnText, rect: Rect, cell: Option<Rect>) -> ParaLines {
         len = text.len();
         for run in buffer.layout_runs() {
             let base = bases.get(run.line_i).copied().unwrap_or(len);
+            // Where each offset of the drawn line is in the written one: they differ where a
+            // capital is drawn whose letter is longer or shorter than the one written.
+            let written = offsets_written(text.get(base..).unwrap_or_default(), run.text);
+            let at = |drawn: usize| base + written.as_ref().map_or(drawn, |offsets| offsets.get(&drawn).copied().unwrap_or(drawn));
             let mut stops = BTreeMap::new();
             // Each cluster's glyphs together: a cluster can be several glyphs, or one glyph
             // for several characters, whose edges inside it are spread across it.
@@ -423,12 +442,12 @@ fn para_lines(drawn: &DrawnText, rect: Rect, cell: Option<Rect>) -> ParaLines {
             }
             for (start, end, left, right) in clusters {
                 let x = |at: f32| rect.x + at;
-                stops.insert(base + start, x(left));
-                stops.entry(base + end).or_insert(x(right));
+                stops.insert(at(start), x(left));
+                stops.entry(at(end)).or_insert(x(right));
                 let text = run.text.get(start..end).unwrap_or_default();
                 let count = text.graphemes(true).count();
                 for (k, (inside, _)) in text.grapheme_indices(true).enumerate().skip(1) {
-                    stops.entry(base + start + inside).or_insert(x(left + (right - left) * k as f32 / count as f32));
+                    stops.entry(at(start + inside)).or_insert(x(left + (right - left) * k as f32 / count as f32));
                 }
             }
             if stops.is_empty() {

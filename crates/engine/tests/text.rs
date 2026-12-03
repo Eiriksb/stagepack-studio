@@ -2,7 +2,7 @@ use slides_engine::*;
 use toolkit::Color;
 
 fn run(text: &str) -> TextRun {
-    TextRun { text: text.into(), size: 48.0, bold: false, italic: false, underline: false, color: Color { r: 0, g: 0, b: 0, a: 255 }, family: "Inter".into() }
+    TextRun { text: text.into(), size: 48.0, weight: 400, italic: false, underline: false, color: Color { r: 0, g: 0, b: 0, a: 255 }, family: "Inter".into(), caps: false, spacing: 0.0 }
 }
 
 fn sized(text: &str, size: f32) -> TextRun {
@@ -102,4 +102,56 @@ fn an_underlined_run_gets_one_underline_per_line() {
     assert!(lines > 2);
     assert_eq!(shaped.underlines.len(), lines);
     assert!(shaped.underlines.iter().all(|u| u.2 > 0.0));
+}
+
+/// The weight and style of the face the first glyph of `text` is drawn with, and its family.
+fn face_of(fonts: &mut Fonts, text: &ShapedText) -> (u16, bool, String) {
+    let id = text.buffer.layout_runs().next().expect("a line").glyphs[0].font_id;
+    let face = fonts.system.db().face(id).expect("a face of the fonts");
+    (face.weight.0, face.style != cosmic_text::fontdb::Style::Normal, face.families[0].0.clone())
+}
+
+#[test]
+fn a_weight_is_drawn_with_the_nearest_bundled_inter() {
+    let mut fonts = Fonts::bundled_only();
+    for (asked, drawn) in [(100, 400), (450, 400), (451, 500), (500, 500), (550, 500), (600, 600), (650, 600), (651, 700), (900, 700)] {
+        let text = shape_text(&mut fonts, &[TextRun { weight: asked, ..run("ab") }], None, Align::Left);
+        assert_eq!(face_of(&mut fonts, &text), (drawn, false, "Inter".to_string()), "weight {asked}");
+    }
+}
+
+#[test]
+fn an_italic_weight_takes_the_nearest_italic_face() {
+    let mut fonts = Fonts::bundled_only();
+    for (asked, drawn) in [(400, 400), (500, 400), (600, 700), (700, 700)] {
+        let text = shape_text(&mut fonts, &[TextRun { weight: asked, italic: true, ..run("ab") }], None, Align::Left);
+        assert_eq!(face_of(&mut fonts, &text), (drawn, true, "Inter".to_string()), "italic weight {asked}");
+    }
+}
+
+#[test]
+fn spacing_widens_each_advance_by_its_em() {
+    let mut fonts = Fonts::bundled_only();
+    let plain = shape_text(&mut fonts, &[sized("abc", 40.0)], None, Align::Left).width;
+    let spaced = shape_text(&mut fonts, &[TextRun { spacing: 0.25, ..sized("abc", 40.0) }], None, Align::Left).width;
+    // The shaper adds the spacing after every glyph, the last one too: three of them here.
+    assert!(spaced - plain >= 2.0 * 10.0, "{plain} to {spaced}");
+    assert!((spaced - plain - 3.0 * 0.25 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
+}
+
+#[test]
+fn capitals_keep_one_character_for_one() {
+    let written = "straße ﬁle ıi";
+    let drawn = drawn_caps(written);
+    assert_eq!(drawn, "STRAßE ﬁLE II");
+    assert_eq!(drawn.chars().count(), written.chars().count());
+}
+
+#[test]
+fn capitals_are_drawn_from_text_written_in_small_letters() {
+    let mut fonts = Fonts::bundled_only();
+    let text = shape_text(&mut fonts, &[TextRun { caps: true, ..run("ab") }, run("cd")], None, Align::Left);
+    assert_eq!(text.buffer.lines[0].text(), "ABcd");
+    let capitals = shape_text(&mut fonts, &[run("ABcd")], None, Align::Left);
+    assert!((text.width - capitals.width).abs() < 0.01, "{} against {}", text.width, capitals.width);
 }

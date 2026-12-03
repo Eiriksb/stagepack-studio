@@ -39,7 +39,7 @@ fn near(a: f32, b: f32, within: f32) -> bool { (a - b).abs() <= within }
 
 fn run(text: &str) -> TextRun {
     let theme = toolkit::Theme::default();
-    TextRun { text: text.into(), size: 40.0, bold: false, italic: false, underline: false, color: theme.text, family: theme.font }
+    TextRun { text: text.into(), size: 40.0, weight: 400, italic: false, underline: false, color: theme.text, family: theme.font, caps: false, spacing: 0.0 }
 }
 
 /// A body paragraph long enough to wrap in the content layout's body.
@@ -1131,4 +1131,20 @@ fn a_tag_in_the_text_is_not_placed() {
     let icon = element("<Icon");
     assert!(!icon.placed, "inside a placed box");
     assert!(icon.keeps_shape);
+}
+
+#[test]
+fn capitals_of_another_length_leave_the_caret_on_the_text_as_written() {
+    // `ı` is two bytes and its capital `I` one, so the drawn text is shorter than the written.
+    let dotless = layout("# Title\n\nx <Text caps=\"true\">\u{131}ab</Text>\n");
+    let capital = layout("# Title\n\nx <Text caps=\"true\">Iab</Text>\n");
+    for (written, drawn) in [(0, 0), (2, 2), (4, 3), (5, 4), (6, 5)] {
+        let (a, b) = (caret(&dotless, 1, at(0, written)), caret(&capital, 1, at(0, drawn)));
+        assert!(near(a.x, b.x, 0.01), "at {written}: {} against {}", a.x, b.x);
+        let hit = hit_at(&dotless, middle(&a));
+        assert!(matches!(hit, Hit::Text { flow: 1, pos } if pos == at(0, written)), "at {written}: {hit:?}");
+    }
+    let (a, b) = (dotless.selection_rects(1, at(0, 2), at(0, 4)), capital.selection_rects(1, at(0, 2), at(0, 3)));
+    assert_eq!(a.rects.len(), 1);
+    assert!(near(a.rects[0].x, b.rects[0].x, 0.01) && near(a.rects[0].w, b.rects[0].w, 0.01), "{:?} against {:?}", a.rects, b.rects);
 }

@@ -21,7 +21,7 @@ use crate::{
     Align, Bullet, DisplayItem, Fonts, LayoutEnv, NativeElement, NativeParagraph, NativeRun, Notice, Rect, RegionDef, ShapedText, TextRun,
     highlight,
 };
-use crate::text::shape_text_with;
+use crate::text::{shape_text_with, weight_for};
 
 pub(crate) const GAP: f32 = 24.0;
 /// The least a list is indented, however narrow its markers.
@@ -127,6 +127,24 @@ struct ParaKey {
     size: f32,
     /// Whether it's a table's cell.
     cell: bool,
+}
+
+/// Text a component asks for, as its `Element::Text` says it.
+pub(crate) struct PlainText<'a> {
+    pub text: &'a str,
+    pub size: Option<f32>,
+    pub bold: bool,
+    pub color: Option<Color>,
+    pub weight: Option<u16>,
+    pub caps: bool,
+    pub spacing: Option<f32>,
+}
+
+impl PlainText<'_> {
+    /// `text`, saying nothing of how it looks.
+    pub fn of(text: &str) -> PlainText<'_> {
+        PlainText { text, size: None, bold: false, color: None, weight: None, caps: false, spacing: None }
+    }
 }
 
 /// The size and weight text takes before its spans have their say.
@@ -445,15 +463,23 @@ impl<'a, 'env> Flow<'a, 'env> {
         } else {
             style.color.as_deref().or(tag.color.as_deref()).and_then(Color::parse).unwrap_or(self.theme.text)
         };
+        // Bold is 700; else the span's own weight, then the tag's, then the look's.
+        let weight = if style.bold {
+            700
+        } else {
+            style.weight.or(tag.bold.then_some(700)).or(tag.weight).unwrap_or(weight_for(look.bold))
+        };
         TextRun {
             // Line endings as the text model has them, so that a caret's offset is the drawn text's.
             text: if span.text.contains('\r') { span.text.replace("\r\n", "\n").replace('\r', "\n") } else { span.text.clone() },
             size: style.size.or(tag.size).map_or(look.size, |size| size as f32),
-            bold: look.bold || style.bold || tag.bold,
+            weight,
             italic: style.italic || tag.italic,
             underline: style.underline || tag.underline || style.link.is_some(),
             color,
             family: if style.code { self.theme.mono_font.clone() } else { self.theme.font.clone() },
+            caps: style.caps || tag.caps,
+            spacing: style.spacing.or(tag.spacing).unwrap_or(0.0),
         }
     }
 
@@ -496,12 +522,21 @@ impl<'a, 'env> Flow<'a, 'env> {
         }
     }
 
-    /// Text from a component. Whatever it leaves out comes from the region.
-    pub(crate) fn plain_text(&mut self, text: &str, size: Option<f32>, bold: bool, color: Option<Color>, align: Align) -> NodeId {
-        let look = TextLook { size: size.unwrap_or(self.region.size), bold: bold || self.region.bold };
+    /// Text from a component. Whatever it leaves out comes from the region, and what it says
+    /// wins over the `<Text>` tags around it.
+    pub(crate) fn plain_text(&mut self, text: PlainText, align: Align) -> NodeId {
+        let PlainText { text, size, bold, color, weight, caps, spacing } = text;
+        let look = TextLook { size: size.unwrap_or(self.region.size), bold: self.region.bold };
         let mut run = self.run(&Span { text: text.to_string(), style: Default::default() }, look);
         run.color = color.unwrap_or(run.color);
         run.size = size.unwrap_or(run.size);
+        if bold {
+            run.weight = 700;
+        } else if let Some(weight) = weight {
+            run.weight = weight.clamp(100, 900);
+        }
+        run.caps |= caps;
+        run.spacing = spacing.filter(|spacing| spacing.is_finite()).map_or(run.spacing, |spacing| spacing.clamp(-0.5, 2.0));
         let paragraph = NativeParagraph::new(vec![NativeRun::new(&run, None)], align);
         let node = self.leaf(Style::default(), Content::Text(Leaf { runs: vec![run], align, wraps: true, end_line: false, frame: Frame::None }));
         self.note(node, Semantic::Paragraph(paragraph));
@@ -657,11 +692,13 @@ impl<'a, 'env> Flow<'a, 'env> {
                 let run = TextRun {
                     text,
                     size: tag.size.map_or(CODE_SIZE, |size| size as f32),
-                    bold: tag.bold,
+                    weight: if tag.bold { 700 } else { tag.weight.unwrap_or(400) },
                     italic: tag.italic,
                     underline: tag.underline,
                     color: tag_color.unwrap_or(color),
                     family: self.theme.mono_font.clone(),
+                    caps: tag.caps,
+                    spacing: tag.spacing.unwrap_or(0.0),
                 };
                 native.push(NativeRun::new(&run, None));
                 runs.push(run);

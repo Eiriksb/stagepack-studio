@@ -11,6 +11,29 @@ pub struct Style {
     pub color: Option<String>,
     pub size: Option<u32>,
     pub link: Option<String>,
+    /// The weight of the text, 100 to 900. Bold is drawn at 700 whatever this says.
+    pub weight: Option<u16>,
+    /// Drawn in capitals; the text itself stays as it's written.
+    pub caps: bool,
+    /// Letter spacing, in em.
+    pub spacing: Option<f32>,
+}
+
+/// The lightest and heaviest weight, and the least and most letter spacing in em, as the
+/// toolkit holds them.
+const WEIGHTS: (u16, u16) = (100, 900);
+const SPACINGS: (f32, f32) = (-0.5, 2.0);
+
+/// A weight as written, held to the weights there are. One that isn't a whole number is none.
+fn weight_of(value: &str) -> Option<u16> {
+    let weight: u32 = value.parse().ok()?;
+    Some(weight.clamp(u32::from(WEIGHTS.0), u32::from(WEIGHTS.1)) as u16)
+}
+
+/// A letter spacing as written, held to the spacings there are. One that isn't a number is none.
+fn spacing_of(value: &str) -> Option<f32> {
+    let spacing: f32 = value.parse().ok().filter(|spacing: &f32| spacing.is_finite())?;
+    Some(spacing.clamp(SPACINGS.0, SPACINGS.1))
 }
 
 impl Style {
@@ -23,6 +46,9 @@ impl Style {
             "bold" => self.bold = value == "true",
             "italic" => self.italic = value == "true",
             "underline" => self.underline = value == "true",
+            "caps" => self.caps = value == "true",
+            "weight" => self.weight = weight_of(value),
+            "spacing" => self.spacing = spacing_of(value),
             _ => {}
         }
     }
@@ -33,7 +59,9 @@ impl Style {
         match name {
             "color" => !value.is_empty(),
             "size" => value.parse::<u32>().is_ok(),
-            "bold" | "italic" | "underline" => matches!(value, "true" | "false"),
+            "bold" | "italic" | "underline" | "caps" => matches!(value, "true" | "false"),
+            "weight" => value.parse::<u16>().is_ok_and(|weight| weight_of(value) == Some(weight)),
+            "spacing" => value.parse::<f32>().is_ok_and(|spacing| spacing_of(value) == Some(spacing)),
             _ => false,
         }
     }

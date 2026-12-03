@@ -190,10 +190,9 @@ fn render(spans: &[Span], ctx: &Inline, form: Form, escapes: Escapes, nothing: &
     while index < spans.len() {
         match form {
             Form::Marks => {
-                let look = |span: &Span| (span.style.color.clone(), span.style.size, span.style.underline);
+                let look = |span: &Span| Style { bold: false, italic: false, code: false, link: None, ..span.style.clone() };
                 let end = run_end(spans, index, |a, b| look(a) == look(b));
-                let (color, size, underline) = look(&spans[index]);
-                let attrs = text_attrs(false, false, underline, color.as_deref(), size);
+                let attrs = text_attrs(&look(&spans[index]));
                 writer.raw_open(&attrs);
                 writer.links(&spans[index..end], |writer, span, wrapped| writer.marked(span, wrapped || !attrs.is_empty()));
                 writer.raw_close(&attrs);
@@ -202,8 +201,7 @@ fn render(spans: &[Span], ctx: &Inline, form: Form, escapes: Escapes, nothing: &
             Form::Tags => {
                 let end = run_end(spans, index, |a, b| a.style.link == b.style.link);
                 writer.links(&spans[index..end], |writer, span, wrapped| {
-                    let Style { bold, italic, underline, ref color, size, .. } = span.style;
-                    let attrs = text_attrs(bold, italic, underline, color.as_deref(), size);
+                    let attrs = text_attrs(&Style { code: false, link: None, ..span.style.clone() });
                     writer.raw_open(&attrs);
                     writer.content(span, wrapped || !attrs.is_empty(), false);
                     writer.raw_close(&attrs);
@@ -217,19 +215,29 @@ fn render(spans: &[Span], ctx: &Inline, form: Form, escapes: Escapes, nothing: &
     if ctx.cell { writer.out.replace('|', "\\|") } else { writer.out }
 }
 
-/// The attributes of a `<Text>` tag giving these styles, each with a space before it.
-fn text_attrs(bold: bool, italic: bool, underline: bool, color: Option<&str>, size: Option<u32>) -> String {
+/// The attributes of a `<Text>` tag giving `style`'s bold, italic, underline, colour, size,
+/// weight, capitals and spacing, each with a space before it. Code and links aren't its to give.
+fn text_attrs(style: &Style) -> String {
     let mut out = String::new();
-    for (name, on) in [("bold", bold), ("italic", italic), ("underline", underline)] {
+    for (name, on) in [("bold", style.bold), ("italic", style.italic), ("underline", style.underline)] {
         if on {
             out.push_str(&format!(" {name}=\"true\""));
         }
     }
-    if let Some(color) = color {
+    if let Some(color) = &style.color {
         out.push_str(&format!(" color=\"{}\"", color.replace('&', "&amp;").replace('"', "&quot;")));
     }
-    if let Some(size) = size {
+    if let Some(size) = style.size {
         out.push_str(&format!(" size=\"{size}\""));
+    }
+    if let Some(weight) = style.weight {
+        out.push_str(&format!(" weight=\"{weight}\""));
+    }
+    if style.caps {
+        out.push_str(" caps=\"true\"");
+    }
+    if let Some(spacing) = style.spacing {
+        out.push_str(&format!(" spacing=\"{spacing}\""));
     }
     out
 }

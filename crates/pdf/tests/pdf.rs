@@ -339,3 +339,39 @@ fn a_recording_is_drawn_within_its_box_on_the_page() {
     assert!(streams(&pdf).iter().any(|stream| String::from_utf8_lossy(stream).contains("BT")));
     assert!(streams(&pdf).iter().all(|stream| !String::from_utf8_lossy(stream).contains("W\nn")));
 }
+
+/// `(text, xMin, xMax)` of each word `pdftotext -bbox` finds, in points.
+fn words(pdf: &str) -> Option<Vec<(String, f32, f32)>> {
+    let html = run("pdftotext", &["-bbox", pdf, "-"])?;
+    let attr = |line: &str, name: &str| -> f32 {
+        let at = line.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+        line[at..].split('"').next().unwrap().parse().unwrap()
+    };
+    Some(html.lines().filter(|line| line.trim_start().starts_with("<word")).map(|line| {
+        let text = line[line.find('>').unwrap() + 1..line.rfind("</word>").unwrap()].to_string();
+        (text, attr(line, "xMin"), attr(line, "xMax"))
+    }).collect())
+}
+
+#[test]
+fn weight_capitals_and_spacing_are_drawn_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = |spacing: &str, name: &str| {
+        let source = format!("# T\n\n<Text weight=\"600\" caps=\"true\" spacing=\"{spacing}\" size=\"20\">ab</Text>\n");
+        write_to(&mut open_source(&source), dir.path(), name)
+    };
+    let (spaced, plain) = (pdf("0.16", "spaced.pdf"), pdf("0", "plain.pdf"));
+    // Text is drawn glyph by glyph at the places the layout gives them, so the spacing is in the
+    // glyphs' advances: 0.16 em of 20 units, 3.2 units or 1.6 points, between `A` and `B`. The
+    // word's box ends at the last glyph's own width, so the spacing after it isn't in it.
+    let Some(spaced_words) = words(&spaced) else { return };
+    let plain_words = words(&plain).unwrap();
+    let width = |words: &[(String, f32, f32)]| {
+        let (_, from, to) = words.iter().find(|(text, ..)| text == "AB").unwrap_or_else(|| panic!("the capitals are the text: {words:?}"));
+        to - from
+    };
+    let (wide, narrow) = (width(&spaced_words), width(&plain_words));
+    assert!((wide - narrow - 1.6).abs() <= 0.2, "{narrow} to {wide}");
+    let Some(fonts) = run("pdffonts", &[&spaced]) else { return };
+    assert!(fonts.lines().any(|line| line.contains("Inter-SemiBold")), "the SemiBold face is embedded: {fonts}");
+}

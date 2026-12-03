@@ -16,7 +16,7 @@ use toolkit::{Color, Theme};
 use super::basemap::{self, Ground, GroundLabelsKept, basemap_style};
 use super::{Bounds, Feature, LonLat, MAP_WORLD, MapData, MapStyle, MapView, Shape, from_world, to_world, unwrap_ring};
 use crate::builtins::mixed;
-use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text};
+use crate::text::{Align, Fonts, ShapedText, TextRun, draw_text, draw_text_halo, shape_text, weight_for};
 
 /// How large a map's labels are, in slide units.
 pub const MAP_LABEL_SIZE: f32 = 22.0;
@@ -1355,7 +1355,7 @@ fn placed_labels_in(projected: &Projected, styles: &[MapStyle], look: &MapLook, 
                 if kept.shaped.len() >= MOST_LABELS_KEPT {
                     kept.shaped.clear();
                 }
-                let run = TextRun { text: text.to_string(), size: MAP_LABEL_SIZE, bold: false, italic: false, underline: false, color: theme.text, family: theme.font.clone() };
+                let run = TextRun { text: text.to_string(), size: MAP_LABEL_SIZE, weight: 400, italic: false, underline: false, color: theme.text, family: theme.font.clone(), caps: false, spacing: 0.0 };
                 kept.shaped.insert(Box::from(text), shape_text(fonts, &[run], None, Align::Left));
             }
             let Some(shaped) = kept.shaped.get(text) else { continue };
@@ -1593,7 +1593,7 @@ const PANEL_OUTLINE: f32 = 1.0;
 /// last line `…` says so.
 pub fn feature_panel(feature: &Feature, title: &str, theme: &Theme, fonts: &mut Fonts, scale: f32) -> Pixmap {
     let scale = if scale.is_finite() && scale > 0.0 { scale.min(8.0) } else { 1.0 };
-    let run = |text: String, size: f32, bold: bool, color: Color| TextRun { text, size, bold, italic: false, underline: false, color, family: theme.font.clone() };
+    let run = |text: String, size: f32, bold: bool, color: Color| TextRun { text, size, weight: weight_for(bold), italic: false, underline: false, color, family: theme.font.clone(), caps: false, spacing: 0.0 };
     // Only as much of the title as a label would show is made one line.
     let title = label_text(&cut(title.trim_start(), LABEL_MOST_CHARS + 1));
     let title = shape_text(fonts, &[run(title, PANEL_TITLE_SIZE, true, theme.text)], Some(PANEL_MOST_WIDTH), Align::Left);

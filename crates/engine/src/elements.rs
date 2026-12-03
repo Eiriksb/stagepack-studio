@@ -11,7 +11,7 @@ use taffy::prelude::{
 use tiny_skia::{Path, PathBuilder};
 use toolkit::{Color, Ctx, CtxData, Element, Placed, Props, RenderInput, ShapeKind, TextAlign, Theme};
 
-use crate::flow::{Content, Drawing, Flow, MAX_NOTICE_CHARS, TEXT_TAG, column, rounded_rect, rounded_rect_with};
+use crate::flow::{Content, Drawing, Flow, MAX_NOTICE_CHARS, PlainText, TEXT_TAG, column, rounded_rect, rounded_rect_with};
 use slides_components::shortened;
 use crate::pictures::{MapStill, ModelStill, Still, icon_pixmap, model_still_size};
 use crate::slide::{ALIGN_UNPLACED, MAX_SIZE, SLIDE_HEIGHT, SLIDE_WIDTH, is_positioned, placeholder_color};
@@ -356,7 +356,9 @@ impl Flow<'_, '_> {
 
     fn element_node(&mut self, element: &Element, blocks: &[Block], align: Align, boxed: bool) -> Option<NodeId> {
         match element {
-            Element::Text { text, size, bold, color, .. } => Some(self.plain_text(text, *size, *bold, *color, align)),
+            Element::Text { text, size, bold, color, weight, caps, spacing } => {
+                Some(self.plain_text(PlainText { text, size: *size, bold: *bold, color: *color, weight: *weight, caps: *caps, spacing: *spacing }, align))
+            }
             Element::Stack { horizontal, gap, children } => self.stack(*horizontal, *gap, children, blocks, align),
             Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, child } => {
                 let child = child.as_deref();
@@ -489,7 +491,7 @@ impl Flow<'_, '_> {
             self.notice(problem);
         }
         let (fill, words) = button_colours(look, self.theme);
-        let label = self.plain_text(tag.attr("label").unwrap_or_default(), None, false, Some(words), Align::Center);
+        let label = self.plain_text(PlainText { color: Some(words), ..PlainText::of(tag.attr("label").unwrap_or_default()) }, Align::Center);
         let style = Style {
             size: size_of(0.0, 0.0, boxed),
             flex_direction: FlexDirection::Column,

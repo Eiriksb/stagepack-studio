@@ -16,7 +16,7 @@ use toolkit::{Color, Theme};
 use crate::elements::box_size;
 use crate::pictures::TerminalStill;
 use crate::placeholder::{command_items, placeholder_items};
-use crate::text::{LINE_HEIGHT, MIN_TEXT_SIZE};
+use crate::text::{LINE_HEIGHT, MIN_TEXT_SIZE, weight_for};
 use crate::{Align, DisplayItem, Fonts, LayoutEnv, Rect, ShapedText, TextRun, shape_text};
 
 /// The tag of a terminal recording on a slide.
@@ -521,7 +521,7 @@ fn runs_of(text: &CellText, start: usize, end: usize, size: f32) -> Vec<TextRun>
         let (from, to) = (start.max(at), end.min(at + span.text.len()));
         if from < to {
             let look = span.look;
-            runs.push(TextRun { text: span.text[from - at..to - at].to_string(), size, bold: look.bold, italic: look.italic, underline: false, color: color(look.fg), family: MONO.to_string() });
+            runs.push(TextRun { text: span.text[from - at..to - at].to_string(), size, weight: weight_for(look.bold), italic: look.italic, underline: false, color: color(look.fg), family: MONO.to_string(), caps: false, spacing: 0.0 });
         }
         at += span.text.len();
     }
@@ -538,7 +538,7 @@ type Alone = HashMap<(String, [u8; 3], bool, bool), Option<(ShapedText, f32)>>;
 fn shape_alone(text: &CellText, cluster: &Cluster, row: f32, fonts: &mut Fonts, alone: &mut Alone) -> Option<(ShapedText, f32)> {
     let runs = runs_of(text, cluster.start, cluster.end, row / LINE_HEIGHT);
     let first = runs.first()?;
-    let key = (runs.iter().map(|run| run.text.as_str()).collect::<String>(), [first.color.r, first.color.g, first.color.b], first.bold, first.italic);
+    let key = (runs.iter().map(|run| run.text.as_str()).collect::<String>(), [first.color.r, first.color.g, first.color.b], first.weight >= 700, first.italic);
     if let Some(shaped) = alone.get(&key) {
         return shaped.clone();
     }
