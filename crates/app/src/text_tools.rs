@@ -221,6 +221,39 @@ impl<T: PartialEq> SharedOf<T> for Shared<T> {
     }
 }
 
+/// `color` as the colour picker holds it: one written as `#rgb` or `#rrggbb`, or a colour name
+/// as the talk whose look is `theme` reads it.
+pub(crate) fn picker_color_in(color: &str, theme: &toolkit::Theme) -> Option<Hsla> {
+    picker_color(color).or_else(|| slides_engine::resolve_colour(color, theme).map(hsla_of))
+}
+
+/// `color` as the colour picker holds it.
+pub(crate) fn hsla_of(color: toolkit::Color) -> Hsla {
+    rgb(u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)).into()
+}
+
+/// The colours a picker offers in `talk`, each with the name its swatch writes: the text's, the
+/// accent and the background, then the colours the talk names in the order it sets them, then
+/// each of `muted`, `panel`, `ok`, `warn` and `no` it doesn't set.
+pub(crate) fn talk_swatches(talk: &slides_format::Talk) -> Vec<(String, Hsla)> {
+    let theme = talk_theme(talk);
+    let mut names: Vec<String> = ["text", "accent", "background"].map(String::from).into();
+    names.extend(theme.colours.iter().map(|(name, _)| name.clone()));
+    for name in &slides_engine::OWN_COLOUR_NAMES[..5] {
+        if !names.iter().any(|named| named == name) {
+            names.push(name.to_string());
+        }
+    }
+    names.into_iter().map(|name| (name.clone(), hsla_of(theme.colour(&name)))).collect()
+}
+
+/// What a choice of `color` from the picker writes: the name of the first of `swatches` that is
+/// that colour, or else the colour as `#rrggbb`. A choice from the sliders is never a swatch's.
+pub(crate) fn chosen_color(swatches: &[(String, Hsla)], color: Hsla) -> String {
+    let written = written_color(color);
+    swatches.iter().find(|(_, swatch)| written_color(*swatch) == written).map_or(written, |(name, _)| name.clone())
+}
+
 /// `color` as the colour picker holds it, if it's one written as `#rgb` or `#rrggbb`.
 pub(crate) fn picker_color(color: &str) -> Option<Hsla> {
     let hex = color.strip_prefix('#')?;
@@ -276,8 +309,9 @@ impl TextTools {
                     let ColorPickerEvent::Change(Some(color)) = event else {
                         return;
                     };
-                    let color = written_color(*color);
                     let open = picker.read(cx).is_open();
+                    // A colour chosen from the swatches, which closes the picker, writes its name.
+                    let color = if open { written_color(*color) } else { chosen_color(&this.swatches(cx), *color) };
                     this.editor.update(cx, |editor, cx| {
                         // A drag of the sliders is one change, given once the picker closes,
                         // however it does: the editor gives it before typing ends, too.
@@ -441,7 +475,8 @@ impl TextTools {
         let color = showing.and_then(|showing| showing.color.clone());
         let picker_open = self.color_picker.read(cx).is_open();
         if !picker_open {
-            let wanted = color.flatten().as_deref().and_then(picker_color);
+            let theme = self.document.as_ref().map(|document| talk_theme(document.read(cx).talk())).unwrap_or_default();
+            let wanted = color.flatten().as_deref().and_then(|color| picker_color_in(color, &theme));
             if self.color_picker.read(cx).value() != wanted {
                 self.color_picker.update(cx, |picker, cx| match wanted {
                     Some(wanted) => picker.set_value(wanted, window, cx),
@@ -492,20 +527,16 @@ impl TextTools {
         )
     }
 
-    /// The talk's own colours, which the picker offers first: its text's, its accent and its
-    /// background.
+    /// The talk's own colours, which the picker offers: see [`Self::swatches`].
     pub fn featured_colors(&self, cx: &App) -> Vec<Hsla> {
-        let Some(document) = &self.document else {
-            return Vec::new();
-        };
-        let theme = talk_theme(document.read(cx).talk());
-        [theme.text, theme.accent, theme.background]
-            .into_iter()
-            .map(|color| {
-                let value = u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b);
-                rgb(value).into()
-            })
-            .collect()
+        self.swatches(cx).into_iter().map(|(_, color)| color).collect()
+    }
+
+    /// The colours the picker offers, each with the name its swatch writes: its text's, its
+    /// accent, its background, then the colours the talk names, then the rest of those with a
+    /// colour of their own.
+    pub fn swatches(&self, cx: &App) -> Vec<(String, Hsla)> {
+        self.document.as_ref().map(|document| talk_swatches(document.read(cx).talk())).unwrap_or_default()
     }
 
     fn paragraph_group(&self, showing: Option<&Showing>, cx: &App) -> AnyElement {

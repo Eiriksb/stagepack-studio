@@ -163,12 +163,12 @@ pub(crate) struct AskedStyle {
 
 impl AskedStyle {
     /// Changes this style as the attribute `name` of a `<Text>` tag says to, read as
-    /// [`TextStyle::apply_text_attr`] reads it.
-    fn apply_text_attr(&mut self, name: &str, value: &str) {
+    /// [`TextStyle::apply_text_attr`] reads it, a colour named as `theme` names it.
+    fn apply_text_attr(&mut self, name: &str, value: &str, theme: &Theme) {
         let mut read = TextStyle::default();
         read.apply_text_attr(name, value);
         match name {
-            "color" => self.color = read.color.as_deref().and_then(Color::parse),
+            "color" => self.color = read.color.as_deref().and_then(|color| crate::resolve_colour(color, theme)),
             "size" => self.size = read.size.map(|size| size as f32),
             "bold" => self.bold = read.bold,
             "italic" => self.italic = read.italic,
@@ -518,7 +518,7 @@ impl<'a, 'env> Flow<'a, 'env> {
         }
         let outer = self.text_style.clone();
         for attr in &tag.attrs {
-            self.text_style.apply_text_attr(&attr.name, &attr.value);
+            self.text_style.apply_text_attr(&attr.name, &attr.value, self.theme);
         }
         let drawn = draw(self);
         self.text_style = outer;
@@ -544,7 +544,7 @@ impl<'a, 'env> Flow<'a, 'env> {
         } else {
             // A colour the span writes that can't be read is none, as it always was.
             match &style.color {
-                Some(written) => Color::parse(written),
+                Some(written) => crate::resolve_colour(written, self.theme),
                 None => tag.color,
             }
             .unwrap_or(self.theme.text)

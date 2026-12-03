@@ -236,11 +236,16 @@ impl TalkShape for Document {
 }
 
 /// The talk's own settings, as the first slide's settings block holds them: each key of
-/// [`slides_format::TALK_SETTINGS`] it has, with its value.
-pub fn talk_settings(talk: &Talk) -> Vec<(&'static str, String)> {
-    let settings = talk.slides.first().and_then(|slide| slide.settings.as_ref());
-    slides_format::TALK_SETTINGS
-        .iter()
-        .filter_map(|&key| Some((key, settings?.get(key)?.to_string())))
-        .collect()
+/// [`slides_format::TALK_SETTINGS`] it has, then each colour it names, with its value.
+pub fn talk_settings(talk: &Talk) -> Vec<(String, String)> {
+    let Some(settings) = talk.slides.first().and_then(|slide| slide.settings.as_ref()) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&str> = slides_format::TALK_SETTINGS.to_vec();
+    for entry in &settings.entries {
+        if slides_format::is_talk_setting(&entry.key) && !keys.contains(&entry.key.as_str()) {
+            keys.push(&entry.key);
+        }
+    }
+    keys.into_iter().filter_map(|key| Some((key.to_string(), settings.get(key)?.to_string()))).collect()
 }

@@ -923,3 +923,43 @@ fn a_tilted_map_says_nothing_of_tilt() {
     assert!(text(&output.stdout).contains("No problems found."), "{}", text(&output.stdout));
     assert!(!text(&output.stdout).to_lowercase().contains("tilt"), "{}", text(&output.stdout));
 }
+
+const OWN_COLOUR: &str = "A colour of your own, as #rrggbb, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.";
+
+#[test]
+fn describe_lists_the_talks_own_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(&["describe", "--json"], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let own = json["talk_settings"].as_array().unwrap().iter().find(|item| item["name"] == "color.NAME").expect("color.NAME");
+    assert_eq!(own["meaning"], OWN_COLOUR);
+    let printed = text(&run(&["describe"], dir.path()).stdout);
+    assert!(printed.contains(&format!("  color.NAME — {OWN_COLOUR}\n")), "{printed}");
+}
+
+#[test]
+fn check_names_a_colour_it_cant_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("colours");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = concat!(
+        "---\ncolor.brand: blue-ish\ncolor.ok: #00ff00\n---\n\n# Colours\n\n",
+        "<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"mutd\" outline=\"muted\" />\n\n",
+        "Words in <Text color=\"brandd\">a colour</Text> and <Text color=\"ok\">another</Text>\n",
+    );
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: color.brand \"blue-ish\" isn't a colour; use #rrggbb.\n"), "{printed}");
+    assert!(printed.contains("Slide 1: \"mutd\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+    assert!(printed.contains("Slide 1: \"brandd\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+    assert!(!printed.contains("\"muted\"") && !printed.contains("\"ok\""), "{printed}");
+    assert_eq!(printed.lines().last(), Some("3 problems on 1 slide."), "{printed}");
+
+    // Once the talk sets the colour, the name is one it knows.
+    std::fs::write(talk.join("slides.md"), "---\ncolor.brand: #112233\n---\n\n# Colours\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"brand\" outline=\"panel\" />\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(text(&output.stdout), "No problems found.\n");
+}

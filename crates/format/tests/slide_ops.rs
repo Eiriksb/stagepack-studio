@@ -166,6 +166,22 @@ fn the_talks_settings_stay_when_the_first_slide_moves() {
 }
 
 #[test]
+fn a_colour_the_talk_names_goes_with_the_talks_settings() {
+    on_both(|e| {
+        let src = e("---\ncolor.accent: #f00\ncolor.brand: #112233\nlayout: title\n---\n# A\n---\n# B\n");
+        let change = move_slide(&parse_talk(&src), 0, 1);
+        assert_eq!(applied(&src, &change), e("---\ncolor.accent: #f00\ncolor.brand: #112233\n---\n# B\n---\nlayout: title\n---\n# A\n"));
+
+        // A later slide's own named colour becomes the talk's once that slide is first.
+        let src = e("# A\n---\ncolor.brand: #112233\n---\n# B\n");
+        let change = move_slide(&parse_talk(&src), 1, 0);
+        assert_eq!(applied(&src, &change), e("---\ncolor.brand: #112233\n---\n# B\n---\n# A\n"));
+    });
+    assert!(is_talk_setting("color.brand") && is_talk_setting("color.accent") && is_talk_setting("font.mono"));
+    assert!(!is_talk_setting("color.") && !is_talk_setting("layout") && !is_talk_setting("colour.brand"));
+}
+
+#[test]
 fn a_byte_order_mark_stays_at_the_start() {
     on_both(|e| {
         let src = e("\u{feff}---\ntitle: T\n---\n# A\n---\n# B\n");
@@ -617,7 +633,7 @@ fn talk_entries(talk: &Talk) -> Vec<(String, String)> {
         .settings
         .iter()
         .flat_map(|s| s.entries.iter())
-        .filter(|e| TALK_SETTINGS.contains(&e.key.as_str()))
+        .filter(|e| is_talk_setting(&e.key))
         .map(|e| (e.key.clone(), talk.source[e.line.clone()].to_string()))
         .collect()
 }
@@ -810,7 +826,7 @@ fn a_slides_text_for_copy_pastes_back_as_the_same_slide() {
                             assert_eq!(new.notes.as_ref().map(|n| &n.text), from.slides[index].notes.as_ref().map(|n| &n.text), "{ctx}");
                             assert_eq!(is_hidden(new), is_hidden(&from.slides[index]), "{ctx}");
                             assert_eq!(new.blocks.len(), from.slides[index].blocks.len(), "{ctx}");
-                            let own: Vec<_> = settings_of(&from.slides[index]).into_iter().filter(|(key, _)| index > 0 || !TALK_SETTINGS.contains(&key.as_str())).collect();
+                            let own: Vec<_> = settings_of(&from.slides[index]).into_iter().filter(|(key, _)| index > 0 || !is_talk_setting(key)).collect();
                             assert_eq!(settings_of(new), own, "{ctx}");
                             // The pasted slide takes the line endings of the talk it's pasted into.
                             let text = &pasted.source[new.range.clone()];

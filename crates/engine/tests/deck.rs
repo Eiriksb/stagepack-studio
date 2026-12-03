@@ -102,8 +102,8 @@ fn the_talk_wide_settings_are_the_ones_the_engine_reads_as_talk_wide() {
     assert_eq!(read.len(), slides_format::TALK_SETTINGS.len(), "a talk-wide key the engine doesn't read");
     // Any other key changes neither the look nor the title.
     let others = [
-        "layout", "hidden", "transition", "region.body", "region.title", "click", "background", "color", "color.link", "color.heading",
-        "color.title", "color.code", "font.heading", "font.title", "font.body", "font.size", "size", "theme", "accent", "text", "author",
+        "layout", "hidden", "transition", "region.body", "region.title", "click", "background", "color", "color.", "color.Brand",
+        "color.red", "color.-x", "color.9", "font.heading", "font.title", "font.body", "font.size", "size", "theme", "accent", "text", "author",
         "date", "logo", "subtitle", "aspect", "footer",
     ];
     for key in others {
@@ -112,6 +112,16 @@ fn the_talk_wide_settings_are_the_ones_the_engine_reads_as_talk_wide() {
             assert_eq!(talk_wide(&[(key, value)]), none, "{key}: {value} changed the talk's look or title");
         }
     }
+    // A colour the talk names is the talk's, kept with whichever slide is first, in the order set.
+    let (theme, _) = talk_wide(&[("color.muted", "#a3aab4"), ("color.Brand", "#445566"), ("color.red", "#000000"), ("color.brand", "#112233")]);
+    let rgb = |r, g, b| toolkit::Color::rgb(r, g, b);
+    assert_eq!(theme.colours, [("muted".to_string(), rgb(0xa3, 0xaa, 0xb4)), ("brand".to_string(), rgb(0x11, 0x22, 0x33))]);
+    assert!(slides_format::is_talk_setting("color.brand") && slides_format::is_talk_setting("title"));
+    assert!(!slides_format::is_talk_setting("layout"));
+    // The theme's own three are its own, never among the talk's names.
+    let (theme, _) = talk_wide(&[("color.accent", "#abcdef"), ("color.brand", "blue-ish")]);
+    assert_eq!(theme.accent, rgb(0xab, 0xcd, 0xef));
+    assert!(theme.colours.is_empty(), "{:?}", theme.colours);
 }
 
 #[test]

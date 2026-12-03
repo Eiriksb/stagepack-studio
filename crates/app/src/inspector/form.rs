@@ -183,9 +183,11 @@ impl Inspector {
                         match color {
                             // A drag of the sliders is one change, given once the picker closes.
                             Some(color) if picker.read(cx).is_open() => this.hold_color(&attr, Some(written_color(*color)), cx),
+                            // A colour chosen from the swatches, which closes the picker, writes its name.
                             Some(color) => {
                                 this.hold_color(&attr, None, cx);
-                                this.write_color(&attr, &written_color(*color), cx);
+                                let chosen = chosen_color(&this.swatches(cx), *color);
+                                this.write_color(&attr, &chosen, cx);
                             }
                             None if optional => {
                                 this.write(&attr, None, cx).ok();
@@ -253,6 +255,7 @@ impl Inspector {
 
     /// Shows in every field what `values` has, but in a text or number field that has the keyboard.
     pub(super) fn follow_talk(&mut self, values: &Values, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme(cx);
         let Some(form) = &mut self.form else {
             return;
         };
@@ -279,7 +282,7 @@ impl Inspector {
                     if picker.read(cx).is_open() || held.is_some() {
                         continue;
                     }
-                    let wanted = value.and_then(color_of);
+                    let wanted = value.and_then(|value| picker_color_in(value, &theme));
                     if picker.read(cx).value().map(written_color) != wanted.map(written_color) {
                         picker.update(cx, |picker, cx| match wanted {
                             Some(wanted) => picker.set_value(wanted, window, cx),

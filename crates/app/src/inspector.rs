@@ -39,9 +39,8 @@ use crate::document::{Document, EditRefused, Selected};
 use crate::icon_picker::{IconPicked, IconPicker};
 use crate::selection;
 use crate::table_tools;
-use crate::text_tools::written_color;
+use crate::text_tools::{chosen_color, picker_color_in, talk_swatches, written_color};
 use crate::workspace_view::WorkspaceView;
-use colors::color_of;
 use fields::{Choice, FIRST_FRAME, Kind, Spec, Typed, file_name, number_typed, stepped, text_typed};
 
 pub use fields::{BOTH_QUOTES, NOT_A_NUMBER, NOT_WHOLE};

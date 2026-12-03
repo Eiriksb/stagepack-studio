@@ -1,5 +1,7 @@
 //! Puts a parsed slide's content into the regions of its layout.
 
+use std::collections::HashMap;
+
 use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target};
 use tiny_skia::PathBuilder;
 use toolkit::{Color, Registry, Theme};
@@ -129,6 +131,93 @@ fn noting_asks<'e, T>(env: &mut LayoutEnv<'e>, lay_out: impl FnOnce(&mut LayoutE
     (laid, varies)
 }
 
+/// The colours the theme holds as its own, set as `color.background`, `color.text` and `color.accent`.
+const THEMES_OWN: [&str; 3] = ["background", "text", "accent"];
+
+/// The names with a colour of their own until a talk sets them, the theme's own three among them.
+pub const OWN_COLOUR_NAMES: [&str; 8] = ["muted", "panel", "ok", "warn", "no", "background", "text", "accent"];
+
+/// The colour `value` names, as a tag, a `<Text>`, a span or a component's colour argument
+/// writes it: `#rgb`, `#rrggbb` or a colour name that's always read; then a name the talk sets;
+/// then one of [`OWN_COLOUR_NAMES`]. Anything else is no colour.
+pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
+    if let Some(colour) = Color::parse(value) {
+        return Some(colour);
+    }
+    let name = value.trim();
+    let known = theme.colours.iter().any(|(named, _)| named == name) || OWN_COLOUR_NAMES.contains(&name);
+    known.then(|| theme.colour(name))
+}
+
+/// The colour attributes of the built-in tags and of `<Text>`.
+const COLOUR_ATTRS: [(&str, &str); 8] =
+    [("Box", "fill"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
+
+/// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
+/// first slide, each `color.<name>` setting that isn't a colour; then, in the order written, each
+/// colour of a tag, a `<Text>`, a span, and of each of a component's colour arguments, which
+/// `colour_args` holds by its tag's name.
+pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let Some(slide) = talk.slides.get(index) else { return Vec::new() };
+    let mut problems = Vec::new();
+    if index == 0 {
+        for entry in slide.settings.iter().flat_map(|settings| &settings.entries) {
+            if entry.key.strip_prefix("color.").is_some_and(|name| !name.is_empty()) && Color::parse(&entry.value).is_none() {
+                problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb.", entry.key, entry.value));
+            }
+        }
+    }
+    let theme = talk_theme(talk);
+    let mut check = |value: &str| {
+        if !value.is_empty() && resolve_colour(value, &theme).is_none() {
+            problems.push(format!("\"{value}\" isn't a colour or one of the talk's colour names."));
+        }
+    };
+    colours_in(&slide.blocks, &mut check, colour_args);
+    problems
+}
+
+/// The name of each tag among `blocks`, at any depth, once each.
+pub(crate) fn tag_names(blocks: &[Block], names: &mut Vec<String>) {
+    for block in blocks {
+        match block {
+            Block::List { items, .. } => items.iter().for_each(|item| tag_names(item, names)),
+            Block::Tag(tag) => {
+                if !names.contains(&tag.name) {
+                    names.push(tag.name.clone());
+                }
+                tag_names(&tag.children, names);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Gives `check` each colour written among `blocks`, at any depth.
+fn colours_in(blocks: &[Block], check: &mut dyn FnMut(&str), colour_args: &HashMap<String, Vec<String>>) {
+    let spans = |spans: &[slides_format::Span], check: &mut dyn FnMut(&str)| {
+        spans.iter().filter_map(|span| span.style.color.as_deref()).for_each(&mut *check);
+    };
+    for block in blocks {
+        match block {
+            Block::Heading { spans: written, .. } | Block::Paragraph { spans: written, .. } => spans(written, check),
+            Block::List { items, .. } => items.iter().for_each(|item| colours_in(item, check, colour_args)),
+            Block::Table { rows, .. } => rows.iter().flatten().for_each(|cell| spans(cell, check)),
+            Block::Tag(tag) => {
+                let built_in: Vec<&str> = COLOUR_ATTRS.iter().filter(|(name, _)| *name == tag.name).map(|(_, attr)| *attr).collect();
+                let args = colour_args.get(&tag.name).map_or(&[][..], Vec::as_slice);
+                for attr in &tag.attrs {
+                    if built_in.contains(&attr.name.as_str()) || args.contains(&attr.name) {
+                        check(&attr.value);
+                    }
+                }
+                colours_in(&tag.children, check, colour_args);
+            }
+            Block::Code { .. } | Block::Picture { .. } | Block::Region { .. } => {}
+        }
+    }
+}
+
 /// The talk's look, which its first slide's settings decide.
 pub fn talk_theme(talk: &Talk) -> Theme {
     let mut theme = Theme::default();
@@ -139,6 +228,15 @@ pub fn talk_theme(talk: &Talk) -> Theme {
     theme.background = color("color.background", theme.background);
     theme.text = color("color.text", theme.text);
     theme.accent = color("color.accent", theme.accent);
+    for entry in &settings.entries {
+        let Some(name) = entry.key.strip_prefix("color.") else { continue };
+        if THEMES_OWN.contains(&name) || !toolkit::is_colour_name(name) || theme.colours.iter().any(|(named, _)| named == name) {
+            continue;
+        }
+        if let Some(colour) = Color::parse(&entry.value) {
+            theme.colours.push((name.to_string(), colour));
+        }
+    }
     if let Some(font) = settings.get("font").filter(|font| !font.is_empty()) {
         theme.font = font.to_string();
     }
@@ -403,7 +501,7 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
         }
     });
     let map = (tag.name == MAP_TAG).then(|| {
-        let (on, said) = read_map_tag(tag, rect, rotate);
+        let (on, said) = read_map_tag(tag, rect, rotate, theme);
         for text in said {
             add_notice(notices, text);
         }

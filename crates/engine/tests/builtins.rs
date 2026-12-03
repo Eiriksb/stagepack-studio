@@ -568,6 +568,44 @@ fn a_colour_that_cannot_be_read_is_no_colour() {
     assert!(slide.layers[1].items.is_empty());
 }
 
+/// The colour of each fill in a layer.
+fn fill_colours(layer: &LayerSpec) -> Vec<toolkit::Color> {
+    layer
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Fill { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_named_colour_fills_a_box() {
+    let settings = "---\ncolor.brand: #112233\n---\n\n";
+    let boxed = |fill: &str| {
+        let (slide, _) = lay_out(&format!("{settings}<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"{fill}\" />\n"), &[]);
+        fill_colours(&slide.layers[1])
+    };
+    assert_eq!(boxed("brand"), [toolkit::Color::rgb(0x11, 0x22, 0x33)]);
+    // A name the talk doesn't set has a colour of its own: muted is the text over the background.
+    let theme = toolkit::Theme::default();
+    assert_eq!(boxed("muted"), [theme.text.mix(theme.background, 0.65)]);
+    assert_eq!(boxed("accent"), [theme.accent]);
+    // A misspelt one is no colour, as one that can't be read always was.
+    assert!(boxed("mutd").is_empty());
+    assert!(boxed("Brand").is_empty());
+
+    // In a `<Text>` around a block, and in a span.
+    let ok = toolkit::Color::rgb(0x16, 0xa3, 0x4a);
+    let (slide, _) = lay_out("<Text color=\"ok\">\n\nFine\n\n</Text>\n", &[]);
+    let colours: Vec<toolkit::Color> = slide.layers.iter().flat_map(native_runs).map(|run| run.color).collect();
+    assert_eq!(colours, [ok]);
+    let (slide, _) = lay_out(&format!("{settings}All <Text color=\"brand\">mine</Text>\n"), &[]);
+    let runs: Vec<(String, toolkit::Color)> = slide.layers.iter().flat_map(native_runs).map(|run| (run.text, run.color)).collect();
+    assert_eq!(runs, [("All ".to_string(), theme.text), ("mine".to_string(), toolkit::Color::rgb(0x11, 0x22, 0x33))]);
+}
+
 #[test]
 fn radius_rounds_a_boxs_corners() {
     let (square, mut fonts) = lay_out("<Box x=\"0\" y=\"0\" w=\"200\" h=\"200\" fill=\"red\" />\n", &[]);

@@ -617,8 +617,8 @@ impl Flow<'_, '_> {
         if let Some((w, h)) = size
             && !srcs.is_empty()
         {
-            let (on, _) = read_map_tag(tag, crate::Rect { x: 0.0, y: 0.0, w, h }, 0.0);
             let theme = self.theme.clone();
+            let (on, _) = read_map_tag(tag, crate::Rect { x: 0.0, y: 0.0, w, h }, 0.0, &theme);
             let env = &mut *self.env;
             if let MapStill::Drawn(still) | MapStill::Coming(Some(still)) = env.pictures.map_still(&on, (w, h), model_still_size(w, h), &theme, env.fonts, env.files) {
                 return self.leaf(Style { size: node_size, ..Style::default() }, Content::Picture(still));

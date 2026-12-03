@@ -929,8 +929,9 @@ impl Deck {
         }
         let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.map.clone()?;
         let tag = placed_tag(&self.talk.slides[index], source)?;
-        let (_, said) = crate::maps::read_map_tag(tag, on.rect, on.rotate);
-        Some(crate::MapProblemAsked::new(on, said, crate::talk_theme(&self.talk)))
+        let theme = crate::talk_theme(&self.talk);
+        let (_, said) = crate::maps::read_map_tag(tag, on.rect, on.rotate, &theme);
+        Some(crate::MapProblemAsked::new(on, said, theme))
     }
 
     /// The maps placed on slide `index`, among its layers as the editor has them.
@@ -1053,6 +1054,24 @@ impl Deck {
     /// What came of drawing interactive components from their feeds since this was last asked.
     pub fn take_component_answers(&mut self) -> Vec<ComponentAnswer> {
         self.components.take_answers()
+    }
+
+    /// What slide `index` writes as a colour that names none, a sentence each: on the first
+    /// slide, a `color.<name>` setting that isn't a colour; then each colour written in a tag, a
+    /// `<Text>`, a span or a component's colour argument that is neither a colour nor one of the
+    /// talk's colour names, which is drawn as no colour.
+    pub fn colour_problems(&mut self, index: usize) -> Vec<String> {
+        let Some(slide) = self.talk.slides.get(index) else { return Vec::new() };
+        let mut tags = Vec::new();
+        crate::slide::tag_names(&slide.blocks, &mut tags);
+        // Each component's colour arguments, by its tag's name.
+        let mut args: HashMap<String, Vec<String>> = HashMap::new();
+        for tag in tags {
+            let schema = self.component_schema(&tag);
+            let fields = schema.iter().flat_map(|schema| &schema.props).filter(|field| field.kind == toolkit::PropKind::Color);
+            args.insert(tag, fields.map(|field| field.name.clone()).collect());
+        }
+        crate::slide::colour_problems(&self.talk, index, &args)
     }
 
     /// The plain sentence saying why the button at `source` on slide `index` does nothing, or

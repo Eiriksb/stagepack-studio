@@ -77,6 +77,7 @@ fn talk_setting(name: &str) -> SettingInfo {
         "color.accent" => "The colour charts and other accents use, as `#rrggbb`, set in the first slide's settings.",
         "font" => "The name of the font text is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
         "font.mono" => "The name of the font code is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
+        "color.NAME" => "A colour of your own, as #rrggbb, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
         _ => "A setting of the whole talk, set in the first slide's settings.",
     };
     setting(name, meaning, None)
@@ -193,7 +194,7 @@ pub fn describe(talk: Option<&mut OpenTalk>) -> Description {
     }
     Description {
         layouts,
-        talk_settings: TALK_SETTINGS.iter().map(|name| talk_setting(name)).collect(),
+        talk_settings: TALK_SETTINGS.iter().chain(["color.NAME"].iter()).map(|name| talk_setting(name)).collect(),
         slide_settings: slide_settings(),
         placement: placement(),
         tags,

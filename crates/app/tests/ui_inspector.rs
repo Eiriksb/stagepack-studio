@@ -1054,3 +1054,40 @@ fn a_dragged_colour_survives_a_change_that_leaves_the_text(cx: &mut TestAppConte
     typing.settle(cx);
     assert_eq!(typing.source(cx), SHOWCASE.replace("outline=\"black\"", "outline=\"#0000ff\""));
 }
+
+#[gpui_kit::test]
+fn a_named_swatch_writes_its_name(cx: &mut TestAppContext) {
+    let source = "---\ncolor.brand: #112233\ncolor.muted: #445566\n---\n\n# Colours\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#ff0000\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Box");
+    let inspector = inspector(&typing, cx);
+    let offered = cx.read(|cx| inspector.read(cx).swatches(cx));
+    let names: Vec<&str> = offered.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["text", "accent", "background", "brand", "muted", "panel", "ok", "warn", "no"]);
+    let brand: Hsla = rgb(0x112233).into();
+    assert_eq!(offered[3].1, brand);
+    assert_eq!(offered[4].1, rgb(0x445566).into(), "the talk's own muted");
+
+    pick(&typing, cx, "fill", brand);
+    assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"brand\""));
+    assert_eq!(shown(&typing, cx, "fill").as_deref(), Some("#112233"), "the colour the name gives");
+    pick(&typing, cx, "fill", offered[6].1);
+    assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"ok\""));
+
+    // From the sliders a colour is written as it is, even one a name gives.
+    fn slide(typing: &Typing, cx: &mut TestAppContext, colour: u32) {
+        let picker = picker(typing, cx, "fill");
+        typing.with_window(cx, |window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.set_open(true, cx);
+                picker.update_color(rgb(colour).into(), window, cx);
+            })
+        });
+        typing.with_window(cx, |_, cx| picker.update(cx, |picker, cx| picker.set_open(false, cx)));
+        typing.settle(cx);
+    }
+    slide(&typing, cx, 0x112233);
+    assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"#112233\""));
+    slide(&typing, cx, 0x0000ff);
+    assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"#0000ff\""));
+}

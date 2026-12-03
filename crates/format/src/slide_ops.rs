@@ -9,8 +9,8 @@
 //!
 //! Two things are left as they are. A slide with a code fence it never closes already
 //! takes in the slides after it, and does so wherever it moves. And a slide's own entry
-//! with one of the `TALK_SETTINGS` keys stays its own until that slide is first; once it
-//! has been first, it is one of the talk's settings and goes with them.
+//! with one of the talk's settings ([`is_talk_setting`]) stays its own until that slide is
+//! first; once it has been first, it is one of the talk's settings and goes with them.
 
 use std::ops::Range;
 
@@ -27,6 +27,12 @@ use crate::split::{RawSlide, split_slides};
 /// The settings that belong to the whole talk. They live in the first slide's settings
 /// block, and go with whichever slide is first.
 pub const TALK_SETTINGS: [&str; 6] = ["title", "color.background", "color.text", "color.accent", "font", "font.mono"];
+
+/// Whether `key` is one of the talk's settings: one of [`TALK_SETTINGS`], or a colour the talk
+/// names, `color.<name>`.
+pub fn is_talk_setting(key: &str) -> bool {
+    TALK_SETTINGS.contains(&key) || key.strip_prefix("color.").is_some_and(|name| !name.is_empty())
+}
 
 const HIDDEN: &str = "hidden";
 
@@ -76,7 +82,7 @@ pub fn slide_text_for_copy(talk: &Talk, index: usize) -> String {
     let mut out = String::new();
     if let Head::Block { lines, close, .. } = &parts.head {
         // As a copy placed anywhere but first keeps them: see `as_later`.
-        let own: Vec<_> = lines.iter().filter(|(_, key)| index > 0 || !is_talk_setting(key)).collect();
+        let own: Vec<_> = lines.iter().filter(|(_, key)| index > 0 || !is_talk_line(key)).collect();
         if own.iter().any(|(_, key)| key.is_some()) {
             for (range, _) in own {
                 out.push_str(&source[range.clone()]);
@@ -581,14 +587,14 @@ fn parts(source: &str, raw: &RawSlide, first: bool) -> Parts {
     Parts { head: Head::Block { open, lines, close: close_start..settings.range.end }, content }
 }
 
-fn is_talk_setting(key: &Option<String>) -> bool {
-    key.as_deref().is_some_and(|key| TALK_SETTINGS.contains(&key))
+fn is_talk_line(key: &Option<String>) -> bool {
+    key.as_deref().is_some_and(is_talk_setting)
 }
 
 /// The talk's settings lines in the first slide's block, in their order.
 fn talk_lines(first: &Parts) -> Vec<Range<usize>> {
     match &first.head {
-        Head::Block { lines, .. } => lines.iter().filter(|(_, key)| is_talk_setting(key)).map(|(range, _)| range.clone()).collect(),
+        Head::Block { lines, .. } => lines.iter().filter(|(_, key)| is_talk_line(key)).map(|(range, _)| range.clone()).collect(),
         _ => Vec::new(),
     }
 }
@@ -663,7 +669,7 @@ fn as_later(item: &Item, all: &[Parts], eol: &str) -> Vec<Piece> {
         Head::Nothing => vec![Piece::New(format!("---{eol}")), content],
         Head::Rule(rule) => vec![Piece::Old(rule.clone()), content],
         Head::Block { open, lines, close } => {
-            let own: Vec<_> = lines.iter().filter(|(_, key)| !is_talk_setting(key)).collect();
+            let own: Vec<_> = lines.iter().filter(|(_, key)| !is_talk_line(key)).collect();
             let mut out = vec![Piece::Old(open.clone())];
             if own.iter().any(|(_, key)| key.is_some()) {
                 out.extend(own.iter().map(|(range, _)| Piece::Old(range.clone())));

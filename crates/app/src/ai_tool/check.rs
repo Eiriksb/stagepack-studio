@@ -92,7 +92,7 @@ fn problem_line(problem: &Diagnostic) -> String {
 
 /// What's wrong with slide `index` (from 0), in the order the window tells it: its parse error,
 /// what laying it out says of it (its parse error is the first), then what's wrong with each video, model, map, terminal and button on it,
-/// a map's background that isn't packed after what's wrong with the map.
+/// a map's background that isn't packed after what's wrong with the map, then each colour written that names none.
 /// Nothing is built. A slide that can't be laid out gives one sentence saying so.
 pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
     let deck = &mut talk.deck;
@@ -122,6 +122,8 @@ pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
                 problems.extend(deck.map_background_unpacked(index, &range));
             }
         }
+        // A colour that names none is drawn as no colour, which the window doesn't say.
+        problems.extend(deck.colour_problems(index));
         // A problem a tag has is among the slide's notices too.
         let mut once = Vec::new();
         for problem in problems {

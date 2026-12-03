@@ -13,7 +13,7 @@ use slides_components::{
     Assets, BuildIndex, ComponentError, Diagnostic, INDEX_FILE, MAX_ASSET_PATH_BYTES, MAX_MODULE_BYTES, MEMORY_LIMIT_BYTES, WasmComponent, check_source, component_tag,
     safe_stem, source_hash,
 };
-use toolkit::{ComponentSchema, Event, Registry, RenderInput, RenderOutput, asset_path_allowed};
+use toolkit::{ComponentSchema, Event, PropKind, Registry, RenderInput, RenderOutput, asset_path_allowed};
 
 use crate::TalkFiles;
 use crate::flow::TEXT_TAG;
@@ -505,8 +505,9 @@ impl TalkComponents {
             Ok(component) => component,
             Err(error) => return Some(Rendered::Failed(error)),
         };
+        let written = with_colours_written(input, component.schema());
         let started = Instant::now();
-        let rendered = component.render(input, assets);
+        let rendered = component.render(written.as_ref().unwrap_or(input), assets);
         self.spent += started.elapsed();
         Some(match rendered {
             Ok(output) => Rendered::Output(output),
@@ -745,4 +746,28 @@ fn remembered<T: Clone>(seen: &mut HashMap<String, Seen<T>>, files: &dyn TalkFil
     let value = read();
     seen.insert(path.to_string(), Seen { stamp, value: value.clone() });
     value
+}
+
+/// `input` with each of `schema`'s colour arguments written `#rrggbb`, one that names a colour of
+/// the talk's as the colour it names, and one that names no colour left out, as if not written;
+/// `None` when that changes nothing.
+fn with_colours_written(input: &RenderInput, schema: &ComponentSchema) -> Option<RenderInput> {
+    let colours: Vec<_> = schema.props.iter().filter(|field| field.kind == PropKind::Color && input.props.contains_key(&field.name)).collect();
+    if colours.is_empty() {
+        return None;
+    }
+    let mut written = input.clone();
+    for field in colours {
+        let Some(value) = written.props.get(&field.name) else { continue };
+        match crate::resolve_colour(value, &input.ctx.theme) {
+            Some(colour) => {
+                let hex = format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b);
+                written.props.insert(field.name.clone(), hex);
+            }
+            None => {
+                written.props.remove(&field.name);
+            }
+        }
+    }
+    (written.props != input.props).then_some(written)
 }

@@ -53,7 +53,7 @@ pub fn layer_styles(on: &MapOn, data: &MapData, files: &dyn TalkFiles, theme: &T
         .enumerate()
         .map(|(at, layer)| {
             let given = match style_file(&layer.src) {
-                Some((path, name)) => match read_style(files, &path) {
+                Some((path, name)) => match read_style(files, &path, theme) {
                     Ok(given) => given,
                     Err(()) => {
                         notices.push(map_style_unread(&name));
@@ -96,7 +96,7 @@ pub(crate) fn style_path(path: &str) -> Option<String> {
 
 /// What the style file at `path` gives: nothing if there's no such file, or `Err` if it isn't a
 /// JSON object of the style's keys, each of its kind.
-fn read_style(files: &dyn TalkFiles, path: &str) -> Result<Given, ()> {
+fn read_style(files: &dyn TalkFiles, path: &str, theme: &Theme) -> Result<Given, ()> {
     if files.len(path).is_some_and(|len| len > MOST_STYLE_BYTES as u64) {
         return Err(());
     }
@@ -107,7 +107,7 @@ fn read_style(files: &dyn TalkFiles, path: &str) -> Result<Given, ()> {
     let Ok(Value::Object(keys)) = serde_json::from_slice::<Value>(&bytes) else { return Err(()) };
     let mut given = Given::default();
     for (key, value) in keys {
-        let colour = || value.as_str().and_then(Color::parse).ok_or(());
+        let colour = || value.as_str().and_then(|value| crate::resolve_colour(value, theme)).ok_or(());
         let number = |low: f32, high: f32| value.as_f64().filter(|n| n.is_finite()).map(|n| (n as f32).clamp(low, high)).ok_or(());
         let field = || value.as_str().map(str::trim).filter(|field| !field.is_empty()).map(str::to_string).ok_or(());
         match key.as_str() {

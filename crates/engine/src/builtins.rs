@@ -14,35 +14,36 @@ mod boxed {
     use toolkit::prelude::*;
 
     #[component]
-    pub fn Box(fill: Option<String>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, children: Children) -> Element {
+    pub fn Box(fill: Option<String>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, children: Children, ctx: &Ctx) -> Element {
         let padding = padding.unwrap_or(if fill.is_some() || outline.is_some() { super::DEFAULT_BOX_PADDING } else { 0.0 });
         let kind = if radius > 0.0 { ShapeKind::Rounded } else { ShapeKind::Rect };
         // In a stack, so that they start at the corner as in a text box. A shape centres anything else.
+        let (fill, outline) = (super::colour(fill, ctx), super::colour(outline, ctx));
         super::shape_element(kind, fill, outline, outline_width, radius, padding, col![children.into()])
     }
 }
 
-/// A colour attribute. One that can't be read counts as absent, rather than as black.
-fn colour(value: Option<String>) -> Option<Color> {
-    value.as_deref().and_then(Color::parse)
+/// A colour attribute, which may name one of the talk's colours. One that can't be read
+/// counts as absent, rather than as black.
+fn colour(value: Option<String>, ctx: &Ctx) -> Option<Color> {
+    value.as_deref().and_then(|value| crate::resolve_colour(value, ctx.theme()))
 }
 
 /// A shape that takes its size from the box it's placed in.
 fn shape_element(
     kind: ShapeKind,
-    fill: Option<String>,
-    outline: Option<String>,
+    fill: Option<Color>,
+    outline: Option<Color>,
     outline_width: f32,
     radius: f32,
     padding: f32,
     child: Element,
 ) -> Element {
-    let outline = colour(outline);
     Element::Shape {
         kind,
         width: 0.0,
         height: 0.0,
-        fill: colour(fill),
+        fill,
         outline,
         outline_width: if outline.is_some() && outline_width == 0.0 { 1.0 } else { outline_width },
         radius,
@@ -63,7 +64,7 @@ enum Kind {
 }
 
 #[component]
-fn Shape(kind: Kind, fill: Option<String>, outline: Option<String>, outline_width: f32, children: Children) -> Element {
+fn Shape(kind: Kind, fill: Option<String>, outline: Option<String>, outline_width: f32, children: Children, ctx: &Ctx) -> Element {
     let kind = match kind {
         Kind::Rect => ShapeKind::Rect,
         Kind::Rounded => ShapeKind::Rounded,
@@ -72,13 +73,13 @@ fn Shape(kind: Kind, fill: Option<String>, outline: Option<String>, outline_widt
         Kind::Arrow => ShapeKind::Arrow,
         Kind::Callout => ShapeKind::Callout,
     };
-    shape_element(kind, fill, outline, outline_width, 0.0, 0.0, children.into())
+    shape_element(kind, colour(fill, ctx), colour(outline, ctx), outline_width, 0.0, 0.0, children.into())
 }
 
 #[component]
-fn Icon(name: String, size: Option<f32>, color: Option<String>) -> Element {
+fn Icon(name: String, size: Option<f32>, color: Option<String>, ctx: &Ctx) -> Element {
     let size = size.filter(|size| *size > 0.0).unwrap_or(DEFAULT_ICON_SIZE);
-    Element::Icon { name, size, color: colour(color) }
+    Element::Icon { name, size, color: colour(color, ctx) }
 }
 
 #[component]

@@ -42,29 +42,35 @@ impl Inspector {
         self.text_hash(cx) == text
     }
 
-    /// Writes `color`, as `#rrggbb`, to colour field `name`, unless it's the colour the talk
-    /// gives already, however that's written: a colour named by hand stays as it's written.
+    /// Writes `color`, a swatch's name or `#rrggbb`, to colour field `name`. A name is written
+    /// unless it's written already; `#rrggbb` unless it's the colour the talk gives already,
+    /// however that's written: a colour named by hand stays as it's written.
     pub(super) fn write_color(&mut self, name: &str, color: &str, cx: &mut Context<Self>) {
-        let now = self.talk_attr(name, cx).as_deref().and_then(color_of).map(written_color);
-        if now.as_deref() != Some(color) {
+        let written = self.talk_attr(name, cx);
+        let same = if color.starts_with('#') {
+            let theme = self.theme(cx);
+            written.as_deref().and_then(|written| picker_color_in(written, &theme)).map(written_color).as_deref() == Some(color)
+        } else {
+            written.as_deref() == Some(color)
+        };
+        if !same {
             self.write(name, Some(color), cx).ok();
         }
     }
 
-    pub(super) fn featured_colors(&self, cx: &App) -> Vec<Hsla> {
-        let Some(document) = &self.document else {
-            return Vec::new();
-        };
-        let theme = talk_theme(document.read(cx).talk());
-        [theme.text, theme.accent, theme.background]
-            .into_iter()
-            .map(|color| rgb(u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)).into())
-            .collect()
+    /// The talk's look, or the default look when there's no talk.
+    pub(super) fn theme(&self, cx: &App) -> toolkit::Theme {
+        self.document.as_ref().map(|document| talk_theme(document.read(cx).talk())).unwrap_or_default()
     }
-}
 
-/// A colour as the talk writes it, as the picker holds it, if the talk can read it.
-pub(super) fn color_of(value: &str) -> Option<Hsla> {
-    let color = toolkit::Color::parse(value)?;
-    Some(rgb(u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)).into())
+    pub(super) fn featured_colors(&self, cx: &App) -> Vec<Hsla> {
+        self.swatches(cx).into_iter().map(|(_, color)| color).collect()
+    }
+
+    /// The colours a colour field's picker offers, each with the name its swatch writes: the
+    /// talk's text, accent and background, then the colours it names, then the rest of those with
+    /// a colour of their own.
+    pub fn swatches(&self, cx: &App) -> Vec<(String, Hsla)> {
+        self.document.as_ref().map(|document| talk_swatches(document.read(cx).talk())).unwrap_or_default()
+    }
 }

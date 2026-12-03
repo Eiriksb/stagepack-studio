@@ -1904,17 +1904,39 @@ mod tools {
 
     #[gpui_kit::test]
     fn the_picker_offers_the_talks_own_colours_first(cx: &mut TestAppContext) {
-        let source = "---\ncolor.text: #112233\ncolor.accent: #445566\n---\n\n# T\n\nWords\n";
+        let source = "---\ncolor.text: #112233\ncolor.accent: #445566\ncolor.brand: #778899\n---\n\n# T\n\nWords\n";
         let typing = open(cx, source);
         let tools = typing.tools(cx);
-        let offered = cx.read(|cx| tools.read(cx).featured_colors(cx));
-        let theirs: Vec<Hsla> = [0x112233, 0x445566, 0xffffff].map(|color| rgb(color).into()).into();
-        assert_eq!(offered, theirs, "its text, accent and background");
+        let offered = cx.read(|cx| tools.read(cx).swatches(cx));
+        let names: Vec<&str> = offered.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["text", "accent", "background", "brand", "muted", "panel", "ok", "warn", "no"]);
+        let first: Vec<Hsla> = offered[..4].iter().map(|(_, colour)| *colour).collect();
+        let theirs: Vec<Hsla> = [0x112233, 0x445566, 0xffffff, 0x778899].map(|color| rgb(color).into()).into();
+        assert_eq!(first, theirs, "its text, accent, background, then the colours it names");
+        let featured = cx.read(|cx| tools.read(cx).featured_colors(cx));
+        assert_eq!(featured, offered.iter().map(|(_, colour)| *colour).collect::<Vec<_>>());
+
+        // A swatch writes its name, and the picker shows the colour the name gives.
         typing.select_word(cx, 2);
         typing.click_on(cx, COLOR_ID);
         assert!(typing.picker_shows(cx).1);
-        typing.pick(cx, offered[1]);
-        assert!(typing.source(cx).contains("<Text color=\"#445566\">Words</Text>"), "{}", typing.source(cx));
+        typing.pick(cx, offered[3].1);
+        assert!(typing.source(cx).contains("<Text color=\"brand\">Words</Text>"), "{}", typing.source(cx));
+        assert_eq!(typing.picker_shows(cx).0, Some(offered[3].1));
+        typing.pick(cx, offered[1].1);
+        assert!(typing.source(cx).contains("<Text color=\"accent\">Words</Text>"), "{}", typing.source(cx));
+
+        // From the sliders a colour is written as it is, even one a name gives.
+        let picker = typing.picker(cx);
+        typing.with_window(cx, |window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.set_open(true, cx);
+                picker.update_color(rgb(0x778899).into(), window, cx);
+            })
+        });
+        typing.with_window(cx, |_, cx| picker.update(cx, |picker, cx| picker.set_open(false, cx)));
+        typing.settle(cx);
+        assert!(typing.source(cx).contains("<Text color=\"#778899\">Words</Text>"), "{}", typing.source(cx));
     }
 
     #[gpui_kit::test]

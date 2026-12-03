@@ -96,7 +96,7 @@ fn every_template_reads_with_nothing_to_say() {
 fn the_colour_templates_are_one_empty_title_slide() {
     let colours = [
         ("light", None),
-        ("dark", Some(("#0f172a", "#f1f5f9", "#38bdf8"))),
+        ("dark", Some(("#0e1114", "#eef0f2", "#5b93ff"))),
         ("warm", Some(("#fdf6e3", "#3b2f2f", "#c2410c"))),
         ("ocean", Some(("#0c4a6e", "#f0f9ff", "#fbbf24"))),
     ];
@@ -439,7 +439,7 @@ fn a_templates_colours_reach_powerpoint_and_pdf() {
             file.read_to_string(&mut xml).unwrap();
         }
     }
-    for (what, colour) in [("background", "0F172A"), ("text", "F1F5F9")] {
+    for (what, colour) in [("background", "0E1114"), ("text", "EEF0F2")] {
         assert!(xml.contains(&format!("val=\"{colour}\"")) || xml.contains(&format!("val=\"{}\"", colour.to_lowercase())), "the PowerPoint has the {what} colour");
     }
 
@@ -502,4 +502,24 @@ fn the_tour_draws_as_its_golden_pictures() {
         assert_eq!(picture.width(), 480);
         assert_golden(&format!("slide-{}", index + 1), &picture);
     }
+}
+
+#[test]
+fn the_templates_name_their_colours() {
+    let hex = |text: &str| Color::parse(text).unwrap();
+    let light = ["#64748b", "#f1f5f9", "#16a34a", "#ea580c", "#dc2626"];
+    let wanted = [
+        ("light", light),
+        ("dark", ["#a3aab4", "#161b21", "#4cc38a", "#ff8c1a", "#ff6b6b"]),
+        ("warm", ["#7c6f64", "#f5ecd5", "#15803d", "#b45309", "#b91c1c"]),
+        ("ocean", ["#bae6fd", "#075985", "#4ade80", "#fb923c", "#f87171"]),
+        ("tour", light),
+    ];
+    for (id, colours) in wanted {
+        let theme = deck_of(template(id).unwrap()).theme();
+        let named: Vec<(String, Color)> = ["muted", "panel", "ok", "warn", "no"].into_iter().zip(colours).map(|(name, colour)| (name.to_string(), hex(colour))).collect();
+        assert_eq!(theme.colours, named, "{id}");
+    }
+    let dark = deck_of(template("dark").unwrap()).theme();
+    assert_eq!((dark.background, dark.text, dark.accent), (hex("#0e1114"), hex("#eef0f2"), hex("#5b93ff")));
 }

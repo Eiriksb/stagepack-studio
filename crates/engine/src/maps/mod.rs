@@ -2,7 +2,6 @@
 //! background map of vector tiles.
 
 use slides_format::Tag;
-use toolkit::Color;
 
 use crate::{Basemap, MapOn, Rect, StyleAttrs};
 
@@ -228,7 +227,7 @@ fn number_within(written: &str, low: f64, high: f64) -> Option<f64> {
 /// gives, in order: two files of one name, views it leaves out, a starting view it can't read,
 /// a tilt it can't show yet, and choices it doesn't have. Its files aren't
 /// read here.
-pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32) -> (MapOn, Vec<String>) {
+pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32, theme: &toolkit::Theme) -> (MapOn, Vec<String>) {
     let mut said = Vec::new();
     let srcs = map_srcs(tag.attr("src"));
     let names: Vec<&str> = srcs.iter().take(MAP_MOST_FILES).map(|src| layer_name(src)).collect();
@@ -304,7 +303,7 @@ pub(crate) fn read_map_tag(tag: &Tag, rect: Rect, rotate: f32) -> (MapOn, Vec<St
         }
     };
 
-    let colour = |name: &str| tag.attr(name).and_then(Color::parse);
+    let colour = |name: &str| tag.attr(name).and_then(|value| crate::resolve_colour(value, theme));
     let size = |name: &str, low: f32, high: f32| tag.attr(name)?.trim().parse::<f32>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(low, high));
     let field = |name: &str| tag.attr(name).map(str::trim).filter(|field| !field.is_empty()).map(str::to_string);
     let style = StyleAttrs {
