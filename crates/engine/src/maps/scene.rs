@@ -728,15 +728,53 @@ pub fn fill_clear_with_ground(picture: &Picture, theme: &Theme) -> Pixmap {
 /// it's for a thread other than the window's.
 #[allow(clippy::too_many_arguments)]
 pub fn tilted_scene(projected: &Projected, styles: &[MapStyle], heights: &Heights, look: &MapLook, room: (f64, f64), theme: &Theme, fonts: &mut crate::Fonts) -> (GroundView, MapScene) {
+    tilted_scene_keeping(projected, styles, heights, look, room, theme, fonts, &mut KeptGround::default(), 0)
+}
+
+/// What a kept ground picture was drawn for: the ground, the layers hidden, the highlights of
+/// shapes lying flat and the tiles' stamp.
+type DrawnFor = (GroundView, Vec<bool>, Vec<(usize, usize)>, u64);
+
+/// A tilted map's ground picture kept from the scene built last, and what it was drawn for: the
+/// ground, the layers hidden, the highlights of shapes lying flat and the tiles' `stamp`. The
+/// ground is drawn without the raised shapes, so a scene built again with only their highlights
+/// changed, as a click on a building does, lays the same picture under them.
+#[derive(Default)]
+pub struct KeptGround {
+    drawn_for: Option<DrawnFor>,
+    texture: Option<Texture>,
+    reused: bool,
+}
+
+impl KeptGround {
+    /// Whether the scene built last laid the picture kept from the one before.
+    pub fn reused(&self) -> bool {
+        self.reused
+    }
+}
+
+/// [`tilted_scene`], its ground picture taken from `kept` if that was drawn for the same ground,
+/// layers hidden, highlights of shapes lying flat and tiles, `stamp` saying which tiles were at
+/// hand; else drawn and kept there.
+#[allow(clippy::too_many_arguments)]
+pub fn tilted_scene_keeping(projected: &Projected, styles: &[MapStyle], heights: &Heights, look: &MapLook, room: (f64, f64), theme: &Theme, fonts: &mut crate::Fonts, kept: &mut KeptGround, stamp: u64) -> (GroundView, MapScene) {
     let ground = ground_view(look.view, room, look.scale);
     // Which shapes stand up is known once the scene is built: the ground is drawn without them,
     // and then laid under them.
     let blank = Pixmap::new(1, 1).expect("a pixel");
     let mut scene = build_map_scene(projected, styles, heights, look, &ground, &blank, theme);
-    let flat = projected.without(&scene.raised);
-    let ground_look = MapLook { view: ground.view, hidden: look.hidden, highlight: look.highlight, scale: (f64::from(ground.pixels) / positive(ground.side, 1.0)) as f32, ground: look.ground, attribution: false };
-    let picture = super::draw_map(&flat, styles, &ground_look, theme, fonts, ground.pixels, ground.pixels);
-    scene.model.texture = Some(texture_of(&picture));
+    let raised: std::collections::HashSet<(usize, usize)> = if look.highlight.is_empty() { Default::default() } else { scene.raised.iter().copied().collect() };
+    let flat_highlight: Vec<(usize, usize)> = look.highlight.iter().copied().filter(|feature| !raised.contains(feature)).collect();
+    let drawn_for = (ground, look.hidden.to_vec(), flat_highlight, stamp);
+    kept.reused = kept.texture.is_some() && kept.drawn_for.as_ref() == Some(&drawn_for);
+    if !kept.reused {
+        let flat = projected.without(&scene.raised);
+        let ground_look = MapLook { view: ground.view, hidden: look.hidden, highlight: &drawn_for.2, scale: (f64::from(ground.pixels) / positive(ground.side, 1.0)) as f32, ground: look.ground, attribution: false };
+        let picture = super::draw_map(&flat, styles, &ground_look, theme, fonts, ground.pixels, ground.pixels);
+        kept.texture = Some(texture_of(&picture));
+        kept.drawn_for = Some(drawn_for);
+    }
+    scene.model.texture = kept.texture.clone();
     (ground, scene)
 }
 

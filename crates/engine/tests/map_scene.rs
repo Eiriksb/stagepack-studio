@@ -596,3 +596,38 @@ fn a_tilted_stills_tiles_lie_on_its_ground_square_when_the_ground_is_capped() {
         assert!(on_square, "{id:?} lies off the ground square");
     }
 }
+
+#[test]
+fn a_scene_built_again_for_a_raised_shapes_highlight_keeps_its_ground_picture() {
+    // A raised block, and a flat green beside it.
+    let data = data(vec![vec![polygon(vec![square(MIDDLE.lon, MIDDLE.lat, 0.0005)], Some("30")), polygon(vec![square(MIDDLE.lon + 0.002, MIDDLE.lat, 0.0005)], None)]]);
+    let styles = styles(&data);
+    let projected = Projected::new(&data, &styles);
+    let heights = feature_heights(&data, &styles);
+    let theme = Theme::default();
+    let mut fonts = Fonts::bundled_only();
+    let mut kept = KeptGround::default();
+    let build = |highlight: &[(usize, usize)], hidden: &[bool], stamp: u64, kept: &mut KeptGround, fonts: &mut Fonts| {
+        let look = MapLook { view: view(45.0), hidden, highlight, scale: 1.0, ground: None, attribution: false };
+        let (_, scene) = tilted_scene_keeping(&projected, &styles, &heights, &look, (960.0, 540.0), &theme, fonts, kept, stamp);
+        (scene.model.texture.expect("a ground picture").rgba, kept.reused())
+    };
+    let (first, reused) = build(&[], &[false], 0, &mut kept, &mut fonts);
+    assert!(!reused, "the first ground is drawn");
+    // The raised block lit: its picture is the one drawn before.
+    let (lit, reused) = build(&[(0, 0)], &[false], 0, &mut kept, &mut fonts);
+    assert!(reused, "a raised shape's highlight keeps the ground");
+    assert!(lit == first);
+    // The flat green lit, a layer hidden, or tiles come since: drawn again.
+    let (green, reused) = build(&[(0, 0), (0, 1)], &[false], 0, &mut kept, &mut fonts);
+    assert!(!reused, "a flat shape's highlight draws the ground again");
+    assert!(green != first);
+    let (_, reused) = build(&[(0, 0), (0, 1)], &[false], 1, &mut kept, &mut fonts);
+    assert!(!reused, "tiles come since draw the ground again");
+    let (_, reused) = build(&[(0, 0), (0, 1)], &[true], 1, &mut kept, &mut fonts);
+    assert!(!reused, "a layer hidden draws the ground again");
+    // As tilted_scene draws it, alone.
+    let look = MapLook { view: view(45.0), hidden: &[false], highlight: &[], scale: 1.0, ground: None, attribution: false };
+    let (_, alone) = tilted_scene(&projected, &styles, &heights, &look, (960.0, 540.0), &theme, &mut fonts);
+    assert!(alone.model.texture.expect("a ground picture").rgba == first);
+}

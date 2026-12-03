@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::RenderImage;
 use slides_engine::{
-    Basemap, Feature, Fonts, FontsSeed, Got, Ground, GroundView, Heights, LonLat, MAP_MOST_TILT, MapScene, MapTiles, Picked, RaisedBox, TileId, TileSet, feature_at_tilted, feature_heights, finish_tilted_frame, ground_point, ground_still_fits, ground_view, scene_view, tilted_scene, tiles_box, tiles_changed,
+    Basemap, Feature, Fonts, FontsSeed, Got, Ground, GroundView, Heights, LonLat, MAP_MOST_TILT, MapScene, MapTiles, Picked, RaisedBox, TileId, TileSet, feature_at_tilted, feature_heights, finish_tilted_frame, ground_point, ground_still_fits, ground_view, scene_view, tilted_scene_keeping, KeptGround, tiles_box, tiles_changed,
     tiles_seen, to_world, MAP_BUTTON_NO_LAYER, MAP_BUTTON_NO_VIEW, MAP_NOTHING_MATCHES, MapAction, MapAim, MapData, MapLook, MapOn, MapStyle, MapView, Pixmap, Projected, Rect, TalkFiles, draw_map, feature_at, feature_panel, from_world, layer_styles, map_bounds, picture_layer,
     read_map_data, to_bgra_frame,
 };
@@ -761,6 +761,8 @@ struct Built {
 /// asked for, until no one asks. One that panics ends, and the map is drawn flat from then on.
 fn build_scenes(map: &LoadedMap, asked: &Receiver<FrameAsk>, built: &Sender<Built>) {
     let mut fonts = map.fonts.clone().fonts();
+    // The ground drawn last, laid again under a scene built only for raised shapes' highlights.
+    let mut kept = KeptGround::default();
     while let Ok(mut ask) = asked.recv() {
         while let Ok(newer) = asked.try_recv() {
             ask = newer;
@@ -769,7 +771,7 @@ fn build_scenes(map: &LoadedMap, asked: &Receiver<FrameAsk>, built: &Sender<Buil
         while HOLD_BUILDS.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let Ok(made) = catch_unwind(AssertUnwindSafe(|| build_scene(map, &mut fonts, ask))) else { return };
+        let Ok(made) = catch_unwind(AssertUnwindSafe(|| build_scene(map, &mut fonts, &mut kept, ask))) else { return };
         if built.send(made).is_err() {
             return;
         }
@@ -777,11 +779,11 @@ fn build_scenes(map: &LoadedMap, asked: &Receiver<FrameAsk>, built: &Sender<Buil
 }
 
 /// The scene of the tilted map `map` as `ask` looks at it, its ground drawn from the tiles at hand
-/// and those it lacks fetched if `ask` says so.
-fn build_scene(map: &LoadedMap, fonts: &mut Fonts, ask: FrameAsk) -> Built {
+/// and those it lacks fetched if `ask` says so: the ground kept in `kept` if it does.
+fn build_scene(map: &LoadedMap, fonts: &mut Fonts, kept: &mut KeptGround, ask: FrameAsk) -> Built {
     let before = tiles_changed();
     let look = MapLook { view: ask.view, hidden: &ask.hidden, highlight: &ask.highlight, scale: ask.scale, ground: map.ground(), attribution: false };
-    let (ground, scene) = tilted_scene(&map.projected, &map.styles, &map.heights, &look, box_size(&map.on), &map.theme, fonts);
+    let (ground, scene) = tilted_scene_keeping(&map.projected, &map.styles, &map.heights, &look, box_size(&map.on), &map.theme, fonts, kept, before);
     let lacking = ground_lacking(map, &ground);
     if ask.fetch {
         crate::map_tiles::want(&lacking);
