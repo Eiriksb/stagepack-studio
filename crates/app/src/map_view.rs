@@ -740,6 +740,8 @@ fn run(map: &Arc<LoadedMap>, asked: &Receiver<Ask>, answer: &Sender<Answer>, mut
                 return;
             }
         }
+        // Lowered only now, once a frame from the scene taken in is on its way to the window.
+        three_d.building.store(three_d.in_flight, Ordering::SeqCst);
     }
 }
 
@@ -976,8 +978,9 @@ impl ThreeD {
                 return false;
             }
         };
+        // The flag the window looks at stays up until the frame drawn from it has been sent: the
+        // runner's loop lowers it then, so that the window draws until that frame is in.
         self.in_flight = false;
-        self.building.store(false, Ordering::SeqCst);
         if let Some(next) = self.queued.take() {
             self.send(&next);
         }

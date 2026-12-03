@@ -515,6 +515,43 @@ fn clicking_a_block_highlights_it_in_the_accent_and_opens_its_panel(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn a_scene_built_again_for_a_click_keeps_the_window_drawing_until_its_frame_comes(cx: &mut TestAppContext) {
+    let Some(_alone) = alone("a_scene_built_again_for_a_click_keeps_the_window_drawing_until_its_frame_comes") else { return };
+    let (typing, show) = rehearse_block(cx, &block_talk("tilt=\"45\""));
+    let windows = show.windows();
+    until_live(&show, &typing, cx);
+    let source = map_source(&typing, cx);
+    let canvas = show.canvas(cx);
+    until_in(cx, &windows, 30, |cx| frame(&canvas, cx).is_some_and(|frame| raised_enough(&frame)));
+    // The block's top, clicked while the scene lit in the accent is held back from being built.
+    let shown = frame(&canvas, cx).unwrap();
+    let x = shown.w / 2;
+    let y = (shown.h / 20..(shown.h as f64 * ABOVE_THE_BLOCK) as usize).rev().find(|&y| reddish(shown.rgb(x, y)) && reddish(shown.rgb(x, y.saturating_sub(3)))).expect("the block stands above its place");
+    let in_box = (x as f64 / shown.w as f64 * ROOM.0, y as f64 / shown.h as f64 * ROOM.1);
+    map_view::hold_builds_for_tests(true);
+    let asked = map_view::scenes_asked_for_tests().len();
+    let put = model_view::models_put_on_card();
+    show.click_slide(cx, MAP_X + in_box.0 as f32, MAP_Y + in_box.1 as f32);
+    assert_eq!(state(&show, &source, cx).highlight, vec![(0, 0)]);
+    // Each window's frame drawn meanwhile, from the scene unlit, and its panel, have come.
+    let meanwhile = until_still_clock(cx, &windows, 30, |cx| {
+        map_view::scenes_asked_for_tests().len() >= asked + windows.len()
+            && !cx.read(|cx| canvas.read(cx).map_waiting_for_tests())
+            && cx.read(|cx| canvas.read(cx).map_pictures()[0].1.is_some())
+    });
+    assert!(meanwhile, "the lit scene is asked for, and the frame meanwhile and the panel have come");
+    // Built and put on the card, its frame is held back as a slow computer would draw it.
+    map_view::hold_frames_for_tests(true);
+    map_view::hold_builds_for_tests(false);
+    let built = until_still_clock(cx, &windows, 30, |_| model_view::models_put_on_card() >= put + windows.len());
+    assert!(built, "the lit scenes are put on the card");
+    render(cx, windows[0]);
+    let drawing = cx.read(|cx| canvas.read(cx).maps_want_frames());
+    map_view::hold_frames_for_tests(false);
+    assert!(drawing, "the window keeps drawing while the frame from the lit scene is on its way");
+}
+
+#[gpui_kit::test]
 fn clicking_the_ground_finds_the_flat_feature_there(cx: &mut TestAppContext) {
     let Some(_alone) = alone("clicking_the_ground_finds_the_flat_feature_there") else { return };
     let (typing, show) = rehearse_block(cx, &block_talk("tilt=\"45\" turn=\"10\""));
