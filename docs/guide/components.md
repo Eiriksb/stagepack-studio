@@ -18,7 +18,7 @@ You don't need to know Rust well. If you have written a function in any language
 A talk is a folder with `slides.md` in it. To start one, choose a template on the app's start screen, or *New presentation…* in the File menu, and save it with *Save As* as a talk folder; or make the folder and `slides.md` yourself. Put each component in its own file in a folder called `components`, next to `slides.md`. Pictures, videos, 3D models, terminal recordings and data files go in a folder called `assets`. The example talk has:
 
 - `slides.md`, the slides.
-- `components/score.rs`, `components/callout.rs` and the other examples.
+- `components/score.rs`, `components/callout.rs` and the other examples, among them the starter set: `kicker.rs`, `chip.rs`, `card.rs` and `steps.rs`.
 - `assets/sales.csv`, the data for its charts.
 
 The file's name can have only letters, digits, `_` and `-`, and must end in `.rs`. After building, the app puts what it built in a folder called `build`. That folder travels with the talk, so someone who only opens or presents it never needs a compiler.
@@ -69,7 +69,7 @@ The app knows the type of each argument, so a form for the tag can show a field 
 | `u32` or `i32` | A whole number (`i32` can be negative) | Number box | `0` |
 | `f32` | A number with a fraction | Number box | `0.0` |
 | `bool` | `true` or `false` | Checkbox | `false` |
-| `Color` | `#rgb`, `#rrggbb`, or a name such as `red` | Colour picker | Black |
+| `Color` | `#rgb`, `#rrggbb`, a name such as `red`, or one of the talk's colour names, such as `muted` (see [The talk's colours](#the-talks-colours)) | Colour picker | Black |
 | `PictureFile` | The path of a picture in the talk | File picker for pictures | Empty path |
 | `DataFile` | The path of a CSV file in the talk | File picker for CSV files | Empty path |
 | `Option<String>`, or `Option` of any type above | A value that can be left out | The same field, marked optional | `None`, which means "not given", when the attribute is left out. A value that is there but wrong gives that type's usual fallback, such as `Some(0)` for `Option<u32>` |
@@ -106,11 +106,15 @@ These make elements:
 - `canvas(width, height, items)`: an area where you place each thing yourself. See [Placing things by hand](#placing-things-by-hand).
 - `problem("what's wrong")`: a labelled box saying what's wrong, in place of what you meant to draw.
 - `Element::Empty`: nothing at all.
+- `Element::from(children)`: the content between the tags, and `children.items()`: each item of the list written there. See [Styling the words between the tags](#styling-the-words-between-the-tags).
 
 These change an element, written after it with a dot:
 
 - `.size(48.0)`: the size of text or an icon.
 - `.bold()`: bold text.
+- `.weight(600)`: how heavy text is, from 100 (thin) to 900 (black). 400 is the usual weight and 700 is bold. The app draws 400, 500, 600 and 700, and any other weight as the nearest of those.
+- `.caps()`: text drawn in capitals. What's written stays as it is: only the drawing changes.
+- `.spacing(0.16)`: room added after each letter, as a share of the text's size, so `0.16` is 16% of it. From `-0.5` to `2.0`.
 - `.fill(colour)`: the colour of text or an icon, or the inside of a shape or path.
 - `.outline(colour)`: a line around a shape.
 - `.stroke(colour, width)`: the line along a path.
@@ -121,7 +125,9 @@ These change an element, written after it with a dot:
 
 Build elements with these, rather than by writing out an `Element`'s fields: a later version of the toolkit can add fields, and code that names them all would stop compiling.
 
-`row![a, b, c]` puts elements side by side, and `col![a, b, c]` puts them one under the other.
+`row![a, b, c]` puts elements side by side, and `col![a, b, c]` puts them one under the other. When you don't know how many there will be, put them in a list and use `toolkit::stack(false, list)` for a column, or `toolkit::stack(true, list)` for a row, as [`Steps`](#styling-the-words-between-the-tags) does.
+
+`.size`, `.bold`, `.fill`, `.weight`, `.caps` and `.spacing` also work on a row, a column, the content between the tags or one item of it. Then they set the look of all the text inside, where that text doesn't set its own.
 
 Numbers that are sizes are written with a fraction, as `48.0`, not `48`, because they are `f32`.
 
@@ -151,9 +157,104 @@ What's written between the tags goes **below the title**.
 </Callout>
 ```
 
-`ctx` is the **context**: what the component can find out about where and when it's drawn. `ctx.theme()` gives the talk's colours: `background`, `text` and `accent`. Using them, rather than colours of your own, makes the component fit any theme. `let accent = ...;` gives a value a name, to use below.
+`ctx` is the **context**: what the component can find out about where and when it's drawn. `ctx.theme()` gives the talk's colours: `background`, `text` and `accent`. `ctx.colour("muted")` gives any of the talk's colours by its name: see [The talk's colours](#the-talks-colours). Using them, rather than colours of your own, makes the component fit any theme. `let accent = ...;` gives a value a name, to use below.
 
 `ctx` also has `ctx.width()`, the width of the box the tag sits in, `ctx.height()`, its height, or 0 if it grows with what's in it, and `ctx.slide_width()` and `ctx.slide_height()`.
+
+### The talk's colours
+
+A talk can name colours of its own in its first slide's settings, as `color.muted: #a3aab4`. A name is lower-case letters, digits and `-`, starting with a letter, and not one of the names that are always read, such as `red`. `ctx.colour("muted")` gives the colour of that name. A name the talk doesn't set still gives a colour:
+
+- `background`, `text` and `accent` are the theme's;
+- `muted` is the text colour, 65% of the way from the background;
+- `panel` is the background, 4% lighter on a dark slide and 4% darker on a light one;
+- `ok` is green, `warn` orange and `no` red;
+- any other name is the accent.
+
+The app's templates set `muted`, `panel`, `ok`, `warn` and `no` to colours that suit them. `a.mix(b, 0.12)` is the colour 12% of the way from `b` to `a`, as the starter set's `Card` makes its faint edge.
+
+A `Color` argument can be given a name too, as `colour="muted"`, and the component gets the colour it names. In the form, a swatch of one of the talk's named colours writes its name, so changing the colour in the settings changes it everywhere it's used.
+
+## Styling the words between the tags
+
+The four components of the **starter set** are made for this. `Kicker` is the short line above a title, in small spaced capitals. This is `components/kicker.rs`:
+
+```rust
+use toolkit::prelude::*;
+
+/// A short line above a title, such as "Part two": its words in small, spaced capitals in the
+/// talk's `muted` colour, after a small square in its accent colour.
+#[component]
+fn Kicker(children: Children, ctx: &Ctx) -> Element {
+    // A 10-unit square with slightly rounded corners.
+    let square = shape(ShapeKind::Rounded, 10.0, 10.0).fill(ctx.colour("accent")).radius(2.0);
+    // A line of 24-unit words is 30 units high, so 10 down puts the square level with them.
+    let marker = canvas(10.0, 30.0, vec![at(0.0, 10.0, square)]);
+    // The words between the tags, 24 units high, semibold, in capitals, spaced 0.16 of their size.
+    let words = Element::from(children).size(24.0).weight(600).caps().spacing(0.16).fill(ctx.colour("muted"));
+    row![marker, words].gap(12.0)
+}
+```
+
+`Element::from(children)` is the content between the tags as an element, the same as `children.into()`. The modifiers after it set how its words are drawn: they become an `Element::Styled` around the content. Words that set their own look keep it: `**bold**` written between the tags stays bold, and a `<Text>` there keeps its own colour and size. On the slide the words are typed as any others, and `slides.md` keeps them as they were typed, not in capitals:
+
+```markdown
+<Kicker>
+
+The starter set
+
+</Kicker>
+```
+
+To put a kicker above the slide's title, write `<Region name="title" />` before the kicker, so that it and the heading after it both go in the title's place, and the main region's marker, such as `<Region name="body" />`, after the heading, for the rest. A kicker always starts at the left, so it suits a title aligned at the left: on a `title` slide, write `region.title: align=left` in the slide's settings.
+
+`Steps` puts a numbered circle before each item of a list. `children.items()` gives one element for each item, first to last. This is `components/steps.rs`:
+
+```rust
+use toolkit::prelude::*;
+
+/// The items of the list between the tags, one under the other, each after a circle holding
+/// its number.
+#[component]
+fn Steps(children: Children, ctx: &Ctx) -> Element {
+    let mut rows = Vec::new();
+    // `items()` gives one element for each item of the list, first to last, and `(1..)` counts
+    // them from 1.
+    for (n, item) in (1..).zip(children.items()) {
+        rows.push(row![number(n, ctx), item].gap(20.0));
+    }
+    // A column made from a list, for when you don't know how many there will be.
+    toolkit::stack(false, rows).gap(16.0)
+}
+
+/// `n` in the slide's background colour, on a 44-unit circle in its accent colour.
+fn number(n: u32, ctx: &Ctx) -> Element {
+    let digits = text(n.to_string()).size(22.0).weight(700).fill(ctx.colour("background"));
+    shape(ShapeKind::Ellipse, 44.0, 44.0).fill(ctx.colour("accent")).child(digits)
+}
+```
+
+On a slide:
+
+```markdown
+<Steps>
+
+- A kicker above the title
+- A card around some words
+- A chip for how things stand
+
+</Steps>
+```
+
+What `items()` gives depends on what's between the tags:
+
+- **One list:** one element for each of its items. An item's own nested list, picture or bold words stay in it.
+- **Anything else,** such as a paragraph, or two lists: one element holding all of it.
+- **Nothing:** no elements.
+
+Each item, like the content as a whole, can be placed once. Placing one item twice, or both `children.into()` and an item, shows *A component places the tag's content more than once* in its place. An item past the last is nothing.
+
+The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, which `.outline` doesn't offer, so each has a small function that sets the shape's `outline_width` itself.
 
 ## Changing with clicks: `ctx.steps`
 
@@ -421,7 +522,9 @@ The function goes on to draw the number and the plus, shown under [Placing thing
 - **The usual limits apply to every drawing:** 250 ms, 64 MiB of memory and 4 MiB of answer. A component that fails under events, by running out of time, trapping or giving back bad state, shows its problem, and the show moves on.
 - **A click on a part that is interactive goes to the component, and the show doesn't advance.** Everywhere else a click advances as usual, and the keys always move the show.
 - **In the editor,** select the component and press *Try* (or Space) to click it in place; selecting something else stops it.
-- **A component without `#[component(interactive)]` stays as it was.** It gets no events and no state, and it still runs in older apps. An interactive one needs an app that knows interface version 2.
+- **A component without `#[component(interactive)]` stays as it was.** It gets no events and no state.
+
+Every component this app builds is marked interface version 3, interactive or not, as it can use the text styles and named colours above. An older app shows *built by a newer version of this app* for it, until it is built again there. Components built by older apps keep working here.
 
 ## What a component can't do, and why
 

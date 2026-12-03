@@ -54,6 +54,44 @@ What's written between the tags goes **below the title**.
 <Button label="Reset" do="reset" on="count" look="secondary" x="1060" y="620" w="300" h="96" />
 
 ---
+layout: two-columns
+---
+
+<Region name="title" />
+
+<Kicker>
+
+The starter set
+
+</Kicker>
+
+# Four small pieces
+
+<Region name="left" />
+
+<Card>
+
+**A card**, with a chip in it
+
+<Chip kind="ok">
+
+Ready
+
+</Chip>
+
+</Card>
+
+<Region name="right" />
+
+<Steps>
+
+- A kicker above the title
+- A card around some words
+- A chip for how things stand
+
+</Steps>
+
+---
 
 # The same data, as a chart
 

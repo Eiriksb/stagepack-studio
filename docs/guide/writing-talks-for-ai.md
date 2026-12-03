@@ -48,6 +48,8 @@ A paragraph of **bold** and *italic* words.
 
 A heading, paragraphs and lists go into the slide's layout, in its main region. A slide with no layout is `content`.
 
+Words in a paragraph can be given a look of their own with `<Text>`, as in `Done <Text color="ok" weight="600">on time</Text>.` Its settings are `color` (a colour, or one of the talk's colour names below), `size` (a whole number), `bold`, `italic`, `underline` and `caps` (`true` or `false`; `caps` draws the words in capitals and leaves them as written), `weight` (a whole number from 100 to 900: 400 is the usual weight, 600 semibold and 700 bold) and `spacing` (room after each letter as a share of the size, from -0.5 to 2, such as `0.16`).
+
 ### The settings block
 
 A slide may begin with a block of settings, one `key: value` per line between two `---` lines. A line of the form `key: value` between two `---` lines is read as settings, whatever its words, and is not drawn. Don't start a slide with a `---` line and then a line like `Note: x`. The first block opens the file, and the slide's text follows the second `---`. Later, the `---` that ends the last slide opens the next slide's block. The first slide's block also sets the talk:
@@ -73,7 +75,11 @@ transition: fade
 # A new part
 ```
 
-The talk's settings, in the first slide's block: `title`, `color.background`, `color.text`, `color.accent` (all colours are `#rrggbb`), `font` and `font.mono` (a font the talk carries in `fonts/`). The slide's settings: `layout`, `transition` (`none`, `fade` or `push`) and `hidden: true` (the slide stays in the text, but is left out of the show and the exports). `describe` lists them all.
+The talk's settings, in the first slide's block: `title`, `color.background`, `color.text`, `color.accent` (all colours are `#rrggbb`), `color.NAME` (a colour of the talk's own, below), `font` and `font.mono` (a font the talk carries in `fonts/`). The slide's settings: `layout`, `transition` (`none`, `fade` or `push`) and `hidden: true` (the slide stays in the text, but is left out of the show and the exports). `describe` lists them all.
+
+### Named colours
+
+The first slide's block can name colours, one per line, as `color.muted: #a3aab4`. A name is lower-case letters, digits and `-`, starting with a letter, and not one of the colour words always read (`black`, `white`, `red`, `green`, `blue`, `yellow`, `orange`, `purple`, `gray`). Anywhere a colour is written (a tag's colour setting, `<Text color>`, a component's colour setting) the name can be written instead, as `fill="muted"`, and changing the one line changes every use. `muted`, `panel`, `ok`, `warn` and `no` have colours of their own until the talk sets them: the text faded towards the background, the background a little lighter or darker, green, orange and red. `background`, `text` and `accent` name the theme's colours. A name that is neither set nor one of these is a problem `check` reports, and it draws no colour. Prefer names to fixed colours, so the talk keeps to its palette.
 
 ### Layouts and regions
 

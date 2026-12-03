@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use slides_components::{check_source, compile, Bundle, WasmComponent};
-use toolkit::{asset_path_allowed, CtxData, Element, RenderInput, RenderOutput, Theme};
+use toolkit::{asset_path_allowed, Color, CtxData, Element, RenderInput, RenderOutput, ShapeKind, Theme};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -28,20 +28,26 @@ fn examples() -> Vec<(String, String)> {
     found
 }
 
-/// An example's file, its tag, and the attributes it's drawn with.
+/// An example's file, its tag, the attributes it's drawn with, and how many items the list
+/// between its tags has.
 struct Case {
     file: &'static str,
     tag: &'static str,
     attrs: &'static [(&'static str, &'static str)],
+    items: u32,
 }
 
-const CASES: [Case; 6] = [
-    Case { file: "bars.rs", tag: "Bars", attrs: &[("data", "assets/sales.csv")] },
-    Case { file: "callout.rs", tag: "Callout", attrs: &[("title", "Remember")] },
-    Case { file: "clock.rs", tag: "Clock", attrs: &[("size", "240")] },
-    Case { file: "counter.rs", tag: "Counter", attrs: &[] },
-    Case { file: "reveal.rs", tag: "Reveal", attrs: &[("first", "One"), ("second", "Two"), ("third", "Three")] },
-    Case { file: "score.rs", tag: "Score", attrs: &[("team", "Oslo"), ("points", "3"), ("colour", "#2563eb")] },
+const CASES: [Case; 10] = [
+    Case { file: "bars.rs", tag: "Bars", attrs: &[("data", "assets/sales.csv")], items: 0 },
+    Case { file: "callout.rs", tag: "Callout", attrs: &[("title", "Remember")], items: 0 },
+    Case { file: "card.rs", tag: "Card", attrs: &[], items: 0 },
+    Case { file: "chip.rs", tag: "Chip", attrs: &[("kind", "warn")], items: 0 },
+    Case { file: "clock.rs", tag: "Clock", attrs: &[("size", "240")], items: 0 },
+    Case { file: "counter.rs", tag: "Counter", attrs: &[], items: 0 },
+    Case { file: "kicker.rs", tag: "Kicker", attrs: &[], items: 0 },
+    Case { file: "reveal.rs", tag: "Reveal", attrs: &[("first", "One"), ("second", "Two"), ("third", "Three")], items: 0 },
+    Case { file: "score.rs", tag: "Score", attrs: &[("team", "Oslo"), ("points", "3"), ("colour", "#2563eb")], items: 0 },
+    Case { file: "steps.rs", tag: "Steps", attrs: &[], items: 4 },
 ];
 
 #[test]
@@ -112,9 +118,10 @@ fn bundle() -> Bundle {
     Bundle::find().expect("STUDIO_BUNDLE should name a bundle made by scripts/make-bundle.sh")
 }
 
-fn render(component: &WasmComponent, attrs: &[(&str, &str)], click_step: u32, time: f32) -> RenderOutput {
-    let props: BTreeMap<String, String> = attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-    let ctx = CtxData::new(click_step, time, 1920.0, 1080.0, 1600.0, 0.0, Theme::default());
+fn render(component: &WasmComponent, case: &Case, click_step: u32, time: f32) -> RenderOutput {
+    let props: BTreeMap<String, String> = case.attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let mut ctx = CtxData::new(click_step, time, 1920.0, 1080.0, 1600.0, 0.0, Theme::default());
+    ctx.items = case.items;
     let assets = talk();
     let read = Rc::new(move |path: &str| asset_path_allowed(path).then(|| std::fs::read(assets.join(path)).ok()).flatten());
     component.render(&RenderInput::new(props, ctx), read).unwrap()
@@ -127,7 +134,58 @@ fn has_problem(element: &Element) -> bool {
         Element::Stack { children, .. } => children.iter().any(has_problem),
         Element::Shape { child, .. } => child.as_deref().is_some_and(has_problem),
         Element::Canvas { items, .. } => items.iter().any(|item| has_problem(&item.element)),
+        Element::Styled { child, .. } | Element::Hit { child, .. } => has_problem(child),
         _ => false,
+    }
+}
+
+/// Every element in `element`, itself first, then what it holds, first to last.
+fn every(element: &Element) -> Vec<&Element> {
+    let mut found = vec![element];
+    match element {
+        Element::Stack { children, .. } => children.iter().for_each(|child| found.extend(every(child))),
+        Element::Shape { child: Some(child), .. } | Element::Styled { child, .. } | Element::Hit { child, .. } => found.extend(every(child)),
+        Element::Canvas { items, .. } => items.iter().for_each(|item| found.extend(every(&item.element))),
+        _ => {}
+    }
+    found
+}
+
+/// What the starter set's elements must be, under the default theme.
+fn check_starter(tag: &str, element: &Element) {
+    let all = every(element);
+    match tag {
+        "Kicker" => assert!(
+            all.iter().any(|element| matches!(element, Element::Styled { style, child }
+                if style.caps && style.weight == Some(600) && style.spacing == Some(0.16) && **child == Element::Children)),
+            "{element:?}"
+        ),
+        "Chip" => assert!(
+            all.iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Rounded, radius, outline, .. }
+                if *radius == 999.0 && *outline == Color::parse("#ea580c"))),
+            "{element:?}"
+        ),
+        "Card" => {
+            let panel = Theme::default().colour("panel");
+            assert!(all.iter().any(|element| matches!(element, Element::Shape { fill, .. } if *fill == Some(panel))), "{element:?}");
+        }
+        "Steps" => {
+            // Each circle's number, then the item it goes before, in the order they're drawn.
+            let order: Vec<String> = all
+                .iter()
+                .filter_map(|element| match element {
+                    Element::Shape { kind: ShapeKind::Ellipse, child: Some(child), .. } => every(child).iter().find_map(|inside| match inside {
+                        Element::Text { text, .. } => Some(format!("circle {text}")),
+                        _ => None,
+                    }),
+                    Element::Item { index } => Some(format!("item {index}")),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<String> = (0..4).flat_map(|index| [format!("circle {}", index + 1), format!("item {index}")]).collect();
+            assert_eq!(order, expected, "{element:?}");
+        }
+        _ => {}
     }
 }
 
@@ -140,19 +198,24 @@ fn every_example_builds_and_runs() {
         let component = WasmComponent::load(&wasm).unwrap_or_else(|error| panic!("{file}: {error}"));
         assert_eq!(component.schema().name, case.tag);
 
-        let output = render(&component, case.attrs, 1, 15.0);
+        let output = render(&component, case, 1, 15.0);
         assert!(!has_problem(&output.element), "{file}: {:?}", output.element);
         assert_ne!(output.element, Element::Empty, "{file}");
         match case.tag {
             "Reveal" => {
                 assert_eq!(output.steps, 3);
-                assert_ne!(render(&component, case.attrs, 0, 0.0).element, render(&component, case.attrs, 3, 0.0).element);
+                assert_ne!(render(&component, case, 0, 0.0).element, render(&component, case, 3, 0.0).element);
             }
             "Clock" => {
                 assert!(output.animated);
-                assert_ne!(render(&component, case.attrs, 0, 0.0).element, output.element);
+                assert_ne!(render(&component, case, 0, 0.0).element, output.element);
             }
             "Callout" => assert!(component.schema().children),
+            "Kicker" | "Chip" | "Card" | "Steps" => {
+                assert!(component.schema().children, "{file}");
+                assert!(!output.stepped && !output.animated, "{file}");
+                check_starter(case.tag, &output.element);
+            }
             _ => assert!(!output.stepped && !output.animated, "{file}"),
         }
     }

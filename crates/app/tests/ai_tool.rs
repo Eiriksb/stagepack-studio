@@ -3,6 +3,9 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/starter.rs"]
+mod starter;
+
 /// Runs the program with `args`, its folders for data, cache and settings inside `home`, and no
 /// display to open a window on.
 fn run(args: &[&str], home: &Path) -> Output {
@@ -961,5 +964,19 @@ fn check_names_a_colour_it_cant_read() {
     // Once the talk sets the colour, the name is one it knows.
     std::fs::write(talk.join("slides.md"), "---\ncolor.brand: #112233\n---\n\n# Colours\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"brand\" outline=\"panel\" />\n").unwrap();
     let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(text(&output.stdout), "No problems found.\n");
+}
+
+#[test]
+fn the_starter_talk_checks_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = starter::starter_talk(dir.path());
+    if !starter::bundled() {
+        eprintln!("skipping the starter talk: no compiler bundle (set STUDIO_BUNDLE)");
+        return;
+    }
+    starter::always_build(dir.path(), &talk);
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(text(&output.stdout), "No problems found.\n");
 }
