@@ -955,12 +955,14 @@ fn model_span(span: JsonSpan) -> Option<Span> {
 }
 
 /// Whether `color` is one a pasted span may have: one the talk's text takes, written as the app
-/// writes it or as a talk can: `#rgb` or `#rrggbb` in ASCII hex digits, or one of the names
-/// `black`, `white`, `red`, `green`, `blue`, `yellow`, `orange`, `purple` and `gray`, exactly.
+/// writes it or as a talk can: `#rgb` or `#rrggbb` in ASCII hex digits, one of the names
+/// `black`, `white`, `red`, `green`, `blue`, `yellow`, `orange`, `purple` and `gray`, exactly, or
+/// a name a talk can give a colour (`toolkit::is_colour_name`: lower-case ASCII letters, digits
+/// and `-`, so nothing in it can break out of where it's written).
 pub fn color_allowed(color: &str) -> bool {
     match color.strip_prefix('#') {
         Some(hex) => matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        None => NAMED_COLORS.contains(&color),
+        None => NAMED_COLORS.contains(&color) || toolkit::is_colour_name(color),
     }
 }
 

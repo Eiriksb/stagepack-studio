@@ -605,3 +605,33 @@ fn touching_marks_extra_cells_and_alt_text() {
     assert!(body.contains("Use v&#45;drag here."), "{body}");
     assert_eq!(report.notices, vec![notice(1, NoticeKind::LeftOut, "A table row has more cells than its header, and a Markdown table shows only as many, so the rest were left out.")]);
 }
+
+#[test]
+fn named_colours_are_written_as_the_talk_resolves_them() {
+    let mut source = String::from("---\nlayout: blank\ncolor.accent: #f59e0b\ncolor.brand: #7c3aed\n---\n\n");
+    source += "<Box x=\"100\" y=\"100\" w=\"400\" h=\"200\" fill=\"muted\" outline=\"panel\">\n\nIn a box.\n\n</Box>\n\n";
+    source += "<Text x=\"600\" y=\"100\" color=\"accent\">\n\nAccent words.\n\n</Text>\n\n";
+    source += "Some <Text color=\"brand\" underline>branded</Text> words.\n\n";
+    source += "<Shape kind=\"rect\" x=\"100\" y=\"600\" w=\"200\" h=\"100\" fill=\"ok\" />\n\n";
+    source += "<Box x=\"600\" y=\"600\" w=\"200\" h=\"100\" fill=\"mutd\">\n\nMisspelt.\n\n</Box>\n";
+    let (bundle, report) = export_with(&source, Vec::new());
+    let markdown = slides_md(&bundle);
+    // muted is the text over the background at 65%; panel is the white background darkened by 4%.
+    assert!(markdown.contains("background:#6d7480"), "{markdown}");
+    assert!(markdown.contains("solid #f5f5f5"), "{markdown}");
+    assert!(markdown.contains("color:#f59e0b"), "{markdown}");
+    assert!(markdown.contains("color:#7c3aed"), "{markdown}");
+    assert!(markdown.contains("#16a34a"), "{markdown}");
+    assert!(!markdown.contains("mutd"), "{markdown}");
+    assert_eq!(report.notices, vec![notice(1, NoticeKind::Approximation, "The colour mutd isn't a colour or one of the talk's colour names, so it was left out.")]);
+}
+
+#[test]
+fn a_text_style_slidev_cant_show_is_a_notice() {
+    let source = "---\nlayout: blank\n---\n\nSome <Text weight=\"600\" caps>heavy</Text> words.\n";
+    let (_, report) = export_with(source, Vec::new());
+    assert_eq!(
+        report.notices,
+        vec![notice(1, NoticeKind::Approximation, "Text with a weight, capitals or letter spacing is shown in Slidev without them.")]
+    );
+}

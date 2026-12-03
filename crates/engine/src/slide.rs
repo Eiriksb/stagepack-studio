@@ -154,7 +154,8 @@ const COLOUR_ATTRS: [(&str, &str); 8] =
     [("Box", "fill"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
-/// first slide, each `color.<name>` setting that isn't a colour; then, in the order written, each
+/// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and
+/// each that isn't a colour; then, in the order written, each
 /// colour of a tag, a `<Text>`, a span, and of each of a component's colour arguments, which
 /// `colour_args` holds by its tag's name.
 pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -162,7 +163,11 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
     let mut problems = Vec::new();
     if index == 0 {
         for entry in slide.settings.iter().flat_map(|settings| &settings.entries) {
-            if entry.key.strip_prefix("color.").is_some_and(|name| !name.is_empty()) && Color::parse(&entry.value).is_none() {
+            let Some(name) = entry.key.strip_prefix("color.").filter(|name| !name.is_empty()) else { continue };
+            if !THEMES_OWN.contains(&name) && !toolkit::is_colour_name(name) {
+                problems.push(format!("{} isn't a colour name; use lower-case letters, digits and -.", entry.key));
+            }
+            if Color::parse(&entry.value).is_none() {
                 problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb.", entry.key, entry.value));
             }
         }

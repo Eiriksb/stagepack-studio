@@ -968,6 +968,22 @@ fn check_names_a_colour_it_cant_read() {
 }
 
 #[test]
+fn check_names_a_colour_key_that_isnt_a_colour_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("keys");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "---\ncolor.Brand: #112233\ncolor.red: #ff0000\ncolor.accent: #2563eb\ncolor.brand-2: #445566\n---\n\n# Keys\n\n---\ncolor.Other: #000000\n---\n\n# Not the first\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: color.Brand isn't a colour name; use lower-case letters, digits and -.\n"), "{printed}");
+    assert!(printed.contains("Slide 1: color.red isn't a colour name; use lower-case letters, digits and -.\n"), "{printed}");
+    assert!(!printed.contains("color.accent") && !printed.contains("color.brand-2") && !printed.contains("color.Other"), "{printed}");
+    assert_eq!(printed.lines().last(), Some("2 problems on 1 slide."), "{printed}");
+}
+
+#[test]
 fn the_starter_talk_checks_clean() {
     let dir = tempfile::tempdir().unwrap();
     let talk = starter::starter_talk(dir.path());

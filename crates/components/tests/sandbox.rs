@@ -435,6 +435,10 @@ fn a_v1_module_still_runs() {
 
     let mut input = input();
     input.props = [("team", "Oslo"), ("points", "3"), ("colour", "green")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    // What a version 1 build never knew of, named colours and the items between the tags, is
+    // in what it's given and changes nothing it draws.
+    input.ctx.theme.colours = vec![("muted".to_string(), Color::rgb(0xa3, 0xaa, 0xb4)), ("brand".to_string(), Color::rgb(0x7c, 0x3a, 0xed))];
+    input.ctx.items = 3;
     let output = component.render(&input, no_assets()).unwrap();
     let green = Color::rgb(0, 128, 0);
     let points = Element::Text { text: "3".into(), size: Some(40.0), bold: true, color: None, weight: None, caps: false, spacing: None };

@@ -204,12 +204,38 @@ enum RegionClick {
 }
 
 /// The talk's look, from its first slide's settings, with the engine's defaults.
+#[derive(Clone)]
 struct Theme {
     background: String,
     text: String,
     accent: String,
     font: String,
     mono: String,
+    /// The talk's colours as the engine holds them, for the names a tag or a span writes.
+    look: toolkit::Theme,
+}
+
+/// The names that are a colour in every talk, as `slides_engine::slide::OWN_COLOUR_NAMES`
+/// holds them: each has the colour `toolkit::Theme::colour` falls back to.
+const OWN_COLOUR_NAMES: [&str; 8] = ["muted", "panel", "ok", "warn", "no", "background", "text", "accent"];
+/// The talk colours the theme has fields for, not a name of the talk's own.
+const THEMES_OWN: [&str; 3] = ["background", "text", "accent"];
+
+impl Theme {
+    /// The colour `value` names, written `#rrggbb`, as the engine's `resolve_colour` reads it:
+    /// `#rgb`, `#rrggbb` or a colour name that's always read; then a name the talk sets; then
+    /// one of [`OWN_COLOUR_NAMES`]. Anything else is no colour.
+    fn resolve(&self, value: &str) -> Option<String> {
+        if let Some(hex) = colour(value) {
+            return Some(hex);
+        }
+        let name = value.trim();
+        let known = self.look.colours.iter().any(|(named, _)| named == name) || OWN_COLOUR_NAMES.contains(&name);
+        known.then(|| {
+            let colour = self.look.colour(name);
+            format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
+        })
+    }
 }
 
 /// A colour as the engine reads it, written `#rrggbb`. One it can't read is absent.
@@ -424,13 +450,26 @@ fn talk_theme(talk: &Talk) -> Theme {
     let get = |key: &str| settings.and_then(|settings| settings.get(key));
     let colour_or = |key: &str, default: &str| get(key).and_then(colour).unwrap_or_else(|| default.to_string());
     let font_or = |key: &str, default: &str| get(key).filter(|font| !font.is_empty()).unwrap_or(default).to_string();
-    Theme {
-        background: colour_or("color.background", "#ffffff"),
-        text: colour_or("color.text", "#1e293b"),
-        accent: colour_or("color.accent", "#2563eb"),
-        font: font_or("font", "Inter"),
-        mono: font_or("font.mono", "JetBrains Mono"),
+    let background = colour_or("color.background", "#ffffff");
+    let text = colour_or("color.text", "#1e293b");
+    let accent = colour_or("color.accent", "#2563eb");
+    // As the engine's `talk_theme` reads them.
+    let mut look = toolkit::Theme::default();
+    for (field, value) in [(&mut look.background, &background), (&mut look.text, &text), (&mut look.accent, &accent)] {
+        if let Some(parsed) = toolkit::Color::parse(value) {
+            *field = parsed;
+        }
     }
+    for entry in settings.iter().flat_map(|settings| &settings.entries) {
+        let Some(name) = entry.key.strip_prefix("color.") else { continue };
+        if THEMES_OWN.contains(&name) || !toolkit::is_colour_name(name) || look.colours.iter().any(|(named, _)| named == name) {
+            continue;
+        }
+        if let Some(parsed) = toolkit::Color::parse(&entry.value) {
+            look.colours.push((name.to_string(), parsed));
+        }
+    }
+    Theme { background, text, accent, font: font_or("font", "Inter"), mono: font_or("font.mono", "JetBrains Mono"), look }
 }
 
 fn layout_of(slide: &Slide) -> Result<&'static Layout, String> {
@@ -556,6 +595,23 @@ impl<'a> Exporter<'a> {
             self.notices.push(Notice { slide, kind, text });
         } else {
             self.dropped += 1;
+        }
+    }
+
+    /// The colour `value` names, written `#rrggbb`, or `None` with a notice if it names none.
+    fn colour(&mut self, value: Option<&str>) -> Option<String> {
+        let value = value?;
+        let resolved = self.theme.resolve(value);
+        if resolved.is_none() && !value.trim().is_empty() {
+            self.notice(NoticeKind::Approximation, format!("The colour {} isn't a colour or one of the talk's colour names, so it was left out.", shortened(value.trim(), 80)));
+        }
+        resolved
+    }
+
+    /// A notice if `style` has a weight, capitals or letter spacing, which Slidev isn't given.
+    fn text_style(&mut self, style: &Style) {
+        if style.weight.is_some() || style.caps || style.spacing.is_some() {
+            self.notice(NoticeKind::Approximation, "Text with a weight, capitals or letter spacing is shown in Slidev without them.".to_string());
         }
     }
 
@@ -968,7 +1024,8 @@ impl<'a> Exporter<'a> {
                 pieces.push((piece, &span.style, index > 0));
             }
         }
-        let marked = |style: &Style| (style.bold || style.italic) && !(style.color.as_deref().and_then(colour).is_some() || style.size.is_some() || style.underline);
+        let theme = self.theme.clone();
+        let marked = |style: &Style| (style.bold || style.italic) && !(style.color.as_deref().and_then(|color| theme.resolve(color)).is_some() || style.size.is_some() || style.underline);
         let ends_blank = |text: &str| text.is_empty() || text.ends_with([' ', '\t']);
         let starts_blank = |text: &str| text.is_empty() || text.starts_with([' ', '\t']);
         let mut out = String::new();
@@ -997,7 +1054,9 @@ impl<'a> Exporter<'a> {
             // Only white space, which reads as one space, or as none at the start of a line.
             return if line_start { String::new() } else { " ".to_string() };
         }
-        let styled = style.color.as_deref().and_then(colour).is_some() || style.size.is_some() || style.underline;
+        self.text_style(style);
+        let color = self.colour(style.color.as_deref());
+        let styled = color.is_some() || style.size.is_some() || style.underline;
         let mut inner = if style.code {
             code_span(core, in_table)
         } else {
@@ -1005,7 +1064,7 @@ impl<'a> Exporter<'a> {
         };
         if styled {
             let mut css = Vec::new();
-            css.extend(style.color.as_deref().and_then(colour).map(|color| format!("color:{color}")));
+            css.extend(color.map(|color| format!("color:{color}")));
             css.extend(style.size.map(|size| format!("font-size:{size}px")));
             if style.bold {
                 css.push("font-weight:bold".into());
@@ -1063,8 +1122,8 @@ impl<'a> Exporter<'a> {
         let turned = place.rotate.is_some_and(|rotate| rotate != 0.0);
         match tag.name.as_str() {
             "Box" => {
-                let fill = tag.attr("fill").and_then(colour);
-                let outline = tag.attr("outline").and_then(colour);
+                let fill = self.colour(tag.attr("fill"));
+                let outline = self.colour(tag.attr("outline"));
                 let mut outline_width = number(tag.attr("outline-width")).unwrap_or(0.0).clamp(0.0, 256.0);
                 if outline.is_some() && outline_width == 0.0 {
                     outline_width = 1.0;
@@ -1090,12 +1149,12 @@ impl<'a> Exporter<'a> {
             }
             "Shape" => {
                 let kind = shapes::Kind::read(tag.attr("kind"));
-                let outline = tag.attr("outline").and_then(colour);
+                let outline = self.colour(tag.attr("outline"));
                 let mut outline_width = number(tag.attr("outline-width")).unwrap_or(0.0).clamp(0.0, 256.0);
                 if outline.is_some() && outline_width == 0.0 {
                     outline_width = 1.0;
                 }
-                let look = shapes::Look { kind, fill: tag.attr("fill").and_then(colour), outline, outline_width, text: self.theme.text.clone() };
+                let look = shapes::Look { kind, fill: self.colour(tag.attr("fill")), outline, outline_width, text: self.theme.text.clone() };
                 let (w, h) = (place.w.unwrap_or(DEFAULT_SHAPE.0), place.h.unwrap_or(DEFAULT_SHAPE.1));
                 self.arrows += usize::from(kind == shapes::Kind::Arrow);
                 let id = format!("arrow-{}", self.arrows);
@@ -1124,7 +1183,8 @@ impl<'a> Exporter<'a> {
                 for attr in &tag.attrs {
                     style.apply_text_attr(&attr.name, &attr.value);
                 }
-                css.extend(style.color.as_deref().and_then(colour).map(|color| format!("color:{color}")));
+                self.text_style(&style);
+                css.extend(self.colour(style.color.as_deref()).map(|color| format!("color:{color}")));
                 css.extend(style.size.map(|size| format!("font-size:{size}px")));
                 if style.bold {
                     css.push("font-weight:bold".into());

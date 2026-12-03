@@ -265,6 +265,21 @@ fn copied_words_paste_with_their_styles(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn copied_words_in_a_named_colour_paste_with_it(cx: &mut TestAppContext) {
+    let source = "---\ncolor.brand: #7c3aed\n---\n\n# Hello\n\nSome <Text color=\"muted\">**bold**</Text> words\n";
+    let talk = open(cx, source);
+    talk.click_text(cx, 1, pos(0, 5));
+    talk.press(cx, "shift-end");
+    talk.press(cx, "ctrl-c");
+    talk.press(cx, "end");
+    talk.press(cx, "ctrl-v");
+    let flows = talk.flows(cx, 0);
+    let spans: Vec<(&str, bool, Option<&str>)> =
+        flows[1].paras[0].spans.iter().map(|span| (span.text.as_str(), span.style.bold, span.style.color.as_deref())).collect();
+    assert_eq!(spans, [("Some ", false, None), ("bold", true, Some("muted")), (" words", false, None), ("bold", true, Some("muted")), (" words", false, None)]);
+}
+
+#[gpui_kit::test]
 fn text_from_another_program_pastes_plain(cx: &mut TestAppContext) {
     let talk = open(cx, STYLED);
     // Inside the bold word: what's pasted takes the style there, and its stars stay stars.
@@ -1057,7 +1072,7 @@ fn kind() -> impl Strategy<Value = ParaKind> {
 }
 
 fn style() -> impl Strategy<Value = Style> {
-    let color = prop_oneof![Just(None), Just(Some("#abc".to_string())), Just(Some("#00ff7f".to_string())), Just(Some("red".to_string()))];
+    let color = prop_oneof![Just(None), Just(Some("#abc".to_string())), Just(Some("#00ff7f".to_string())), Just(Some("red".to_string())), Just(Some("muted".to_string()))];
     let link = prop_oneof![Just(None), Just(Some("https://example.com/a?b=c".to_string())), Just(Some("#next".to_string())), Just(Some("mailto:a@b.c".to_string()))];
     let lettering = (prop::option::of(100u16..=900), any::<bool>(), prop::option::of(prop::sample::select(vec![-0.5f32, 0.16, 2.0])));
     (any::<[bool; 4]>(), color, prop::option::of(1u32..=512), link, lettering).prop_map(|([bold, italic, underline, code], color, size, link, (weight, caps, spacing))| Style {
@@ -1107,7 +1122,13 @@ fn colour_rule(color: &str) -> bool {
     let hex = |digits: &str| matches!(digits.len(), 3 | 6) && digits.chars().all(|c| c.is_ascii_hexdigit());
     match color.strip_prefix('#') {
         Some(digits) => hex(digits),
-        None => ["black", "white", "red", "green", "blue", "yellow", "orange", "purple", "gray"].contains(&color),
+        // A name the talk can give a colour, which those names always are.
+        None => {
+            let mut chars = color.chars();
+            chars.next().is_some_and(|first| first.is_ascii_lowercase())
+                && color.len() <= 32
+                && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        }
     }
 }
 
@@ -1125,10 +1146,10 @@ fn link_rule(link: &str) -> bool {
 
 #[test]
 fn the_colour_and_link_rules_are_exact() {
-    for color in ["#abc", "#ABCDEF", "#00ff7f", "red", "gray"] {
+    for color in ["#abc", "#ABCDEF", "#00ff7f", "red", "gray", "muted", "brand-2"] {
         assert!(clipboard::color_allowed(color), "{color}");
     }
-    for color in ["", "#ab", "#abcd", "#12345g", "Red", "grey", " red", "red;", "#fff\"", "<b>", "rgb(1,2,3)", "#ｆｆｆ"] {
+    for color in ["", "#ab", "#abcd", "#12345g", "Red", "Muted", "a b", " red", "red;", "#fff\"", "<b>", "rgb(1,2,3)", "#ｆｆｆ"] {
         assert!(!clipboard::color_allowed(color), "{color}");
     }
     for link in ["https://example.com/a?b=c", "http://x", "HTTPS://X.Y", "mailto:a@b.c", "#next", "notes/more.html", "a/b..c/d", "?q=1", "page#x:y"] {
