@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 212ca4d80fb2b58e5ea36d57a2d91a0f80474d812ba99a975649272a61a5cd7e # shrinks to width = 1, height = 6, output = [" a ", "¡", "\u{3fffe}"], w = 1.0, h = 1.0
+cc 8b9becb5d78b661c66bd181734dc515c46bf4537154e7464ebeee4c013d79e16 # shrinks to width = 43, height = 1, output = ["\u{1b}[48;5;200m", "\u{85}"], w = 743.01953, h = 331.83105

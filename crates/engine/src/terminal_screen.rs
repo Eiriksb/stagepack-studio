@@ -438,7 +438,11 @@ pub(crate) fn grid(columns: u16, rows: u16, rect: Rect) -> Option<Grid> {
         return None;
     }
     // Floored a little above, so a box made for whole rows isn't a unit short of them.
-    let (row, whole) = if fit >= 1.0 { ((fit + 1.0e-3).floor(), true) } else { (fit, false) };
+    // But not so far above that the cells reach out of the box: a wide screen's columns would add
+    // up the little extra to more than a rounding.
+    let fits = |row: f32| row * CELL_SHAPE * columns <= rect.w + 0.01 && row * rows <= rect.h + 0.01;
+    let above = (fit + 1.0e-3).floor();
+    let (row, whole) = if fit >= 1.0 { (if fits(above) { above } else { fit.floor() }, true) } else { (fit, false) };
     let cell = row * CELL_SHAPE;
     let on_unit = |at: f32| if whole { at.round() } else { at };
     Some(Grid { row, cell, left: rect.x + on_unit((rect.w - cell * columns) / 2.0), top: rect.y + on_unit((rect.h - row * rows) / 2.0), whole, rect })
