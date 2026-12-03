@@ -48,7 +48,7 @@ Components can style text as `s2m-teknisk` does, style the words written between
 
 ## The look check
 
-The owner approved the starter set's pictures on 2026-12-03 with "Looks good". The pictures were `starter-1.png` to `starter-3.png` (the three slides of `fixtures/starter`, Dark palette) and `components-slide-9.png` (the new slide of `fixtures/components`, default light theme). All were written by the ignored test `starter_look`. The choices accepted:
+The owner approved the starter set's pictures on 2026-12-03 with "Looks good". The pictures were `starter-1.png` to `starter-3.png` (the three slides of `fixtures/starter`, Dark palette) and `components-slide-9.png` (the new slide of `fixtures/components`, default light theme). The `starter-N.png` pictures were written by the ignored test `starter_look`; `components-slide-9.png` was drawn by hand with `stagepack-studio picture`. The choices accepted:
 
 - The kicker sits above the title, in the title's place, and the cover is aligned left. A kicker can't be centred (see below).
 - The chip's padding is 6 all round, as specified, so its words sit close to the rounded ends.

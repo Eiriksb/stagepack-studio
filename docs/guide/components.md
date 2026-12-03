@@ -129,6 +129,8 @@ Build elements with these, rather than by writing out an `Element`'s fields: a l
 
 `.size`, `.bold`, `.fill`, `.weight`, `.caps` and `.spacing` also work on a row, a column, the content between the tags or one item of it. Then they set the look of all the text inside, where that text doesn't set its own.
 
+On a shape or an icon, put `.fill` and `.size` before `.weight`, `.caps` and `.spacing`: written after them, they set the look of the text inside instead, so `shape(..).fill(c).weight(600)` fills the shape but `shape(..).weight(600).fill(c)` colours its words.
+
 Numbers that are sizes are written with a fraction, as `48.0`, not `48`, because they are `f32`.
 
 ## Wrapping content with `children`
