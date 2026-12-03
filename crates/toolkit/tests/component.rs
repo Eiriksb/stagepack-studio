@@ -364,3 +364,21 @@ fn colour_names_follow_the_rule() {
     }
     assert!(is_colour_name(&"a".repeat(32)));
 }
+
+#[test]
+fn layout_modifiers_reach_through_a_style() {
+    let style = TextStyle { size: Some(20.0), ..TextStyle::default() };
+    let stack = col![text("a")].size(20.0).gap(8.0);
+    assert_eq!(stack, Element::Styled { style, child: Box::new(col![text("a")].gap(8.0)) });
+    assert_eq!(stack, col![text("a")].gap(8.0).size(20.0));
+
+    let blue = Color::rgb(0, 0, 255);
+    let plain = shape(ShapeKind::Rounded, 10.0, 10.0);
+    let styled = plain.clone().caps().padding(6.0).radius(4.0).outline(blue).child(text("x"));
+    let caps = TextStyle { caps: true, ..TextStyle::default() };
+    let inner = plain.padding(6.0).radius(4.0).outline(blue).child(text("x"));
+    assert_eq!(styled, Element::Styled { style: caps, child: Box::new(inner) });
+
+    let line = path("M0 0", 1.0, 1.0);
+    assert_eq!(line.clone().weight(500).stroke(blue, 2.0), line.stroke(blue, 2.0).weight(500));
+}

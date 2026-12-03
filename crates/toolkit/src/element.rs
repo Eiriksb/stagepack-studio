@@ -233,6 +233,15 @@ impl Element {
         }
     }
 
+    /// A `Styled` element with `change` made to its child: what isn't text style reaches through
+    /// the style, so the order modifiers are written in doesn't matter.
+    fn through_style(self, change: impl FnOnce(Element) -> Element) -> Element {
+        match self {
+            Element::Styled { style, child } => Element::Styled { style, child: Box::new(change(*child)) },
+            other => change(other),
+        }
+    }
+
     /// Font size for text, edge length for an icon, and the size of the text in the tag's
     /// content, an item, a stack or a styled element. Other elements are unchanged.
     pub fn size(mut self, value: f32) -> Element {
@@ -309,6 +318,9 @@ impl Element {
 
     /// Outlines a shape; a shape with no width yet gets one of 1.
     pub fn outline(mut self, value: Color) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.outline(value));
+        }
         if let Element::Shape { outline, outline_width, .. } = &mut self {
             *outline = Some(value);
             if *outline_width == 0.0 {
@@ -320,6 +332,9 @@ impl Element {
 
     /// The line around a path. Other elements are unchanged.
     pub fn stroke(mut self, color: Color, width: f32) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.stroke(color, width));
+        }
         if let Element::Path { stroke, stroke_width, .. } = &mut self {
             *stroke = Some(color);
             *stroke_width = width;
@@ -328,6 +343,9 @@ impl Element {
     }
 
     pub fn gap(mut self, value: f32) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.gap(value));
+        }
         if let Element::Stack { gap, .. } = &mut self {
             *gap = value;
         }
@@ -336,6 +354,9 @@ impl Element {
 
     /// The space a shape keeps clear between its edge and what is inside. Other elements are unchanged.
     pub fn padding(mut self, value: f32) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.padding(value));
+        }
         if let Element::Shape { padding, .. } = &mut self {
             *padding = value;
         }
@@ -344,6 +365,9 @@ impl Element {
 
     /// What is inside a shape. Other elements are unchanged.
     pub fn child(mut self, inside: Element) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.child(inside));
+        }
         if let Element::Shape { child, .. } = &mut self {
             *child = Some(Box::new(inside));
         }
@@ -352,6 +376,9 @@ impl Element {
 
     /// The corner radius of a `Rounded` shape or a callout. Other elements are unchanged.
     pub fn radius(mut self, value: f32) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.radius(value));
+        }
         if let Element::Shape { radius, .. } = &mut self {
             *radius = value;
         }
