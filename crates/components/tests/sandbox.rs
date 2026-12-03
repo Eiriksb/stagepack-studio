@@ -484,6 +484,8 @@ fn a_styled_wrapper_and_items_count_as_placing_the_content() {
     assert_bad_output(render(&answering(&stack(&[&styled(r#""Children""#), r#""Children""#]))));
     assert_bad_output(render(&answering(&stack(&[&item(0), &styled(r#""Children""#)]))));
     assert_bad_output(render(&answering(&stack(&[r#""Children""#, &styled(&item(0))]))));
+    // Each item once.
+    assert_bad_output(render(&answering(&stack(&[&item(1), &styled(&item(1))]))));
 }
 
 #[test]

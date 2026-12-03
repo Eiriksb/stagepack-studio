@@ -299,6 +299,50 @@ mod probe {
     pub fn Troubled() -> Element {
         problem("No data")
     }
+
+    /// The words between its tags in capitals, weight 600, size 24 and `#010203`.
+    #[component]
+    pub fn Shouted(children: Children) -> Element {
+        Element::from(children).caps().weight(600).size(24.0).fill(Color::rgb(1, 2, 3))
+    }
+
+    /// Its own words in a styled column, one of them with a size and weight of its own.
+    #[component]
+    pub fn StyledWords() -> Element {
+        col![text("plain"), text("own").size(30.0).weight(300)].size(24.0).weight(600)
+    }
+
+    /// Each item, last first, after its number.
+    #[component]
+    pub fn Countdown(children: Children) -> Element {
+        let items = children.items();
+        let rows = items.into_iter().enumerate().rev().map(|(index, item)| row![text(format!("{}", index + 1)), item]);
+        toolkit::stack(false, rows.collect())
+    }
+
+    /// How many items it has.
+    #[component]
+    pub fn Counted(children: Children) -> Element {
+        text(format!("{}", children.items().len()))
+    }
+
+    /// Places the first item twice.
+    #[component]
+    pub fn FirstTwice() -> Element {
+        col![Element::Item { index: 0 }, Element::Item { index: 0 }]
+    }
+
+    /// Places the whole content, and the first item.
+    #[component]
+    pub fn AllAndFirst(children: Children) -> Element {
+        col![children.into(), Element::Item { index: 0 }]
+    }
+
+    /// Places the tenth item, after a word.
+    #[component]
+    pub fn Tenth() -> Element {
+        col![text("before"), Element::Item { index: 9 }]
+    }
 }
 
 fn probe_registry() -> Registry {
@@ -309,6 +353,13 @@ fn probe_registry() -> Registry {
     registry.add(probe::Drawn_component());
     registry.add(probe::Written_component());
     registry.add(probe::Troubled_component());
+    registry.add(probe::Shouted_component());
+    registry.add(probe::StyledWords_component());
+    registry.add(probe::Countdown_component());
+    registry.add(probe::Counted_component());
+    registry.add(probe::FirstTwice_component());
+    registry.add(probe::AllAndFirst_component());
+    registry.add(probe::Tenth_component());
     registry
 }
 
@@ -321,6 +372,90 @@ fn text_of(layer: &LayerSpec) -> String {
             _ => None,
         })
         .unwrap()
+}
+
+/// Every line of text drawn in a layer, in drawing order.
+fn lines_of(layer: &LayerSpec) -> Vec<String> {
+    layer
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Text { text, .. } => Some(text.buffer.layout_runs().map(|run| run.text.to_string()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Each run of text in a layer, as it's exported.
+fn native_runs(layer: &LayerSpec) -> Vec<NativeRun> {
+    fn runs_of(content: &NativeContent) -> Vec<NativeRun> {
+        match content {
+            NativeContent::Text { paragraphs, .. } | NativeContent::Shape { paragraphs, .. } => paragraphs.iter().flat_map(|p| p.runs.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+    layer.native.iter().flat_map(|element| runs_of(&element.content)).collect()
+}
+
+const PLACED_TWICE: &str = "places the tag's content more than once";
+
+#[test]
+fn a_styled_wrapper_styles_the_words_between_the_tags() {
+    let (slide, _) = lay_out_with("<Shouted>\n\nhello **there**\n\n</Shouted>\n", &[], &probe_registry());
+    let layer = slide.layers.last().unwrap();
+    assert_eq!(text_of(layer), "HELLO THERE");
+    let looks: Vec<(String, f32, toolkit::Color, u16, bool)> =
+        native_runs(layer).into_iter().map(|run| (run.text, run.size, run.color, run.weight, run.caps)).collect();
+    let colour = toolkit::Color::rgb(1, 2, 3);
+    assert_eq!(looks, [("hello ".to_string(), 24.0, colour, 600, true), ("there".to_string(), 24.0, colour, 700, true)]);
+
+    // Its own text takes the style too, where the text doesn't set its own.
+    let (slide, _) = lay_out_with("<StyledWords />\n", &[], &probe_registry());
+    let looks: Vec<(String, f32, u16)> = native_runs(slide.layers.last().unwrap()).into_iter().map(|run| (run.text, run.size, run.weight)).collect();
+    assert_eq!(looks, [("plain".to_string(), 24.0, 600), ("own".to_string(), 30.0, 300)]);
+}
+
+#[test]
+fn items_are_laid_out_where_the_component_places_them() {
+    let (slide, _) = lay_out_with("<Countdown>\n\n- one\n- two\n- three\n\n</Countdown>\n", &[], &probe_registry());
+    assert_eq!(lines_of(slide.layers.last().unwrap()), ["3", "three", "2", "two", "1", "one"]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn items_follow_the_rule() {
+    let count = |src: &str| text_of(lay_out_with(src, &[], &probe_registry()).0.layers.last().unwrap());
+    assert_eq!(count("<Counted />\n"), "0");
+    assert_eq!(count("<Counted>\n\nJust words\n\n</Counted>\n"), "1");
+    assert_eq!(count("<Counted>\n\n- a\n- b\n\n1. c\n2. d\n\n</Counted>\n"), "1");
+    assert_eq!(count("<Counted>\n\n- a\n- b\n- c\n\n</Counted>\n"), "3");
+    assert_eq!(count("<Counted>\n\n- a\n  - a1\n  - a2\n- b\n  - b1\n\n</Counted>\n"), "2");
+
+    // Two lists are one item, laid out as they are written.
+    let (slide, _) = lay_out_with("<Countdown>\n\n- a\n\n1. c\n\n</Countdown>\n", &[], &probe_registry());
+    assert_eq!(lines_of(slide.layers.last().unwrap()), ["1", "•", "a", "1.", "c"]);
+    // Each item of a nested list holds its own list.
+    let (slide, _) = lay_out_with("<Countdown>\n\n- a\n  - a1\n  - a2\n- b\n  - b1\n\n</Countdown>\n", &[], &probe_registry());
+    assert_eq!(lines_of(slide.layers.last().unwrap()), ["2", "b", "•", "b1", "1", "a", "•", "a1", "•", "a2"]);
+    // A picture in an item is laid out.
+    let (slide, _) = lay_out_with("<Countdown>\n\n- ![p](a.png)\n- two\n\n</Countdown>\n", &[("a.png", png(30, 20))], &probe_registry());
+    assert!(has_picture(slide.layers.last().unwrap()));
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn placing_an_item_twice_or_with_children_is_a_problem() {
+    for tag in ["FirstTwice", "AllAndFirst"] {
+        let (slide, _) = lay_out_with(&format!("<{tag}>\n\n- one\n- two\n- three\n\n</{tag}>\n"), &[], &probe_registry());
+        assert!(notice_about(&slide, PLACED_TWICE), "{tag}: {:?}", slide.notices);
+        let lines = lines_of(slide.layers.last().unwrap());
+        assert_eq!(lines.iter().filter(|line| *line == "one").count(), 1, "{tag}: {lines:?}");
+        assert!(lines.iter().any(|line| line.contains(PLACED_TWICE)), "{tag}: {lines:?}");
+    }
+    let (slide, _) = lay_out_with("<Tenth>\n\n- one\n- two\n- three\n\n</Tenth>\n", &[], &probe_registry());
+    assert_eq!(lines_of(slide.layers.last().unwrap()), ["before"]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
 }
 
 #[test]

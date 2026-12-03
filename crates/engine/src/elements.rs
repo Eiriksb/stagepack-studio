@@ -39,6 +39,20 @@ const POSTER_UNREAD: &str = "The picture named to show for this video can't be s
 /// The side of the play mark on the panel of a video with no still.
 const PLAY_MARK: f32 = 96.0;
 
+/// What's said of a component that places the content between its tags, or one item of it, more
+/// than once, as a talk's component that does so is refused.
+const PLACED_TWICE: &str = "A component places the tag's content more than once";
+
+/// The items of a tag's content, `children`: each item of the one list written there, or else
+/// one item of all of it, or none if there's nothing there.
+pub(crate) fn tag_items(children: &[Block]) -> Vec<&[Block]> {
+    match children {
+        [] => Vec::new(),
+        [Block::List { items, .. }] => items.iter().map(Vec::as_slice).collect(),
+        _ => vec![children],
+    }
+}
+
 /// The tag of a 3D model on a slide.
 pub(crate) const MODEL_TAG: &str = "Model";
 /// The size a model is drawn at when no size is written.
@@ -222,7 +236,8 @@ impl Flow<'_, '_> {
         // Backwards, so that the first of a repeated attribute wins, as it does in `Tag::attr`.
         let props = attrs.rev().map(|attr| (attr.name.clone(), attr.value.clone())).collect();
         let moment = self.env.moment;
-        let data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
+        let mut data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
+        data.items = u32::try_from(tag_items(&tag.children).len()).unwrap_or(u32::MAX);
         if let Some(component) = self.env.registry.get(&tag.name) {
             let (files, used, seen) = (self.env.files, Cell::new(0), self.env.components.assets_read().clone());
             let assets = |path: &str| read_asset(files, path, &used, &seen);
@@ -414,10 +429,15 @@ impl Flow<'_, '_> {
                 Some(node)
             }
             Element::Children if self.place_children() => self.child_blocks(blocks, align),
-            Element::Children => None,
-            // Task 3 draws the style and lays out each item; until then a styled element is its
-            // child, and an item is nothing.
-            Element::Styled { child, .. } => self.element(child, blocks, align, boxed),
+            // An item past the last is nothing.
+            Element::Item { index } if self.place_item(*index) => {
+                tag_items(blocks).get(*index as usize).and_then(|item| self.child_blocks(item, align))
+            }
+            Element::Children | Element::Item { .. } => {
+                self.notice(PLACED_TWICE.to_string());
+                Some(self.placeholder(PLACED_TWICE.to_string(), size_when_empty(0.0, 0.0, boxed)))
+            }
+            Element::Styled { style, child } => self.with_styled(style, |flow| flow.element(child, blocks, align, boxed)),
             // Empty, and whatever a later version adds that this one can't draw.
             _ => None,
         }

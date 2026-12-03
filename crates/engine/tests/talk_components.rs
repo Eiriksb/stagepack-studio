@@ -243,6 +243,102 @@ fn children_go_where_the_component_puts_them() {
     assert_eq!(texts(&mut deck, 0), ["Before", "Inside the tags"]);
 }
 
+/// A module called `name` that answers with the digits that follow `"items":` in its input,
+/// as text, or with empty text if there are none.
+fn echoing_items(name: &str) -> Vec<u8> {
+    let needle = r#""items":"#;
+    let prefix = r#"{"element":{"Text":{"text":""#;
+    let suffix = r#"","size":null,"bold":false,"color":null}}}"#;
+    let suffix_at = ANSWER_AT + 256;
+    let out_at = ANSWER_AT + 1024;
+    let extra = format!(
+        r#"{}
+  {}
+  {}
+  (func $find (param $ptr i32) (param $len i32) (param $needle i32) (param $nlen i32) (result i32)
+    (local $i i32)
+    (block $absent
+      (loop $next
+        (br_if $absent (i32.gt_u (i32.add (local.get $i) (local.get $nlen)) (local.get $len)))
+        (if (call $contains (i32.add (local.get $ptr) (local.get $i)) (local.get $nlen) (local.get $needle) (local.get $nlen))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.const -1))
+  (func $copy (param $to i32) (param $from i32) (param $n i32)
+    (local $i i32)
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (i32.store8 (i32.add (local.get $to) (local.get $i)) (i32.load8_u (i32.add (local.get $from) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next))))"#,
+        data(NEEDLE_AT, needle.as_bytes()),
+        data(ANSWER_AT, prefix.as_bytes()),
+        data(suffix_at, suffix.as_bytes()),
+    );
+    let render = format!(
+        r#"(local $at i32) (local $end i32) (local $byte i32)
+    (call $copy (i32.const {out_at}) (i32.const {ANSWER_AT}) (i32.const {prefix_len}))
+    (local.set $end (i32.const {digits_at}))
+    (local.set $at (call $find (local.get $ptr) (local.get $len) (i32.const {NEEDLE_AT}) (i32.const {needle_len})))
+    (if (i32.ge_s (local.get $at) (i32.const 0))
+      (then
+        (local.set $at (i32.add (local.get $ptr) (i32.add (local.get $at) (i32.const {needle_len}))))
+        (block $done
+          (loop $next
+            (br_if $done (i32.ge_u (local.get $at) (i32.add (local.get $ptr) (local.get $len))))
+            (local.set $byte (i32.load8_u (local.get $at)))
+            (br_if $done (i32.lt_u (local.get $byte) (i32.const 48)))
+            (br_if $done (i32.gt_u (local.get $byte) (i32.const 57)))
+            (i32.store8 (local.get $end) (local.get $byte))
+            (local.set $end (i32.add (local.get $end) (i32.const 1)))
+            (local.set $at (i32.add (local.get $at) (i32.const 1)))
+            (br $next)))))
+    (call $copy (local.get $end) (i32.const {suffix_at}) (i32.const {suffix_len}))
+    (i64.or
+      (i64.shl (i64.const {out_at}) (i64.const 32))
+      (i64.extend_i32_u (i32.sub (i32.add (local.get $end) (i32.const {suffix_len})) (i32.const {out_at}))))"#,
+        prefix_len = prefix.len(),
+        digits_at = out_at + prefix.len() as u32,
+        needle_len = needle.len(),
+        suffix_len = suffix.len(),
+    );
+    module(name, "", &extra, &render)
+}
+
+#[test]
+fn a_talk_component_learns_how_many_items_it_has() {
+    for (inside, items) in [("- one\n- two\n- three", "3"), ("Just words", "1")] {
+        let files = talk_with_hello(&format!("<Hello>\n\n{inside}\n\n</Hello>\n"), echoing_items("Hello"));
+        let mut deck = open(&files);
+        assert_eq!(texts(&mut deck, 0), [items], "{inside}");
+    }
+    // With none, it's left out, as the last app's builds were sent.
+    let files = talk_with_hello("<Hello />\n", echoing_items("Hello"));
+    let mut deck = open(&files);
+    assert_eq!(texts(&mut deck, 0), [""]);
+}
+
+#[test]
+fn words_placed_by_an_item_keep_their_source_range() {
+    // The items last first, the second in capitals.
+    let answer = r#"{"element":{"Stack":{"horizontal":false,"gap":0.0,"children":[{"Item":{"index":2}},{"Styled":{"style":{"caps":true},"child":{"Item":{"index":1}}}},{"Item":{"index":0}}]}}}"#;
+    let source = "# T\n\n<Hello x=\"100\" y=\"300\" w=\"700\" h=\"500\">\n\n- one\n- two\n- three\n\n</Hello>\n";
+    let files = talk_with_hello(source, answering("Hello", answer));
+    let mut deck = open(&files);
+    assert_eq!(texts(&mut deck, 0), ["T", "three", "TWO", "one"]);
+    let layout = deck.text_layout(0);
+    let flows = slides_format::text_flows_with(&slides_format::parse_talk(source), 0, &|name| deck.takes_content(name));
+    let boxed = flows.iter().position(|flow| matches!(flow.place, slides_format::FlowPlace::Tag(_))).expect("its words are a flow");
+    assert_eq!(flows[boxed].source[1].inline, source.find("two").unwrap()..source.find("two").unwrap() + 3, "the second paragraph is item two's");
+    let tops: Vec<f32> = (0..3).map(|para| layout.caret(boxed, slides_format::Pos { para, offset: 0 }).expect("placed where it's drawn").top).collect();
+    assert!(tops[2] < tops[1] && tops[1] < tops[0], "drawn last first: {tops:?}");
+    let caret = layout.caret(boxed, slides_format::Pos { para: 1, offset: 1 }).unwrap();
+    let hit = hit_in(&mut deck, caret.x + 1.0, caret.top + caret.height / 2.0);
+    assert_eq!(hit, Hit::Text { flow: boxed, pos: slides_format::Pos { para: 1, offset: 1 } });
+}
+
 #[test]
 fn a_component_with_no_build_shows_that_it_needs_building() {
     let files = Files::default();
@@ -733,7 +829,8 @@ fn a_built_in_places_its_content_once() {
     let files = Files::default();
     files.put("slides.md", "<Twice>\n\nword\n\n</Twice>\n");
     let mut deck = open_with(&files, probe_registry());
-    assert_eq!(texts(&mut deck, 0), ["word"]);
+    // The second time is the box a talk's component that does so shows, as the rule is the same.
+    assert_eq!(texts(&mut deck, 0), ["word", "A component places the tag's content more than once"]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Running a talk's compiled components, held to their limits. A talk is untrusted, so
 //! everything a module hands back is checked before the app uses it.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -398,8 +399,8 @@ struct Measure {
     elements: usize,
     text_bytes: usize,
     children: bool,
-    /// Whether an item of the tag's content has been placed.
-    items: bool,
+    /// The items of the tag's content that have been placed.
+    items: BTreeSet<u32>,
 }
 
 impl Measure {
@@ -419,18 +420,15 @@ impl Measure {
             Element::Icon { name, .. } => self.text(name),
             Element::Picture { src, .. } => self.text(src),
             Element::Path { data, .. } => self.text(data),
-            Element::Children if self.children || self.items => Err(placed_twice()),
+            // The content as a whole, and each item of it, is placed once, and never both: as the
+            // engine holds a built-in to.
+            Element::Children if self.children || !self.items.is_empty() => Err(placed_twice()),
             Element::Children => {
                 self.children = true;
                 Ok(())
             }
-            // Task 3 holds each item to being placed once; here an item is content placed, which
-            // the content as a whole can't be as well.
-            Element::Item { .. } if self.children => Err(placed_twice()),
-            Element::Item { .. } => {
-                self.items = true;
-                Ok(())
-            }
+            Element::Item { index } if self.children || !self.items.insert(*index) => Err(placed_twice()),
+            Element::Item { .. } => Ok(()),
             Element::Styled { child, .. } => self.element(child, depth + 1),
             Element::Stack { children, .. } => children.iter().try_for_each(|child| self.element(child, depth + 1)),
             Element::Shape { child: Some(child), .. } => self.element(child, depth + 1),

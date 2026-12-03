@@ -1,6 +1,6 @@
 //! Lays a region's blocks out top to bottom and turns them into drawing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -147,6 +147,68 @@ impl PlainText<'_> {
     }
 }
 
+/// How the text in a block looks, for what its spans don't say: as the `<Text>` tags and a
+/// component's `Styled` elements around it ask, the innermost having the last say.
+#[derive(Clone, Default)]
+pub(crate) struct AskedStyle {
+    size: Option<f32>,
+    color: Option<Color>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    caps: bool,
+    weight: Option<u16>,
+    spacing: Option<f32>,
+}
+
+impl AskedStyle {
+    /// Changes this style as the attribute `name` of a `<Text>` tag says to, read as
+    /// [`TextStyle::apply_text_attr`] reads it.
+    fn apply_text_attr(&mut self, name: &str, value: &str) {
+        let mut read = TextStyle::default();
+        read.apply_text_attr(name, value);
+        match name {
+            "color" => self.color = read.color.as_deref().and_then(Color::parse),
+            "size" => self.size = read.size.map(|size| size as f32),
+            "bold" => self.bold = read.bold,
+            "italic" => self.italic = read.italic,
+            "underline" => self.underline = read.underline,
+            "caps" => self.caps = read.caps,
+            "weight" => self.weight = read.weight,
+            "spacing" => self.spacing = read.spacing,
+            _ => {}
+        }
+    }
+
+    /// Changes this style as a component's `Styled` element asks: what it sets wins, held to
+    /// the toolkit's limits, and what it leaves out stays. A weight it sets wins over bold
+    /// around it.
+    fn apply_styled(&mut self, style: &toolkit::TextStyle) {
+        if let Some(size) = style.size.filter(|size| size.is_finite()) {
+            self.size = Some(size);
+        }
+        if let Some(color) = style.color {
+            self.color = Some(color);
+        }
+        if let Some(weight) = style.weight {
+            self.weight = Some(weight.clamp(100, 900));
+            self.bold = false;
+        }
+        self.bold |= style.bold;
+        self.caps |= style.caps;
+        if let Some(spacing) = style.spacing.filter(|spacing| spacing.is_finite()) {
+            self.spacing = Some(spacing.clamp(-0.5, 2.0));
+        }
+    }
+}
+
+/// What of a tag's content its component has placed: all of it, or some of its items.
+#[derive(Default)]
+struct ContentPlaced {
+    all: bool,
+    items: HashSet<u32>,
+}
+
 /// The size and weight text takes before its spans have their say.
 #[derive(Clone, Copy)]
 struct TextLook {
@@ -167,12 +229,12 @@ pub(crate) struct Flow<'a, 'env> {
     notices: &'a mut Vec<Notice>,
     /// How deep the block or element being laid out is, counting both.
     depth: u32,
-    /// Whether the tag being laid out has already placed its content.
-    children_placed: bool,
+    /// What of the tag being laid out's content has been placed.
+    placed: ContentPlaced,
     /// Whether the slide had too much on it, so nothing more is laid out in this layer.
     stopped: bool,
-    /// What the `<Text>` tags around the current block ask of the text in it.
-    text_tag_style: TextStyle,
+    /// What the `<Text>` tags and `Styled` elements around the current block ask of the text in it.
+    text_style: AskedStyle,
     /// The alignment a positioned tag asks for, which wins over a shape's centring.
     pub(crate) box_align: Option<Align>,
     /// The text leaves that are a heading's or a paragraph's text.
@@ -309,9 +371,9 @@ impl<'a, 'env> Flow<'a, 'env> {
             env,
             notices,
             depth: 0,
-            children_placed: false,
+            placed: ContentPlaced::default(),
             stopped: false,
-            text_tag_style: TextStyle::default(),
+            text_style: AskedStyle::default(),
             box_align: None,
             paras: HashMap::new(),
             empty_items: HashMap::new(),
@@ -402,17 +464,26 @@ impl<'a, 'env> Flow<'a, 'env> {
         Some(laid)
     }
 
-    /// Runs `lay_out` for a tag, whose content can be placed once.
+    /// Runs `lay_out` for a tag, whose content, and each item of it, can be placed once.
     pub(crate) fn in_tag<T>(&mut self, lay_out: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = std::mem::replace(&mut self.children_placed, false);
+        let outer = std::mem::take(&mut self.placed);
         let laid = lay_out(self);
-        self.children_placed = outer;
+        self.placed = outer;
         laid
     }
 
-    /// Whether the tag being laid out can still place its content, which it can do once.
+    /// Whether the tag being laid out can place all its content, which it can if none of it is
+    /// placed yet. It's placed from now on.
     pub(crate) fn place_children(&mut self) -> bool {
-        !std::mem::replace(&mut self.children_placed, true)
+        let free = !self.placed.all && self.placed.items.is_empty();
+        self.placed.all = true;
+        free
+    }
+
+    /// Whether the tag being laid out can place item `index` of its content, which it can if
+    /// neither that item nor the whole content is placed yet. It's placed from now on.
+    pub(crate) fn place_item(&mut self, index: u32) -> bool {
+        self.placed.items.insert(index) && !self.placed.all
     }
 
     /// Says `text` to the user, once however often it comes up.
@@ -445,23 +516,38 @@ impl<'a, 'env> Flow<'a, 'env> {
         if tag.name != TEXT_TAG {
             return draw(self);
         }
-        let outer = self.text_tag_style.clone();
+        let outer = self.text_style.clone();
         for attr in &tag.attrs {
-            self.text_tag_style.apply_text_attr(&attr.name, &attr.value);
+            self.text_style.apply_text_attr(&attr.name, &attr.value);
         }
         let drawn = draw(self);
-        self.text_tag_style = outer;
+        self.text_style = outer;
         drawn
     }
 
-    /// A span's own style wins over the `<Text>` tags around it, as it does inside an inline one.
+    /// Runs `draw`, with what's drawn styled by a component's `Styled` element as `style` says.
+    pub(crate) fn with_styled<T>(&mut self, style: &toolkit::TextStyle, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.text_style.clone();
+        self.text_style.apply_styled(style);
+        let drawn = draw(self);
+        self.text_style = outer;
+        drawn
+    }
+
+    /// A span's own style wins over the `<Text>` tags and `Styled` elements around it, as it
+    /// does inside an inline tag.
     fn run(&self, span: &Span, look: TextLook) -> TextRun {
         let style = &span.style;
-        let tag = &self.text_tag_style;
+        let tag = &self.text_style;
         let color = if style.link.is_some() {
             self.theme.accent
         } else {
-            style.color.as_deref().or(tag.color.as_deref()).and_then(Color::parse).unwrap_or(self.theme.text)
+            // A colour the span writes that can't be read is none, as it always was.
+            match &style.color {
+                Some(written) => Color::parse(written),
+                None => tag.color,
+            }
+            .unwrap_or(self.theme.text)
         };
         // Bold is 700; else the span's own weight, then the tag's, then the look's.
         let weight = if style.bold {
@@ -472,7 +558,7 @@ impl<'a, 'env> Flow<'a, 'env> {
         TextRun {
             // Line endings as the text model has them, so that a caret's offset is the drawn text's.
             text: if span.text.contains('\r') { span.text.replace("\r\n", "\n").replace('\r', "\n") } else { span.text.clone() },
-            size: style.size.or(tag.size).map_or(look.size, |size| size as f32),
+            size: style.size.map(|size| size as f32).or(tag.size).unwrap_or(look.size),
             weight,
             italic: style.italic || tag.italic,
             underline: style.underline || tag.underline || style.link.is_some(),
@@ -682,8 +768,8 @@ impl<'a, 'env> Flow<'a, 'env> {
     }
 
     fn code(&mut self, language: Option<&str>, code: &str) -> NodeId {
-        let tag = &self.text_tag_style;
-        let tag_color = tag.color.as_deref().and_then(Color::parse);
+        let tag = &self.text_style;
+        let tag_color = tag.color;
         let mut runs = Vec::new();
         let mut lines = Vec::new();
         for line in highlight(code, language) {
@@ -691,7 +777,7 @@ impl<'a, 'env> Flow<'a, 'env> {
             for (color, text) in line {
                 let run = TextRun {
                     text,
-                    size: tag.size.map_or(CODE_SIZE, |size| size as f32),
+                    size: tag.size.unwrap_or(CODE_SIZE),
                     weight: if tag.bold { 700 } else { tag.weight.unwrap_or(400) },
                     italic: tag.italic,
                     underline: tag.underline,
