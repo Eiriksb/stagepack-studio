@@ -412,6 +412,7 @@ impl WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.ask_to_open(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPacked, window, cx| this.ask_to_open(false, window, cx)))
             .on_action(cx.listener(|this, _: &ShowAddOns, window, cx| this.show_add_ons(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_library(window, cx)))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

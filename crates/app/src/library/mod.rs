@@ -4,7 +4,9 @@
 
 pub mod comment;
 pub mod diff;
+pub mod opener;
 pub mod update;
+pub mod window;
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -360,12 +362,18 @@ pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
     if tags.is_empty() {
         return BuildOutcome::default();
     }
-    // Asked again of each as it's built: one marked as someone else's since is left alone.
+    // Asked again of each as it's built, under the lock every change to the library takes:
+    // one marked as someone else's since is left alone, as is one whose source is no longer
+    // what was read, as it was removed and another put in its place.
     build_where(
         &library.root,
         compile,
         |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
-        |tag| library.record().is_ok_and(|record| !record.imported.iter().any(|imported| imported == tag)),
+        |tag, read| {
+            let _one_at_a_time = record_lock();
+            library.record().is_ok_and(|record| !record.imported.iter().any(|imported| imported == tag))
+                && library.entry(tag).is_some_and(|entry| entry.source_hash == read)
+        },
     )
 }
 
@@ -373,7 +381,7 @@ pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
 /// come from someone else; and if it built, it no longer counts as someone else's, unless its
 /// source was replaced while it built, as the new one wasn't what was asked about.
 pub fn build_imported(library: &Library, compile: &Compile, tag: &str) -> BuildOutcome {
-    let mut outcome = build_where(&library.root, compile, |info| info.tag == tag, |_| true);
+    let mut outcome = build_where(&library.root, compile, |info| info.tag == tag, |_, _| true);
     let built_from = outcome.built.iter().zip(&outcome.built_from).find(|(built, _)| *built == tag).map(|(_, hash)| hash.clone());
     if let Some(built_from) = built_from
         && let Err(error) = library.mark_built_by_you(tag, &built_from)

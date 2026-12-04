@@ -80,6 +80,7 @@ mod starting;
 
 pub use inserting::{DIALOG_FAILED, ONLY_PICTURES, ONLY_THE_FIRST, READING_RECORDING, StopsFraming, hold_recording_checks_for_tests, recording_checks_running, stop_framing_after};
 pub use sharing_library::library_changed_soon;
+pub(crate) use sharing_library::{build_in_library, look_at_library_now};
 pub use starting::{open_start_window, open_untitled_ids, refresh_start_screens};
 pub use demoing::{DEMO_BAR_ID, DEMO_BAR_SAYS_ID, DEMO_BUSY, NOTHING_TO_RESET, PACK_DEMO_ITEM_ID, PACKING_IN_PLACE, PREPARE_DEMO_ID, PREPARE_DEMO_ITEM_ID, RESET_DEMO_ITEM_ID};
 
@@ -189,6 +190,7 @@ actions!(
         ExportPdf,
         ExportSlidev,
         ShowAddOns,
+        ShowLibrary,
         PrepareDemo,
         PackDemo,
         ResetDemo,
@@ -449,6 +451,8 @@ pub struct WorkspaceView {
     app_folder: Option<PathBuf>,
     /// The Slidev add-on, as last looked at.
     addon_status: crate::addons::Status,
+    /// What opens a file of your library from *Components…*.
+    opener: crate::library::opener::Opener,
     slide_canvas: Entity<SlideCanvas>,
     /// The slide as it's typed on, over the canvas.
     slide_editor: Entity<SlideEditor>,
@@ -858,6 +862,7 @@ impl WorkspaceView {
             offers_add_ons: false,
             app_folder: None,
             addon_status: crate::addons::Status::NotInstalled,
+            opener: crate::library::opener::system_opener(),
             slide_canvas,
             slide_editor,
             notices,
@@ -1158,6 +1163,11 @@ impl WorkspaceView {
     /// Looks for add-ons in `app_folder`, in place of the app's data folder.
     pub fn set_app_folder_for_test(&mut self, app_folder: PathBuf, cx: &mut Context<Self>) {
         self.set_app_folder(Some(app_folder), cx);
+    }
+
+    /// Opens your library's files with `opener`, in place of the system's.
+    pub fn set_opener_for_test(&mut self, opener: crate::library::opener::Opener) {
+        self.opener = opener;
     }
 
     /// Takes Stagepack to be at `stagepack`, or nowhere, in place of where it's installed.
@@ -1916,6 +1926,12 @@ impl WorkspaceView {
         crate::addons::dialog::open(self.app_folder.clone(), window, cx);
     }
 
+    /// Opens *Components…*, your library.
+    fn show_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
+        crate::library::window::open(&view, self.opener.clone(), window, cx);
+    }
+
     /// Exports the talk to Slidev through the Slidev add-on, as a file Stagepack opens. Without
     /// the add-on, it says where to install it.
     fn export_slidev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2010,6 +2026,7 @@ fn file_menu(packed: Option<bool>, for_code_editor: bool, has_recipe: bool, pack
                 .when(!no_talk, |menu| demoing::demo_items(menu, has_recipe, pack_on))
                 .separator()
                 .menu("Add-ons…", Box::new(ShowAddOns))
+                .menu("Components…", Box::new(ShowLibrary))
                 .when(for_code_editor && packed == Some(false), |menu| {
                     menu.separator()
                         .menu("Set up for a code editor", Box::new(SetUpForCodeEditor))
@@ -2372,6 +2389,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export(ExportKind::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportSlidev, window, cx| this.export_slidev(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAddOns, window, cx| this.show_add_ons(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_library(window, cx)))
             .on_action(cx.listener(|this, _: &PrepareDemo, window, cx| this.demo_job(demoing::DemoJob::Prepare, window, cx)))
             .on_action(cx.listener(|this, _: &PackDemo, window, cx| this.demo_job(demoing::DemoJob::Pack, window, cx)))
             .on_action(cx.listener(|this, _: &ResetDemo, _, cx| this.reset_demo(cx)))

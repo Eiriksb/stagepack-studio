@@ -22,6 +22,24 @@ use slides_engine::{
 /// source's path within the talk, such as `components/score.rs`, and its text.
 pub type Compile = Arc<dyn Fn(&str, &str) -> Result<Vec<u8>, Vec<Diagnostic>> + Send + Sync>;
 
+/// What [`after_reading_for_test`] is given.
+#[cfg(feature = "test-hooks")]
+pub type AfterReading = Box<dyn FnMut(&str)>;
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Called with a source's path once it has been read for building and before it's compiled,
+    /// on the thread building it, so a test can change the library in between.
+    static AFTER_READING: std::cell::RefCell<Option<AfterReading>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Has `hook` called, on this thread, with each source's path once it's read for building and
+/// before anything else is asked of it; or no longer, with `None`.
+#[cfg(feature = "test-hooks")]
+pub fn after_reading_for_test(hook: Option<AfterReading>) {
+    AFTER_READING.with(|kept| *kept.borrow_mut() = hook);
+}
+
 /// What came of building a talk's components.
 #[derive(Debug, Default)]
 pub struct BuildOutcome {
@@ -71,7 +89,7 @@ fn scan(folder: &Path) -> (Rc<dyn TalkFiles>, Vec<ComponentInfo>) {
 /// Each one that compiles is written to `build/<file>.wasm`, then entered in the index, which
 /// keeps its other entries.
 pub fn build_components(folder: &Path, compile: &Compile) -> BuildOutcome {
-    build_where(folder, compile, |info| info.state != ComponentState::UpToDate, |_| true)
+    build_where(folder, compile, |info| info.state != ComponentState::UpToDate, |_, _| true)
 }
 
 /// [`build_components`], for only the components whose tags are in `tags`.
@@ -80,18 +98,19 @@ pub fn build_these(folder: &Path, compile: &Compile, tags: &[String]) -> BuildOu
         folder,
         compile,
         |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
-        |_| true,
+        |_, _| true,
     )
 }
 
 /// Builds each component in `folder` that `wanted`, up to date or not. Each one's source is
-/// read, then `may_compile` asked with its tag, and only then is it compiled: so a source
-/// written after a check made before the read is never compiled unasked.
+/// read, then `may_compile` asked with its tag and the hash of what was read, and only then is
+/// it compiled: so a source written after a check made before the read is never compiled
+/// unasked.
 pub(crate) fn build_where(
     folder: &Path,
     compile: &Compile,
     wanted: impl Fn(&ComponentInfo) -> bool,
-    may_compile: impl Fn(&str) -> bool,
+    may_compile: impl Fn(&str, &str) -> bool,
 ) -> BuildOutcome {
     let (files, infos) = scan(folder);
     let mut outcome = BuildOutcome::default();
@@ -142,7 +161,7 @@ fn build_one(
     info: &ComponentInfo,
     stem: &str,
     compile: &Compile,
-    may_compile: &dyn Fn(&str) -> bool,
+    may_compile: &dyn Fn(&str, &str) -> bool,
 ) -> Result<Option<String>, Vec<Diagnostic>> {
     let file = info.file.as_str();
     let too_large = || source_too_large(file);
@@ -155,6 +174,12 @@ fn build_one(
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(too_large());
     }
+    #[cfg(feature = "test-hooks")]
+    AFTER_READING.with(|kept| {
+        if let Some(hook) = kept.borrow_mut().as_mut() {
+            hook(file);
+        }
+    });
     let Ok(source) = std::str::from_utf8(&bytes) else {
         return Err(problem(file, "It isn't UTF-8 text"));
     };
@@ -168,7 +193,7 @@ fn build_one(
             return Err(check_source(file, source).err().unwrap_or_else(|| problem(file, "No component was found in it")));
         }
     }
-    if !may_compile(&info.tag) {
+    if !may_compile(&info.tag, &source_hash(&bytes)) {
         return Ok(None);
     }
     let module = compile(file, source)?;

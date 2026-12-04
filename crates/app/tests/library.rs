@@ -326,6 +326,43 @@ fn a_failed_build_is_a_problem_and_the_rest_build() {
 }
 
 #[test]
+fn a_component_replaced_after_it_was_read_is_not_built_from_what_was_read() {
+    // Chip is read to be built; before it's compiled, it's removed and another Chip of yours
+    // added in its place. What was read is no longer Chip's source, so it isn't compiled, and
+    // no build is entered for it.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let old_chip = library.source("Chip").unwrap();
+    let during = library.clone();
+    let replaced = std::cell::Cell::new(false);
+    stagepack_studio::builds::after_reading_for_test(Some(Box::new(move |file: &str| {
+        if file == "components/chip.rs" && !replaced.replace(true) {
+            during.remove("Chip").unwrap();
+            let chip = LibraryFile { tag: "Chip".into(), file: "chip".into(), source: OTHER_CHIP.as_bytes().to_vec(), build: None };
+            assert!(during.add(chip, false, false).unwrap());
+        }
+    })));
+    let (fake, _) = fake_compiler();
+    let compiled = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = compiled.clone();
+    let compile: stagepack_studio::builds::Compile = std::sync::Arc::new(move |file: &str, source: &str| {
+        seen.lock().unwrap().push(source.to_string());
+        fake(file, source)
+    });
+    let outcome = build_library(&library, &compile);
+    stagepack_studio::builds::after_reading_for_test(None);
+    assert!(!outcome.built.contains(&"Chip".to_string()), "{:?}", outcome.built);
+    assert!(!compiled.lock().unwrap().iter().any(|source| source.as_bytes() == old_chip), "the old Chip was compiled");
+    let entry = library.entry("Chip").unwrap();
+    assert_eq!(entry.source_hash, slides_components::source_hash(OTHER_CHIP.as_bytes()));
+    assert_ne!(entry.state, ComponentState::UpToDate);
+    // The next build builds the new one.
+    let outcome = build_library(&library, &compile);
+    assert_eq!(outcome.built, ["Chip"]);
+    assert_eq!(library.entry("Chip").unwrap().state, ComponentState::UpToDate);
+}
+
+#[test]
 fn a_library_json_unreadable_after_opening_builds_nothing() {
     let root = tempfile::tempdir().unwrap();
     let library = Library::open(root.path()).unwrap();

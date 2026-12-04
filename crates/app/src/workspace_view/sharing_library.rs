@@ -5,7 +5,7 @@
 use crate::inspector::{KEEP_LIBRARYS_ID, LIBRARY_CHANGES_ID, LIBRARY_QUESTION_ID, REPLACE_CHANGES_ID, REPLACE_IN_LIBRARY_ID, UPDATE_CANCEL_ID};
 use crate::library::diff::{LineChange, line_changes};
 use crate::library::update::{TOO_LONG_TO_SHOW, name_taken, replace_changes};
-use crate::library::{LIBRARY_FOLDER, Library, LibraryCopy, LibraryEntry, LibraryFile, LibraryProblem, LibraryWatch, build_library};
+use crate::library::{LIBRARY_FOLDER, Library, LibraryCopy, LibraryEntry, LibraryFile, LibraryProblem, LibraryWatch, build_imported, build_library};
 
 use super::*;
 
@@ -24,6 +24,9 @@ struct SharedLibrary {
     compile: Option<Compile>,
     building: bool,
     build_again: bool,
+    /// Components asked to be built from the Components… window, by tag, built with the next
+    /// build of the library, as asked, before the rest.
+    asked: Vec<String>,
     /// Which library this is, so a build that ends after another was put in its place is
     /// ignored.
     generation: u64,
@@ -339,13 +342,30 @@ fn build_library_now(cx: &mut App) {
     }
     shared.building = true;
     let (generation, compile) = (shared.generation, shared.compile.clone());
+    let asked = std::mem::take(&mut shared.asked);
     let library = Library::clone(&library);
     // Not now: this may be asked from within a window's own update.
     cx.defer(tell_windows);
+    // One build at a time, so that no two write the library's index at once.
     cx.spawn(async move |cx| {
         let (outcome, entries) = cx
             .background_spawn(async move {
-                let outcome = compile.map(|compile| build_library(&library, &compile)).unwrap_or_default();
+                let outcome = compile
+                    .map(|compile| {
+                        let mut outcome = BuildOutcome::default();
+                        for tag in &asked {
+                            let one = build_imported(&library, &compile, tag);
+                            outcome.built.extend(one.built);
+                            outcome.built_from.extend(one.built_from);
+                            outcome.problems.extend(one.problems);
+                        }
+                        let rest = build_library(&library, &compile);
+                        outcome.built.extend(rest.built);
+                        outcome.built_from.extend(rest.built_from);
+                        outcome.problems.extend(rest.problems);
+                        outcome
+                    })
+                    .unwrap_or_default();
                 (outcome, library.entries())
             })
             .await;
@@ -369,6 +389,28 @@ fn finish_library_build(generation: u64, outcome: BuildOutcome, entries: Vec<Lib
         build_library_now(cx);
     }
     cx.defer(tell_windows);
+}
+
+/// Builds `tag`, as asked in the Components… window, someone else's or not, with the library's
+/// next build, which starts now unless one is going on. With no compiler, nothing is built.
+pub(crate) fn build_in_library(tag: String, cx: &mut App) {
+    let Some(shared) = cx.try_global::<SharedLibrary>() else {
+        return;
+    };
+    if shared.library.is_none() || shared.compile.is_none() {
+        return;
+    }
+    let shared = cx.global_mut::<SharedLibrary>();
+    if !shared.asked.contains(&tag) {
+        shared.asked.push(tag);
+    }
+    build_library_now(cx);
+}
+
+/// Looks at the library again now, building what needs it first, as something in it was just
+/// changed from the app.
+pub(crate) fn look_at_library_now(cx: &mut App) {
+    build_library_now(cx);
 }
 
 /// Has every open window draw what it shows of the library again.
