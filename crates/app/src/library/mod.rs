@@ -206,6 +206,13 @@ impl Library {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("components/{}.rs is another component's file", file.file)));
         }
         let mut record = self.record()?;
+        let marked = record.imported.contains(&file.tag);
+        // Someone else's code is marked before any of it is written, so that however far the
+        // writing gets, it's never built without asking. What you made is unmarked only after.
+        if imported && !marked {
+            record.imported.push(file.tag.clone());
+            write_record(&self.root.join(LIBRARY_FILE), &record)?;
+        }
         if let Some(old) = had.filter(|_| !ours) {
             self.remove_files(&old.file)?;
         }
@@ -214,11 +221,10 @@ impl Library {
             let entry = BuildEntry { tag: file.tag.clone(), file: file.file.clone(), source_hash: source_hash(&file.source), origin: None };
             write_build(&self.root, &entry, build)?;
         }
-        record.imported.retain(|tag| *tag != file.tag);
-        if imported {
-            record.imported.push(file.tag.clone());
+        if !imported && marked {
+            record.imported.retain(|tag| *tag != file.tag);
+            write_record(&self.root.join(LIBRARY_FILE), &record)?;
         }
-        write_record(&self.root.join(LIBRARY_FILE), &record)?;
         Ok(true)
     }
 

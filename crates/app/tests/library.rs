@@ -134,3 +134,45 @@ fn the_comment_is_the_first_doc_line_above_the_component() {
         assert!(component_comment(&std::fs::read_to_string(path).unwrap()).is_some(), "{starter}");
     }
 }
+
+#[test]
+fn adding_refuses_a_bad_name_a_mismatched_tag_and_another_components_file() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let before = library.entries();
+
+    let bad_stem = LibraryFile { tag: "Badge".into(), file: "../badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert_eq!(library.add(bad_stem, true, true).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+    let mismatched = LibraryFile { tag: "Label".into(), file: "label".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert_eq!(library.add(mismatched, true, true).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+    // `chip.rs` is Chip's: a Badge can't be written over it, even when replacing.
+    let over_chip = LibraryFile { tag: "Badge".into(), file: "chip".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert_eq!(library.add(over_chip, true, true).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+
+    assert_eq!(library.entries(), before);
+    assert!(!library.is_imported("Badge") && !library.is_imported("Label"));
+    assert!(!root.path().join("components/label.rs").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn someone_elses_component_stays_marked_when_its_build_cant_be_written() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let build = root.path().join("build");
+    std::fs::create_dir(&build).unwrap();
+    std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: Some(b"\0asm".to_vec()) };
+    let added = library.add(badge, false, true);
+    std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Root can write anywhere, so there the build is written and nothing failed.
+    if added.is_ok() {
+        return;
+    }
+    assert!(library.entry("Badge").is_some(), "its source was written before the build failed");
+    assert!(library.is_imported("Badge"));
+    assert!(library.entry("Badge").unwrap().imported);
+}
