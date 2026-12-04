@@ -103,8 +103,8 @@ impl ShapeLook {
     }
 
     /// The shape for export, in the colours and sizes `shape_items` draws it with, and
-    /// with no text yet. `inset` is the padding the layout gave it.
-    pub(crate) fn native(&self, theme: &Theme, inset: f32) -> NativeContent {
+    /// with no text yet. `inset` is the padding the layout gave it at its sides, `inset_y` at its top.
+    pub(crate) fn native(&self, theme: &Theme, inset: f32, inset_y: f32) -> NativeContent {
         let (fill, outline, outline_width) = if matches!(self.kind, ShapeKind::Line | ShapeKind::Arrow) {
             let (color, width) = self.line_look(theme);
             (None, Some(color), width)
@@ -112,7 +112,7 @@ impl ShapeLook {
             (self.fill, self.outline.filter(|_| self.outline_width > 0.0), self.outline_width)
         };
         let radius = if matches!(self.kind, ShapeKind::Rounded | ShapeKind::Callout) { self.drawn_radius() } else { 0.0 };
-        NativeContent::Shape { kind: self.kind, fill, outline, outline_width, radius, paragraphs: Vec::new(), inset, centered: self.centered }
+        NativeContent::Shape { kind: self.kind, fill, outline, outline_width, radius, paragraphs: Vec::new(), inset, inset_y, centered: self.centered }
     }
 
     /// The colour and width of a line: the outline colour or, with no outline, the fill.

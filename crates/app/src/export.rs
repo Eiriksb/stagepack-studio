@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use addon_abi::{Notice, NoticeKind, Report};
-use slides_engine::{Deck, Fonts, TalkFiles, write_atomically};
+use slides_engine::{Deck, Fonts, NativeContent, Rect, TalkFiles, write_atomically};
 use slides_format::Block;
 use slides_pdf::write_pdf;
 use slides_pptx::{PptxOutput, write_pptx};
@@ -100,6 +100,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             notices.extend(models_as_pictures(models_on(&mut deck, &every)));
             notices.extend(maps_exported_flat(deck.maps_drawn_flat(&every)));
             notices.extend(maps_as_pictures(maps_on(&mut deck, &every)));
+            notices.extend(texts_as_pictures_message(every.iter().map(|&index| texts_as_pictures(&mut deck, index)).sum()));
             let (recordings, live) = terminals_on(&mut deck, &every);
             notices.extend(terminals_as_screens(recordings));
             notices.extend(live_terminals_as_stills(live));
@@ -204,6 +205,41 @@ fn maps_as_pictures(maps: usize) -> Option<String> {
         0 => None,
         1 => Some("1 map was exported as a picture.".to_string()),
         maps => Some(format!("{maps} maps were exported as pictures.")),
+    }
+}
+
+/// How many text boxes of slide `slide` of `deck`'s talk hold a component in their text, and so
+/// were drawn as one picture for PowerPoint, which can't hold a component in a line of text.
+/// Asked once the slide is laid out.
+fn texts_as_pictures(deck: &mut Deck, slide: usize) -> usize {
+    let inline = deck.inline_elements(slide);
+    let (specs, _, _) = deck.specs_fonts_and_files(slide);
+    let mut pictures = 0;
+    for spec in specs.iter().filter(|spec| spec.terminal.is_none()) {
+        for element in &spec.native {
+            if !matches!(element.content, NativeContent::Picture { src: None, .. }) {
+                continue;
+            }
+            let (x, y) = (spec.rect.x + element.rect.x, spec.rect.y + element.rect.y);
+            let holds = |rect: &Rect| {
+                let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                x <= cx && cx <= x + element.rect.w && y <= cy && cy <= y + element.rect.h
+            };
+            if inline.iter().any(|inline| holds(&inline.rect)) {
+                pictures += 1;
+            }
+        }
+    }
+    pictures
+}
+
+/// What an export says of the `boxes` of text with a component in them, which PowerPoint gets as
+/// pictures: nothing, if there are none.
+fn texts_as_pictures_message(boxes: usize) -> Option<String> {
+    match boxes {
+        0 => None,
+        1 => Some("1 text box with a component in its text was exported as a picture.".to_string()),
+        boxes => Some(format!("{boxes} text boxes with a component in their text were exported as pictures.")),
     }
 }
 

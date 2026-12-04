@@ -120,6 +120,8 @@ struct Sp<'a> {
     radius: f32,
     paragraphs: &'a [NativeParagraph],
     inset: f32,
+    /// At its top and bottom, where that isn't `inset`.
+    inset_y: Option<f32>,
     anchor: Anchor,
 }
 
@@ -128,7 +130,7 @@ fn sp_xml(id: u32, rect: Rect, rotate: f32, sp: &Sp, ctx: &mut TextCtx) -> Strin
     let (name, tx_box) = if text_box { ("TextBox", " txBox=\"1\"") } else { ("Shape", "") };
     // spPr child order: xfrm, geometry, fill, ln.
     let fill = sp.fill.map_or("<a:noFill/>".to_string(), solid_fill_of);
-    let options = BodyOptions { inset: Some(sp.inset), anchor: Some(sp.anchor), ..BodyOptions::default() };
+    let options = BodyOptions { inset: Some(sp.inset), inset_y: sp.inset_y, anchor: Some(sp.anchor), ..BodyOptions::default() };
     format!(
         "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/><p:cNvSpPr{tx_box}/><p:nvPr/></p:nvSpPr>\
          <p:spPr>{}{}{fill}{}</p:spPr>{}</p:sp>",
@@ -149,10 +151,10 @@ pub fn shape_xml(id: u32, rect: Rect, content: &NativeContent, ctx: &mut TextCtx
 pub fn shape_xml_rotated(id: u32, rect: Rect, rotate: f32, content: &NativeContent, ctx: &mut TextCtx) -> Option<String> {
     match content {
         NativeContent::Text { paragraphs, fill, inset } => {
-            let sp = Sp { kind: ShapeKind::Rect, fill: *fill, outline: None, radius: 0.0, paragraphs, inset: *inset, anchor: Anchor::Top };
+            let sp = Sp { kind: ShapeKind::Rect, fill: *fill, outline: None, radius: 0.0, paragraphs, inset: *inset, inset_y: None, anchor: Anchor::Top };
             Some(sp_xml(id, rect, rotate, &sp, ctx))
         }
-        NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, centered } => {
+        NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, inset_y, centered } => {
             let outline = outline.filter(|_| outline_width.is_finite() && *outline_width > 0.0).map(|c| (c, *outline_width));
             // A shape that centres its text centres every paragraph in it.
             let centred: Vec<NativeParagraph>;
@@ -163,7 +165,7 @@ pub fn shape_xml_rotated(id: u32, rect: Rect, rotate: f32, content: &NativeConte
                 paragraphs
             };
             let anchor = if *centered { Anchor::Center } else { Anchor::Top };
-            let sp = Sp { kind: *kind, fill: *fill, outline, radius: *radius, paragraphs, inset: *inset, anchor };
+            let sp = Sp { kind: *kind, fill: *fill, outline, radius: *radius, paragraphs, inset: *inset, inset_y: Some(*inset_y), anchor };
             Some(sp_xml(id, rect, rotate, &sp, ctx))
         }
         NativeContent::Table { .. } | NativeContent::Picture { .. } | NativeContent::Path { .. } => None,

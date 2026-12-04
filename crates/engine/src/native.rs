@@ -11,6 +11,9 @@ use toolkit::{Color, ShapeKind, Theme};
 use crate::elements::ShapeLook;
 use crate::flow::{CODE_PADDING, CODE_PANEL, Content};
 use crate::placeholder::placeholder_run;
+use crate::render::render_rect;
+use crate::{DrawnInline, Fonts, LayerSpec};
+use crate::text_geometry::LayerText;
 use crate::text::{LINE_HEIGHT, limited_size};
 use crate::{Align, Rect, TextRun};
 
@@ -31,11 +34,17 @@ pub struct NativeRun {
     pub spacing: f32,
 }
 
+/// Whether `c` stands in for something in the text as it's drawn: a marker around a component's
+/// words, or a zero-width character that keeps room for one. Another program never gets them.
+pub(crate) fn is_stand_in(c: char) -> bool {
+    ('\u{FFF9}'..='\u{FFFC}').contains(&c) || c == '\u{2063}' || c == '\u{34F}'
+}
+
 impl NativeRun {
     /// `run` as it's drawn, with the link of the span it came from.
     pub(crate) fn new(run: &TextRun, link: Option<String>) -> NativeRun {
         NativeRun {
-            text: run.text.clone(),
+            text: run.text.chars().filter(|c| !is_stand_in(*c)).collect(),
             size: limited_size(run.size),
             weight: run.weight,
             italic: run.italic,
@@ -104,8 +113,10 @@ pub enum NativeContent {
         outline_width: f32,
         radius: f32,
         paragraphs: Vec<NativeParagraph>,
-        /// The space kept clear between the shape's edge and its text.
+        /// The space kept clear between the shape's edge and its text, at its left and right.
         inset: f32,
+        /// The same at its top and bottom, which a shape's side padding can set apart.
+        inset_y: f32,
         /// Whether its text sits in the middle, rather than starting at the corner.
         centered: bool,
     },
@@ -157,6 +168,39 @@ pub(crate) enum Semantic {
     Stack,
     /// A picture from a file. A picture with no such note is an icon or a path.
     File { src: String, alt: String },
+}
+
+/// How much bigger than the slide a text box with a component in it is drawn for export.
+const TEXT_PICTURE_SCALE: f32 = 2.0;
+
+/// Makes each text box of `layer` that holds a component of its lines (`text` says where those are)
+/// into one picture of itself, drawn at 2x from the layer's display items, with its words as the
+/// picture's alt text. PowerPoint can't hold a component in a line of text.
+pub(crate) fn pictured_texts(layer: &mut LayerSpec, text: &LayerText, fonts: &mut Fonts) {
+    if text.inlines.is_empty() || layer.terminal.is_some() {
+        return;
+    }
+    let mut native = std::mem::take(&mut layer.native);
+    for element in &mut native {
+        let paragraphs = match &element.content {
+            NativeContent::Text { paragraphs, .. } | NativeContent::Shape { paragraphs, .. } => paragraphs,
+            _ => continue,
+        };
+        let rect = element.rect;
+        let holds = |inline: &DrawnInline| {
+            let (x, y) = (inline.rect.x + inline.rect.w / 2.0, inline.rect.y + inline.rect.h / 2.0);
+            rect.x <= x && x <= rect.x + rect.w && rect.y <= y && y <= rect.y + rect.h
+        };
+        if !text.inlines.iter().any(holds) {
+            continue;
+        }
+        let words: Vec<String> = paragraphs.iter().map(|p| p.runs.iter().map(|run| run.text.as_str()).collect::<String>()).collect();
+        let alt = words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        if let Some(pixmap) = render_rect(layer, rect, TEXT_PICTURE_SCALE, fonts) {
+            element.content = NativeContent::Picture { src: None, alt, pixmap: Arc::new(pixmap) };
+        }
+    }
+    layer.native = native;
 }
 
 /// A placeholder's label, in `rect`, as it's drawn.
@@ -348,8 +392,8 @@ impl Walk<'_> {
     /// after it, placed by the layout.
     fn shape(&mut self, node: NodeId, rect: Rect, look: &ShapeLook) {
         let only_text = self.children(node).into_iter().all(|child| self.is_only_text(child));
-        let inset = self.tree.layout(node).expect("every node is in the tree").padding.left;
-        self.push(rect, look.native(self.theme, inset));
+        let padding = self.tree.layout(node).expect("every node is in the tree").padding;
+        self.push(rect, look.native(self.theme, padding.left, padding.top));
         let shape = self.elements.len() - 1;
         self.visit_children(node, (rect.x, rect.y));
         self.end_text();

@@ -522,3 +522,93 @@ fn a_components_text_carries_its_weight_capitals_and_spacing() {
     // Bold is 700, whatever weight it's given as well.
     assert_eq!(runs, [("one".into(), 600, true, 0.16), ("two".into(), 700, false, 0.0), ("three".into(), 400, false, 0.0)]);
 }
+
+mod chip {
+    use toolkit::prelude::*;
+
+    /// A few words in a rounded pill, as the starter `Chip` draws them in a line.
+    #[component]
+    pub fn Chip(children: Children, ctx: &Ctx) -> Element {
+        let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+        let words = Element::from(children).size(size).weight(600);
+        row_of(vec![shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(0.3 * size).outline(Color::rgb(0, 0, 0)).outline_width(2.0).child(words)])
+    }
+}
+
+fn lay_out_with_a_chip(source: &str) -> LaidOutSlide {
+    let mut registry = builtin_registry();
+    registry.add(chip::Chip_component());
+    lay_out_using(source, &[], &registry)
+}
+
+fn clean(text: &str) -> bool {
+    !text.chars().any(|c| ('\u{FFF9}'..='\u{FFFC}').contains(&c) || c == '\u{2063}' || c == '\u{34F}')
+}
+
+#[test]
+fn a_text_box_with_a_chip_is_one_picture() {
+    let slide = lay_out_with_a_chip("# T\n\nUses <Chip>AGPL</Chip> here.\n\nSecond line.\n");
+    assert_eq!(slide.inline_elements().len(), 1);
+    let body = slide.layers.last().unwrap();
+    assert_eq!(body.native.len(), 1);
+    let NativeContent::Picture { src: None, alt, pixmap } = &body.native[0].content else { panic!("not a picture") };
+    assert_eq!(alt, "Uses AGPL here. Second line.");
+    let rect = body.native[0].rect;
+    assert!(rect.w > 0.0 && rect.h > 0.0);
+    // Drawn at 2x.
+    assert_eq!((pixmap.width(), pixmap.height()), ((rect.w * 2.0).ceil() as u32, (rect.h * 2.0).ceil() as u32));
+    assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
+    // It covers the paragraphs: the chip is inside it.
+    let chip = slide.inline_elements()[0].rect;
+    let (x, y) = (chip.x - body.rect.x, chip.y - body.rect.y);
+    assert!(rect.x <= x && x + chip.w <= rect.x + rect.w + 0.01 && rect.y <= y && y + chip.h <= rect.y + rect.h + 0.01, "{rect:?} {chip:?}");
+}
+
+#[test]
+fn a_text_box_without_an_element_stays_text() {
+    let slide = lay_out_with_a_chip("# T\n\nUses AGPL here.\n\nSecond line.\n");
+    assert!(matches!(slide.layers.last().unwrap().native[0].content, NativeContent::Text { .. }));
+}
+
+#[test]
+fn a_refused_element_stays_text_with_clean_words() {
+    // A video can't go in a line, so it shows its words, and the box stays text.
+    let slide = lay_out_with_a_chip("# T\n\nSee <Video>the clip</Video> now.\n");
+    assert_eq!(slide.inline_elements().len(), 0);
+    let NativeContent::Text { paragraphs, .. } = &slide.layers.last().unwrap().native[0].content else { panic!("not text") };
+    let text: String = paragraphs.iter().map(text_of).collect();
+    assert!(clean(&text), "{text:?}");
+    assert!(text.contains("the clip"), "{text:?}");
+}
+
+#[test]
+fn text_and_pictures_never_carry_markers() {
+    let slide = lay_out_with_a_chip("# T\n\nSee <Chip>AGPL</Chip> and <Chip />.\n");
+    for layer in &slide.layers {
+        for element in &layer.native {
+            match &element.content {
+                NativeContent::Text { paragraphs, .. } => assert!(paragraphs.iter().all(|p| clean(&text_of(p)))),
+                NativeContent::Picture { alt, .. } => assert!(clean(alt), "{alt:?}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shapes_side_padding_is_apart_from_its_top_padding() {
+    let mut registry = builtin_registry();
+    registry.add(sided::Sided_component());
+    let slide = lay_out_using("# T\n\n<Sided x=\"0\" y=\"0\" w=\"400\" h=\"200\" />\n", &[], &registry);
+    let NativeContent::Shape { inset, inset_y, .. } = slide.layers.last().unwrap().native[0].content else { panic!() };
+    assert_eq!((inset, inset_y), (30.0, 10.0));
+}
+
+mod sided {
+    use toolkit::prelude::*;
+
+    #[component]
+    pub fn Sided() -> Element {
+        shape(ShapeKind::Rect, 0.0, 0.0).fill(Color::rgb(200, 0, 0)).padding(10.0).padding_sides(30.0, 10.0).child(text("x"))
+    }
+}

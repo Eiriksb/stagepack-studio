@@ -408,6 +408,9 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             texts.push(LayerText { whole: true, ..text });
         }
     }
+    for (layer, text) in layers.iter_mut().zip(&texts) {
+        crate::native::pictured_texts(layer, text, env.fonts);
+    }
     named_notices(&layers, steps_of(&layers, env.asks.steps), &mut notices);
     let notices = notices.into_iter().map(|notice| Notice(shortened(&notice.0, MAX_NOTICE_CHARS))).collect();
     LaidOutSlide { layers, notices, transition, asks: std::mem::take(&mut env.asks), texts, empty_regions, regions, each_steps, each_regions }

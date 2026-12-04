@@ -1243,7 +1243,7 @@ fn described(layer: &LayerSpec) -> String {
     }
     for native in &layer.native {
         out += &match &native.content {
-            NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, centered } => format!(
+            NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, centered, .. } => format!(
                 "shape {:?} {kind:?} {fill:?} {outline:?} {outline_width} {radius} {} {inset} {centered}\n",
                 native.rect,
                 paragraphs.len()

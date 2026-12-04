@@ -940,3 +940,24 @@ fn a_tilted_export_sends_nothing() {
     stagepack_studio::map_tiles::wait_tiles_idle_for_test();
     assert_eq!(server.hits.load(std::sync::atomic::Ordering::SeqCst), 0, "a tilted export never asks the source for anything");
 }
+
+#[test]
+fn the_export_message_counts_text_boxes_as_pictures() {
+    let slide = |n: u32| format!("# Slide {n}\n\nUses <Box fill=\"#ff0000\" padding=\"4\">AGPL</Box> here.\n");
+    let three = ["", &slide(1), "\n---\n\n", &slide(2), "\n---\n\n", &slide(3)].concat().trim_start().to_string();
+    let (_dir, out) = target("talk.pptx");
+    let notices = run_export(input(&three), ExportKind::PowerPoint, &out).unwrap();
+    assert!(notices.iter().any(|n| n == "3 text boxes with a component in their text were exported as pictures."), "{notices:?}");
+
+    let one = slide(1);
+    let notices = run_export(input(&one), ExportKind::PowerPoint, &out).unwrap();
+    assert!(notices.iter().any(|n| n == "1 text box with a component in its text was exported as a picture."), "{notices:?}");
+
+    let (_dir, pdf) = target("talk.pdf");
+    let notices = run_export(input(&three), ExportKind::Pdf, &pdf).unwrap();
+    assert!(!notices.iter().any(|n| n.contains("text box")), "{notices:?}");
+
+    // A plain talk says nothing of them.
+    let notices = run_export(input("# One\n\nPlain words.\n"), ExportKind::PowerPoint, &out).unwrap();
+    assert!(!notices.iter().any(|n| n.contains("text box")), "{notices:?}");
+}

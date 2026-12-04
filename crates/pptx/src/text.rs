@@ -57,6 +57,8 @@ pub struct BodyOptions {
     pub no_wrap: bool,
     /// The space kept clear on every side, in slide units.
     pub inset: Option<f32>,
+    /// The space kept clear above and below, where it isn't `inset`.
+    pub inset_y: Option<f32>,
     pub anchor: Option<Anchor>,
     pub autofit: Autofit,
     /// With `Inherit`, a scale below 1 asks for `a:normAutofit` at that font scale.
@@ -274,7 +276,8 @@ pub fn body_pr_xml(body: &BodyOptions) -> String {
     }
     if let Some(inset) = body.inset {
         let i = emu_from_units(inset);
-        attrs.push(format!("lIns=\"{i}\" tIns=\"{i}\" rIns=\"{i}\" bIns=\"{i}\""));
+        let j = body.inset_y.map_or(i, emu_from_units);
+        attrs.push(format!("lIns=\"{i}\" tIns=\"{j}\" rIns=\"{i}\" bIns=\"{j}\""));
     }
     if let Some(anchor) = body.anchor {
         attrs.push(format!("anchor=\"{}\"", anchor.value()));

@@ -102,6 +102,21 @@ pub fn render_layer(spec: &LayerSpec, scale: f32, fonts: &mut Fonts) -> Layer {
     })
 }
 
+/// `rect`, a part of `spec`'s box (relative to its corner), as the layer draws it at `scale`, not
+/// turned: what the layer's items draw there, and nothing of what's outside. `None` if it can't be drawn.
+pub(crate) fn render_rect(spec: &LayerSpec, rect: Rect, scale: f32, fonts: &mut Fonts) -> Option<Pixmap> {
+    let standing = LayerSpec { rect: Rect { x: 0.0, y: 0.0, ..spec.rect }, rotate: 0.0, native: Vec::new(), ..spec.clone() };
+    let drawn = render_layer(&standing, scale, fonts);
+    let (x, y) = ((rect.x * scale).floor(), (rect.y * scale).floor());
+    let (w, h) = (((rect.x + rect.w) * scale).ceil() - x, ((rect.y + rect.h) * scale).ceil() - y);
+    if !(x.is_finite() && y.is_finite() && w >= 1.0 && h >= 1.0 && w <= MAX_SIDE as f32 && h <= MAX_SIDE as f32) {
+        return None;
+    }
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    pixmap.draw_pixmap(drawn.x - x as i32, drawn.y - y as i32, drawn.pixmap.as_ref().as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    Some(pixmap)
+}
+
 /// The most pixels of a stretched picture copied on one thread.
 const STRETCHED_ALONE: usize = 250_000;
 
