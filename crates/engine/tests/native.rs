@@ -541,33 +541,68 @@ fn lay_out_with_a_chip(source: &str) -> LaidOutSlide {
     lay_out_using(source, &[], &registry)
 }
 
+fn chip_deck(source: &str) -> Deck {
+    let mut registry = builtin_registry();
+    registry.add(chip::Chip_component());
+    Deck::with_registry(Box::new(MapFiles(HashMap::new())), Fonts::bundled_only(), source.to_string(), registry)
+}
+
+/// The slide's natives as an export has them: its text boxes with a component in them as pictures.
+fn as_exported(deck: &mut Deck) -> Vec<Vec<NativeElement>> {
+    let pictures = deck.text_pictures(0);
+    let (specs, _, _) = deck.specs_fonts_and_files(0);
+    specs
+        .iter()
+        .enumerate()
+        .map(|(layer, spec)| {
+            let mut native = spec.native.clone();
+            for (at, place, picture) in &pictures {
+                if *at == layer {
+                    native[*place] = picture.clone();
+                }
+            }
+            native
+        })
+        .collect()
+}
+
 fn clean(text: &str) -> bool {
     !text.chars().any(|c| ('\u{FFF9}'..='\u{FFFC}').contains(&c) || c == '\u{2063}' || c == '\u{34F}')
 }
 
 #[test]
 fn a_text_box_with_a_chip_is_one_picture() {
-    let slide = lay_out_with_a_chip("# T\n\nUses <Chip>AGPL</Chip> here.\n\nSecond line.\n");
-    assert_eq!(slide.inline_elements().len(), 1);
-    let body = slide.layers.last().unwrap();
-    assert_eq!(body.native.len(), 1);
-    let NativeContent::Picture { src: None, alt, pixmap } = &body.native[0].content else { panic!("not a picture") };
+    let mut deck = chip_deck("# T\n\nUses <Chip>AGPL</Chip> here.\n\nSecond line.\n");
+    let chip = deck.inline_elements(0)[0].rect;
+    let exported = as_exported(&mut deck);
+    let body = exported.last().unwrap();
+    assert_eq!(body.len(), 1);
+    let NativeContent::Picture { src: None, alt, pixmap } = &body[0].content else { panic!("not a picture") };
     assert_eq!(alt, "Uses AGPL here. Second line.");
-    let rect = body.native[0].rect;
+    let rect = body[0].rect;
     assert!(rect.w > 0.0 && rect.h > 0.0);
     // Drawn at 2x.
     assert_eq!((pixmap.width(), pixmap.height()), ((rect.w * 2.0).ceil() as u32, (rect.h * 2.0).ceil() as u32));
     assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
     // It covers the paragraphs: the chip is inside it.
-    let chip = slide.inline_elements()[0].rect;
-    let (x, y) = (chip.x - body.rect.x, chip.y - body.rect.y);
+    let layer_rect = deck.specs_fonts_and_files(0).0.last().unwrap().rect;
+    let (x, y) = (chip.x - layer_rect.x, chip.y - layer_rect.y);
     assert!(rect.x <= x && x + chip.w <= rect.x + rect.w + 0.01 && rect.y <= y && y + chip.h <= rect.y + rect.h + 0.01, "{rect:?} {chip:?}");
+}
+
+#[test]
+fn layout_alone_makes_no_picture_of_a_text_box() {
+    let slide = lay_out_with_a_chip("# T\n\nUses <Chip>AGPL</Chip> here.\n");
+    assert!(matches!(slide.layers.last().unwrap().native[0].content, NativeContent::Text { .. }));
+    assert_eq!(slide.layers.iter().flat_map(|l| &l.native).filter(|e| matches!(e.content, NativeContent::Picture { .. })).count(), 0);
 }
 
 #[test]
 fn a_text_box_without_an_element_stays_text() {
     let slide = lay_out_with_a_chip("# T\n\nUses AGPL here.\n\nSecond line.\n");
     assert!(matches!(slide.layers.last().unwrap().native[0].content, NativeContent::Text { .. }));
+    let mut deck = chip_deck("# T\n\nUses AGPL here.\n\nSecond line.\n");
+    assert!(deck.text_pictures(0).is_empty());
 }
 
 #[test]
@@ -583,9 +618,9 @@ fn a_refused_element_stays_text_with_clean_words() {
 
 #[test]
 fn text_and_pictures_never_carry_markers() {
-    let slide = lay_out_with_a_chip("# T\n\nSee <Chip>AGPL</Chip> and <Chip />.\n");
-    for layer in &slide.layers {
-        for element in &layer.native {
+    let mut deck = chip_deck("# T\n\nSee <Chip>AGPL</Chip> and <Chip />.\n\nSee <Video>the clip</Video> now.\n");
+    for layer in &as_exported(&mut deck) {
+        for element in layer {
             match &element.content {
                 NativeContent::Text { paragraphs, .. } => assert!(paragraphs.iter().all(|p| clean(&text_of(p)))),
                 NativeContent::Picture { alt, .. } => assert!(clean(alt), "{alt:?}"),

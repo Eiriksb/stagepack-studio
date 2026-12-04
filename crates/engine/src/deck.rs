@@ -12,6 +12,7 @@ use slides_format::{Settings, Talk, Target, is_hidden, parse_talk};
 use toolkit::{ComponentSchema, Registry};
 
 use crate::builtins::DEFAULT_ICON_SIZE;
+use crate::native::NativeElement;
 use crate::pictures::picture_size;
 use crate::slide::{EmptyRegion, MAX_SIZE, SLIDE_WIDTH, empty_region_layer, layout_slide_placed, placed_at, placed_tag, placed_tag_layer};
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox, TextLayout};
@@ -1497,6 +1498,19 @@ impl Deck {
         let moment = self.ensure_whole(index);
         let laid = self.slides[index].laid_at(moment);
         crate::slide::on_the_slide(&laid.specs, &laid.texts)
+    }
+
+    /// The text boxes of slide `index`, in its whole state, that hold a component in their lines,
+    /// each as the one picture PowerPoint gets of it, drawn at 2x: the place of its layer among the
+    /// slide's specs, the place of the box among that layer's native elements, and the picture. Only
+    /// an export asks, as the drawing is costly. A box too big to draw isn't among them.
+    pub fn text_pictures(&mut self, index: usize) -> Vec<(usize, usize, NativeElement)> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        let moment = self.ensure_whole(index);
+        let laid = self.slides[index].laid_at(moment);
+        crate::native::text_pictures(&laid.specs, &laid.texts, &mut self.fonts)
     }
 
     /// Every source range slide `index`'s text geometry is read from, in order, for tests.

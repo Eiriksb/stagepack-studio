@@ -376,6 +376,7 @@ pub fn write_pptx(deck: &mut Deck, files: &dyn TalkFiles) -> Result<PptxOutput, 
                 .map(|tag| format!("Slide {}: {tag} changes as the talk plays, so PowerPoint shows it in its last state", index + 1)),
         );
         let screens = terminal_pictures(deck, index);
+        let texts = deck.text_pictures(index);
         let specs = deck.specs(index);
         notices.extend(left_out_links(specs).into_iter().map(|url| format!("Slide {}: the link {url:?} was left out: only http, https and mailto links are kept", index + 1)));
         let part = format!("/ppt/slides/slide{}.xml", index + 1);
@@ -392,6 +393,8 @@ pub fn write_pptx(deck: &mut Deck, files: &dyn TalkFiles) -> Result<PptxOutput, 
         for (layer_at, spec) in specs.iter().enumerate() {
             let pictured = screens.iter().filter(|(at, _)| *at == layer_at).map(|(_, element)| element);
             for (element_at, element) in spec.native.iter().chain(pictured).enumerate() {
+                // A text box with a component in its text is its picture.
+                let element = texts.iter().find(|(layer, at, _)| (*layer, *at) == (layer_at, element_at)).map_or(element, |(_, _, picture)| picture);
                 let id = next_id;
                 next_id += 1;
                 let is_title = title_at == Some((layer_at, element_at));

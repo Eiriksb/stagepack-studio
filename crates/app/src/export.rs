@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use addon_abi::{Notice, NoticeKind, Report};
-use slides_engine::{Deck, Fonts, NativeContent, Rect, TalkFiles, write_atomically};
+use slides_engine::{Deck, Fonts, TalkFiles, write_atomically};
 use slides_format::Block;
 use slides_pdf::write_pdf;
 use slides_pptx::{PptxOutput, write_pptx};
@@ -212,25 +212,7 @@ fn maps_as_pictures(maps: usize) -> Option<String> {
 /// were drawn as one picture for PowerPoint, which can't hold a component in a line of text.
 /// Asked once the slide is laid out.
 fn texts_as_pictures(deck: &mut Deck, slide: usize) -> usize {
-    let inline = deck.inline_elements(slide);
-    let (specs, _, _) = deck.specs_fonts_and_files(slide);
-    let mut pictures = 0;
-    for spec in specs.iter().filter(|spec| spec.terminal.is_none()) {
-        for element in &spec.native {
-            if !matches!(element.content, NativeContent::Picture { src: None, .. }) {
-                continue;
-            }
-            let (x, y) = (spec.rect.x + element.rect.x, spec.rect.y + element.rect.y);
-            let holds = |rect: &Rect| {
-                let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                x <= cx && cx <= x + element.rect.w && y <= cy && cy <= y + element.rect.h
-            };
-            if inline.iter().any(|inline| holds(&inline.rect)) {
-                pictures += 1;
-            }
-        }
-    }
-    pictures
+    deck.text_pictures(slide).len()
 }
 
 /// What an export says of the `boxes` of text with a component in them, which PowerPoint gets as

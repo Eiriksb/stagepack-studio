@@ -102,19 +102,38 @@ pub fn render_layer(spec: &LayerSpec, scale: f32, fonts: &mut Fonts) -> Layer {
     })
 }
 
-/// `rect`, a part of `spec`'s box (relative to its corner), as the layer draws it at `scale`, not
-/// turned: what the layer's items draw there, and nothing of what's outside. `None` if it can't be drawn.
-pub(crate) fn render_rect(spec: &LayerSpec, rect: Rect, scale: f32, fonts: &mut Fonts) -> Option<Pixmap> {
+/// Each of `rects`, parts of `spec`'s box (relative to its corner), as the layer draws them at
+/// `scale`, not turned: what the layer's items draw there, and nothing of what's outside. The layer
+/// is drawn once. A part that can't be drawn, as it's too big or the layer is, is `None`.
+pub(crate) fn render_rects(spec: &LayerSpec, rects: &[Rect], scale: f32, fonts: &mut Fonts) -> Vec<Option<Pixmap>> {
     let standing = LayerSpec { rect: Rect { x: 0.0, y: 0.0, ..spec.rect }, rotate: 0.0, native: Vec::new(), ..spec.clone() };
-    let drawn = render_layer(&standing, scale, fonts);
-    let (x, y) = ((rect.x * scale).floor(), (rect.y * scale).floor());
-    let (w, h) = (((rect.x + rect.w) * scale).ceil() - x, ((rect.y + rect.h) * scale).ceil() - y);
-    if !(x.is_finite() && y.is_finite() && w >= 1.0 && h >= 1.0 && w <= MAX_SIDE as f32 && h <= MAX_SIDE as f32) {
-        return None;
+    // A layer drawn smaller than it asks to be is at another scale, so a crop of it would be too.
+    let whole = unshrunk_box(&standing, scale).is_some_and(|(width, height)| u64::from(width) * u64::from(height) <= MAX_PIXELS);
+    if !whole {
+        return rects.iter().map(|_| None).collect();
     }
-    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
-    pixmap.draw_pixmap(drawn.x - x as i32, drawn.y - y as i32, drawn.pixmap.as_ref().as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-    Some(pixmap)
+    let drawn = render_layer(&standing, scale, fonts);
+    rects
+        .iter()
+        .map(|rect| {
+            let (x, y) = ((rect.x * scale).floor(), (rect.y * scale).floor());
+            let (w, h) = (((rect.x + rect.w) * scale).ceil() - x, ((rect.y + rect.h) * scale).ceil() - y);
+            let fits = [x, y].iter().all(|v| v.is_finite() && v.abs() <= MAX_OFFSET) && w >= 1.0 && h >= 1.0 && w <= MAX_SIDE as f32 && h <= MAX_SIDE as f32;
+            if !fits || (w as u64) * (h as u64) > MAX_PIXELS {
+                return None;
+            }
+            let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+            let (dx, dy) = (drawn.x.saturating_sub(x as i32), drawn.y.saturating_sub(y as i32));
+            pixmap.draw_pixmap(dx, dy, drawn.pixmap.as_ref().as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            Some(pixmap)
+        })
+        .collect()
+}
+
+/// The size of the pixmap a layer drawn at `scale` would need, before it's held to `MAX_PIXELS`.
+fn unshrunk_box(spec: &LayerSpec, scale: f32) -> Option<(u32, u32)> {
+    let (_, _, _, width, height) = device_box_unshrunk(spec, scale)?;
+    Some((width, height))
 }
 
 /// The most pixels of a stretched picture copied on one thread.
@@ -185,6 +204,13 @@ pub(crate) fn stretched_layer(drawn: &Layer, spec: &LayerSpec, scale: f32) -> La
 /// Where `spec` is drawn at `scale`: how it's placed and turned, in device pixels, and the corner
 /// and size of the pixmap that holds it, or nothing if its place makes no sense.
 fn device_box(spec: &LayerSpec, scale: f32) -> Option<(Transform, f32, f32, u32, u32)> {
+    let (place, min_x, min_y, width, height) = device_box_unshrunk(spec, scale)?;
+    let (width, height) = within_max_pixels(width, height);
+    Some((place, min_x, min_y, width, height))
+}
+
+/// [`device_box`] with the size the layer asks for, whatever it comes to.
+fn device_box_unshrunk(spec: &LayerSpec, scale: f32) -> Option<(Transform, f32, f32, u32, u32)> {
     let (x, y) = (spec.rect.x * scale, spec.rect.y * scale);
     let (w, h) = (spec.rect.w * scale, spec.rect.h * scale);
     let place = Transform::from_translate(x, y).pre_concat(Transform::from_rotate_at(spec.rotate, w / 2.0, h / 2.0));
@@ -203,8 +229,7 @@ fn device_box(spec: &LayerSpec, scale: f32) -> Option<(Transform, f32, f32, u32,
     let min_y = corners.iter().map(|p| p.y).fold(f32::MAX, f32::min).floor();
     let max_x = corners.iter().map(|p| p.x).fold(f32::MIN, f32::max).ceil();
     let max_y = corners.iter().map(|p| p.y).fold(f32::MIN, f32::max).ceil();
-    let (width, height) = within_max_pixels(pixmap_side(min_x, max_x), pixmap_side(min_y, max_y));
-    Some((place, min_x, min_y, width, height))
+    Some((place, min_x, min_y, pixmap_side(min_x, max_x), pixmap_side(min_y, max_y)))
 }
 
 /// One of a video's pictures, `width` by `height` in straight BGRA, drawn as the layer of a
@@ -392,6 +417,25 @@ mod tests {
     /// A spec over `rect` with nothing in it.
     fn spec(rect: Rect) -> LayerSpec {
         LayerSpec { source: None, rect, rotate: 0.0, items: Vec::new().into(), click: None, enter: Enter::Appear, native: Vec::new(), is_title: false, varies: false, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None }
+    }
+
+    #[test]
+    fn a_part_too_big_or_too_far_to_draw_is_left_out_and_nothing_panics() {
+        let mut fonts = Fonts::bundled_only();
+        let layer = spec(Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 });
+        let rects = [
+            Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 },
+            Rect { x: 0.0, y: 0.0, w: 16000.0, h: 16000.0 },
+            Rect { x: -2.0e9, y: 2.0e9, w: 10.0, h: 10.0 },
+            Rect { x: 3.0e9, y: -3.0e9, w: 10.0, h: 10.0 },
+            Rect { x: f32::MAX, y: 0.0, w: 10.0, h: 10.0 },
+            Rect { x: 0.0, y: 0.0, w: f32::NAN, h: 10.0 },
+        ];
+        let drawn = render_rects(&layer, &rects, 2.0, &mut fonts);
+        assert_eq!(drawn.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, false, false, false, false]);
+        // A layer too big to draw whole is drawn at another scale, so nothing is cut from it.
+        let huge = spec(Rect { x: 0.0, y: 0.0, w: 20000.0, h: 20000.0 });
+        assert!(render_rects(&huge, &rects[..1], 2.0, &mut fonts).iter().all(Option::is_none));
     }
 
     #[test]

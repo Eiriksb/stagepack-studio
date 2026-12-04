@@ -11,7 +11,7 @@ use toolkit::{Color, ShapeKind, Theme};
 use crate::elements::ShapeLook;
 use crate::flow::{CODE_PADDING, CODE_PANEL, Content};
 use crate::placeholder::placeholder_run;
-use crate::render::render_rect;
+use crate::render::render_rects;
 use crate::{DrawnInline, Fonts, LayerSpec};
 use crate::text_geometry::LayerText;
 use crate::text::{LINE_HEIGHT, limited_size};
@@ -173,34 +173,43 @@ pub(crate) enum Semantic {
 /// How much bigger than the slide a text box with a component in it is drawn for export.
 const TEXT_PICTURE_SCALE: f32 = 2.0;
 
-/// Makes each text box of `layer` that holds a component of its lines (`text` says where those are)
-/// into one picture of itself, drawn at 2x from the layer's display items, with its words as the
-/// picture's alt text. PowerPoint can't hold a component in a line of text.
-pub(crate) fn pictured_texts(layer: &mut LayerSpec, text: &LayerText, fonts: &mut Fonts) {
-    if text.inlines.is_empty() || layer.terminal.is_some() {
-        return;
-    }
-    let mut native = std::mem::take(&mut layer.native);
-    for element in &mut native {
-        let paragraphs = match &element.content {
-            NativeContent::Text { paragraphs, .. } | NativeContent::Shape { paragraphs, .. } => paragraphs,
-            _ => continue,
-        };
-        let rect = element.rect;
-        let holds = |inline: &DrawnInline| {
-            let (x, y) = (inline.rect.x + inline.rect.w / 2.0, inline.rect.y + inline.rect.h / 2.0);
-            rect.x <= x && x <= rect.x + rect.w && rect.y <= y && y <= rect.y + rect.h
-        };
-        if !text.inlines.iter().any(holds) {
+/// The text boxes of `layers` that hold a component of their lines (`texts` say where those are,
+/// layer by layer), each as one picture of itself drawn at 2x from its layer's display items, with
+/// its words as the alt text: the layer and place of the box among its native elements, and the
+/// picture. PowerPoint can't hold a component in a line of text, so only an export asks for them.
+/// A box too big to draw stays as it is, and is left out.
+pub(crate) fn text_pictures(layers: &[LayerSpec], texts: &[LayerText], fonts: &mut Fonts) -> Vec<(usize, usize, NativeElement)> {
+    let mut found = Vec::new();
+    for (at, (layer, text)) in layers.iter().zip(texts).enumerate() {
+        if text.inlines.is_empty() || layer.terminal.is_some() {
             continue;
         }
-        let words: Vec<String> = paragraphs.iter().map(|p| p.runs.iter().map(|run| run.text.as_str()).collect::<String>()).collect();
-        let alt = words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-        if let Some(pixmap) = render_rect(layer, rect, TEXT_PICTURE_SCALE, fonts) {
-            element.content = NativeContent::Picture { src: None, alt, pixmap: Arc::new(pixmap) };
+        let mut boxes = Vec::new();
+        for (place, element) in layer.native.iter().enumerate() {
+            let paragraphs = match &element.content {
+                NativeContent::Text { paragraphs, .. } | NativeContent::Shape { paragraphs, .. } => paragraphs,
+                _ => continue,
+            };
+            let rect = element.rect;
+            let holds = |inline: &DrawnInline| {
+                let (x, y) = (inline.rect.x + inline.rect.w / 2.0, inline.rect.y + inline.rect.h / 2.0);
+                rect.x <= x && x <= rect.x + rect.w && rect.y <= y && y <= rect.y + rect.h
+            };
+            if !text.inlines.iter().any(holds) {
+                continue;
+            }
+            let words: Vec<String> = paragraphs.iter().map(|p| p.runs.iter().map(|run| run.text.as_str()).collect::<String>()).collect();
+            let alt = words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            boxes.push((place, rect, alt));
+        }
+        let rects: Vec<Rect> = boxes.iter().map(|(_, rect, _)| *rect).collect();
+        for ((place, rect, alt), pixmap) in boxes.into_iter().zip(render_rects(layer, &rects, TEXT_PICTURE_SCALE, fonts)) {
+            if let Some(pixmap) = pixmap {
+                found.push((at, place, NativeElement { rect, content: NativeContent::Picture { src: None, alt, pixmap: Arc::new(pixmap) } }));
+            }
         }
     }
-    layer.native = native;
+    found
 }
 
 /// A placeholder's label, in `rect`, as it's drawn.
