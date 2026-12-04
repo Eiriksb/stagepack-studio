@@ -157,6 +157,9 @@ impl TextEdit {
     pub fn soft_break(&self) -> Self {
         let mut edit = self.clamped();
         edit.ensure_para();
+        if edit.in_words() {
+            return edit;
+        }
         let pending = edit.pending();
         let style = edit.style_for_typing();
         let kind = edit.paras[edit.selection.start().para].kind;

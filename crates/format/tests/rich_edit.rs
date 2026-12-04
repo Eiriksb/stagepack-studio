@@ -1442,3 +1442,12 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn soft_break_in_the_words_does_nothing() {
+    for offset in [AFTER_OPEN, AFTER_X, BEFORE_CLOSE] {
+        let edit = chip_at(caret(0, offset)).soft_break();
+        assert_eq!((text_of(&edit), edit.selection), (format!("a {O}xy{C} b"), caret(0, offset)));
+    }
+    assert_eq!(text_of(&chip_at(caret(0, AFTER_CLOSE)).soft_break()), format!("a {O}xy{C}\n b"));
+}
