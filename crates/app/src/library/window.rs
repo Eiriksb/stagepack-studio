@@ -75,8 +75,10 @@ pub fn state_id(tag: &str) -> SharedString {
 
 /// What a row says of `entry`'s state.
 pub fn state_words(entry: &LibraryEntry) -> &'static str {
+    // Someone else's is never built here unasked: one whose build came with it, made from its
+    // source as it is, runs in the sandbox as it is, and says it was built elsewhere.
     if entry.imported {
-        return "From someone else, not built";
+        return if entry.state == ComponentState::UpToDate { "From someone else, built elsewhere" } else { "From someone else, not built" };
     }
     match entry.state {
         ComponentState::UpToDate => "Built",

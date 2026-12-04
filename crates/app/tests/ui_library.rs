@@ -538,9 +538,12 @@ fn export_then_open_in_another_library(cx: &mut TestAppContext) {
     let added: Vec<(String, bool)> = theirs.entries().into_iter().map(|entry| (entry.tag, entry.imported)).collect();
     assert_eq!(added, [("Card".to_string(), true), ("Chip".to_string(), true), ("Kicker".to_string(), true)]);
     assert_eq!(calls.load(Ordering::SeqCst), built_before, "nothing is built");
-    for tag in ["Card", "Chip", "Kicker"] {
+    // Those that came built say so; the one that didn't says it isn't. Each offers Build.
+    for (tag, state) in [("Card", "From someone else, built elsewhere"), ("Chip", "From someone else, built elsewhere"), ("Kicker", "From someone else, not built")] {
         assert!(shows(&typing, cx, row_id(tag)), "{tag}");
-        assert!(labels_within(&typing, cx, row_id(tag)).iter().any(|label| label == "From someone else, not built"), "{tag}");
+        let row = labels_within(&typing, cx, row_id(tag));
+        assert!(row.iter().any(|label| label == state), "{tag}: {row:?}");
+        assert!(shows(&typing, cx, build_id(tag)), "{tag}");
     }
     close_dialogs(&typing, cx);
 

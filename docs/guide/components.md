@@ -532,10 +532,10 @@ Every component this app builds is marked interface version 3, interactive or no
 
 Components you want in more than one talk can live in your library. It is a folder in the app's data folder, `library`: on Linux `~/.local/share/stagepack-studio/library`, and on Windows `%APPDATA%\stagepack-studio\library`. It is laid out as a talk is, with each source in `components` and what's built of it in `build`, and beside them `library.json`, which says which library it is and which of its components came from someone else. The first time the app opens it, it puts the starter set in it: `Kicker`, `Chip`, `Card` and `Steps`. One you remove doesn't come back, and a starter is never written over a file of yours.
 
-**File ▸ Components…** lists your library: each component's tag, the first `///` line above its `#[component]`, and whether it's *Built*, *Needs building*, *Out of date* or *From someone else, not built*. Each row has:
+**File ▸ Components…** lists your library: each component's tag, the first `///` line above its `#[component]`, and whether it's *Built*, *Needs building*, *Out of date*, *From someone else, built elsewhere* (it came with a build made from its source) or *From someone else, not built*. Each row has:
 
 - **Open file**, which opens its source in the program your computer opens `.rs` files with. If the system says no program opened it, the window says *No program opened chip.rs. It's at* and where it is, so you can open it yourself.
-- **Build**, while it isn't built from its source as it is.
+- **Build**, while it isn't built from its source as it is, and always for one from someone else, even one that came built, so you can build it on this computer.
 - **Remove**, which asks *Remove Chip from your library? Talks that use it keep their own copy.*
 
 ### Building in the library
@@ -567,9 +567,9 @@ The form of a component of the talk's own, one not copied from your library, has
 
 To add someone's components to your library, open their file: with **Open share file…** in Components…, with *Open talk file…* (Ctrl+O), or from your file manager, as installing the app sets `.spcomponents` files to open in it. The app shows each component in the file with its comment and *Built by version 0.1.0* or *Not built*. For each name your library has already, you choose *Replace* or *Keep mine*, and *Keep mine* is chosen to start with. Nothing is added until you choose **Add to my library**, and *Cancel* adds nothing.
 
-Everything added from a file counts as someone else's, so none of it is built on its own. A build that came in the file runs in the sandbox as any build does, so a component that came built can be put on a slide at once. It shows as *From someone else, not built* until you build it on this computer.
+Everything added from a file counts as someone else's, so none of it is built on its own. A build that came in the file runs in the sandbox as any build does, so a component that came built can be put on a slide at once. It shows as *From someone else, built elsewhere*, and one that came without a build as *From someone else, not built*, until you build it on this computer.
 
-A file of components comes from someone else, so the app checks it before reading anything from it. It is refused, in one sentence, if:
+A file of components comes from someone else, so the app reads only its list of components, at most 1 MiB, then checks every entry's name and size before reading any component. It is refused, in one sentence, if:
 
 - it isn't a zip holding a list of components: *This file isn't a file of components.*;
 - it holds anything but those components' sources, their builds and an index of the builds, a name that isn't plain, a source that isn't the component it's listed as, or a part that can't be read: *This file of components is damaged.*;

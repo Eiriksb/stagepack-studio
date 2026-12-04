@@ -25,7 +25,7 @@ Components you write live in a library of yours and are offered on the Insert ta
   - *Export…* in Components… ticks every row. *Export* then asks where to save, suggesting `components.spcomponents`, and writes a zip holding `manifest.json`, each source, each build made from its source, and `build/index.json`.
   - *Open share file…*, *Open talk file…* (Ctrl+O, from the start screen or a talk) and the command line (`stagepack-studio file.spcomponents`, which is what a double-click runs) all read the file off the window's thread and show the import dialog. That dialog has a row per component with its tag, comment and *Built by version <x>* or *Not built*; *Replace* / *Keep mine* (default *Keep mine*) for names the library has; and *Add to my library* / *Cancel*.
   - Everything imported is marked as someone else's, before any of its files are written, and importing builds nothing.
-  - A share file is refused, in one of four sentences, if it's not a zip with a manifest, if it's damaged (a name that isn't plain, `../` or absolute; an entry not named in the manifest; a build with no source; a tag that isn't its source's component; a hash that doesn't match), if it's too large (64 MiB a file, 64 components, 1 MiB a source, 4 MiB a build, 128 MiB unpacked, checked before anything is read), or if its format is newer. A build not made from its source is left out.
+  - A share file is refused, in one of four sentences, if it's not a zip with a manifest, if it's damaged (a name that isn't plain, `../` or absolute; an entry not named in the manifest; a build with no source; a tag that isn't its source's component; a hash that doesn't match), if it's too large (64 MiB a file, 64 components, 1 MiB a source, 4 MiB a build, 128 MiB unpacked; every entry's name and size is checked, after reading only the manifest of at most 1 MiB, before any component is read), or if its format is newer. A build not made from its source is left out.
   - `.spcomponents` is registered for the app in `packaging/linux` (its own MIME type, in the desktop entry, and made the default by `install.sh`) and in the Windows installer (`StagepackStudio.Components`).
 - **The guides.** `docs/guide/components.md` gains *Your library*: where it is, building, putting one on a slide, *Update*, *Add to my library* and sharing. `docs/guide/features.md` gains a paragraph, and `README.md` a line.
 
@@ -68,11 +68,11 @@ Tasks 1 to 5 each recorded their own runs in their reports. The whole workspace 
   - *Exported <file>.* and *<file> couldn't be written: <error>.* (Export);
   - *Tick the components to export.* (*Export* with nothing ticked);
   - *Your library couldn't be opened, so nothing was added.* (*Add to my library* in the import dialog with no library);
+  - *From someone else, built elsewhere* (Components…, for someone else's component that came with a build made from its source; *Build* is still offered, after the same question);
   - the button labels *Export…*, *Export*, *Open share file…*, *Keep mine*, and the row words *Built by version <x>* and *Not built*.
 
 ## Owner items
 
-- An imported component that came with its build is shown as *From someone else, not built* in Components…, though it can be put on a slide at once, as its build runs in the sandbox. *not built* means *not built on this computer*. A plainer word may be wanted.
 - *Open share file…* and Ctrl+O read any file the dialog gives. Export doesn't add `.spcomponents` to a name typed without it, so such a file opens only through *Open share file…*.
 
 ## Left for I3
