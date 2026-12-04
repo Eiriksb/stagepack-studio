@@ -929,10 +929,10 @@ fn is_marker(c: char) -> bool {
 }
 
 /// `text` as it's drawn: line endings as the text model has them, so that a caret's offset is
-/// the drawn text's, and each marker of a component in a line drawn as a word joiner: nothing,
-/// no wider, and no place to break. Like the marker it's three bytes long, so that a caret's
+/// the drawn text's, and each marker of a component in a line drawn as an invisible separator: nothing,
+/// no wider, and neither a place to break nor one that can't be. Like the marker it's three bytes long, so that a caret's
 /// offset in the text is still its offset in what's drawn.
 fn drawn_text(text: &str) -> String {
     let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() };
-    if text.contains(is_marker) { text.replace(is_marker, "\u{2060}") } else { text }
+    if text.contains(is_marker) { text.replace(is_marker, "\u{2063}") } else { text }
 }

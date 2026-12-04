@@ -428,7 +428,7 @@ fn spaced_text_in_a_shrink_wrapped_box_stays_on_one_line() {
 
 #[test]
 fn the_markers_of_a_component_in_a_line_are_never_drawn() {
-    // A word joiner takes each marker's place: no glyph, no width, no break, and the same bytes.
+    // An invisible separator takes each marker's place: no glyph, no width, and the same bytes.
     let drawn = |source: &str| {
         let (slide, _) = lay_out(source);
         let layer = slide.layers.iter().find(|layer| layer.items.iter().any(|item| matches!(item, DisplayItem::Text { .. }))).expect("a layer with text");
@@ -445,4 +445,51 @@ fn the_markers_of_a_component_in_a_line_are_never_drawn() {
     assert_eq!(positions(&glyphs), positions(&plain_glyphs));
     let (lines, ..) = drawn("a <Icon name=\"star\" /> b\n");
     assert!(lines.iter().all(|line| !line.contains('\u{FFFC}')), "{lines:?}");
+}
+
+/// Per drawn line, the visible glyphs' `(x, width)`, of the first text of a slide made of `source`.
+fn wrapped(source: &str) -> Vec<Vec<(f32, f32)>> {
+    let (slide, _) = lay_out(source);
+    let layer = slide.layers.iter().find(|layer| layer.items.iter().any(|item| matches!(item, DisplayItem::Text { .. }))).expect("a layer with text");
+    first_text(layer).buffer.layout_runs().map(|run| run.glyphs.iter().filter(|glyph| glyph.w > 0.0).map(|glyph| (glyph.x, glyph.w)).collect()).collect()
+}
+
+#[test]
+fn a_component_in_a_line_does_not_change_where_the_line_wraps() {
+    let words: Vec<&str> = "Uses AGPL licensed parts of the tool in every release that ships, including the older ones people still run".split(' ').collect();
+    // A narrow box, so that the paragraph wraps in several places.
+    let boxed = |text: &str| format!("<Box x=\"100\" y=\"100\" w=\"420\">\n\n{text}\n\n</Box>\n");
+    let plain = wrapped(&boxed(&words.join(" ")));
+    assert!(plain.len() >= 4, "the box is narrow enough to wrap: {}", plain.len());
+    for at in 0..words.len() {
+        // The element around one word, around two, empty between two, and inside a word.
+        let mut variants = Vec::new();
+        let mut around = words.clone();
+        let wrapped_word = format!("<Chip>{}</Chip>", words[at]);
+        around[at] = &wrapped_word;
+        variants.push(around.join(" "));
+        if at + 1 < words.len() {
+            let two = format!("<Chip>{} {}</Chip>", words[at], words[at + 1]);
+            let mut around = words.clone();
+            around[at] = &two;
+            around.remove(at + 1);
+            variants.push(around.join(" "));
+        }
+        let mut around = words.clone();
+        let empty = format!("{}<Icon name=\"star\" />", words[at]);
+        around[at] = &empty;
+        variants.push(around.join(" "));
+        let split = words[at].len() / 2;
+        let mut around = words.clone();
+        let inside = format!("<Chip>{}</Chip>{}", &words[at][..split], &words[at][split..]);
+        around[at] = &inside;
+        variants.push(around.join(" "));
+        for variant in variants {
+            let (same, with_elements) = (plain.clone(), wrapped(&boxed(&variant)));
+            // The same words give the same lines, the same widths and the same places.
+            let counts = |lines: &[Vec<(f32, f32)>]| lines.iter().map(Vec::len).collect::<Vec<_>>();
+            assert_eq!(counts(&with_elements), counts(&same), "{variant}");
+            assert_eq!(with_elements, same, "{variant}");
+        }
+    }
 }
