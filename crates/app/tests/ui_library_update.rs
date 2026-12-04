@@ -23,7 +23,7 @@ use stagepack_studio::inspector::{
     INSPECTOR_ADD_TO_LIBRARY_ID, INSPECTOR_MESSAGE_ID, INSPECTOR_SHOW_CHANGES_ID, INSPECTOR_UPDATE_ID, KEEP_LIBRARYS_ID,
     LIBRARY_CHANGES_ID, LIBRARY_QUESTION_ID, REPLACE_CHANGES_ID, REPLACE_IN_LIBRARY_ID, UPDATE_CANCEL_ID,
 };
-use stagepack_studio::library::{Library, build_library};
+use stagepack_studio::library::{Library, LibraryFile, build_library};
 use stagepack_studio::permissions::BuildPermissions;
 use stagepack_studio::workspace_view;
 
@@ -372,10 +372,17 @@ fn add_to_my_library_asks_when_the_name_is_taken(cx: &mut TestAppContext) {
     // Replaced from a talk whose folder isn't always built, it's someone else's.
     click_on(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID);
     click_on(typing, cx, REPLACE_IN_LIBRARY_ID);
+    assert_eq!(typing.status(cx).as_deref(), Some("Added Chip to your library."));
     assert_eq!(library_source(&setup, "Chip"), TALKS_CHIP.as_bytes());
     assert!(setup.library.is_imported("Chip"));
     assert_eq!(typing.source(cx), CHIP_TALK, "the talk isn't touched");
     assert!(!typing.document(cx).read_with(cx, |document, _| document.can_undo()));
+
+    // Once added, there's nothing to add; so the library's is put back to try again.
+    library_looked_at_again(&setup, cx);
+    assert!(!shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "the library has the talk's Chip");
+    let starter_file = LibraryFile { tag: "Chip".into(), file: "chip".into(), source: starter.clone(), build: None };
+    assert!(setup.library.add(starter_file, true, false).unwrap());
 
     // From one that is, it's yours.
     let permissions = tempfile::tempdir().unwrap();
@@ -413,4 +420,101 @@ fn nothing_is_offered_in_the_show(cx: &mut TestAppContext) {
             .unwrap();
         assert!(offered.is_empty(), "{offered:?}");
     }
+}
+
+/// Sets `typing`'s talk folder to be always built, as *Always build* would.
+fn always_build(setup: &Setup, cx: &mut TestAppContext) -> tempfile::TempDir {
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    let permissions = tempfile::tempdir().unwrap();
+    let mut always = BuildPermissions::load(permissions.path().join("permissions.json"));
+    always.set_always(&folder).unwrap();
+    cx.update(|cx| typing.view.update(cx, |view, _| view.set_permissions_for_test(always)));
+    library_looked_at_again(setup, cx);
+    permissions
+}
+
+#[gpui_kit::test]
+fn a_rebuilt_copy_keeps_where_it_came_from(cx: &mut TestAppContext) {
+    let setup = kicker_talk(cx, None, true, false);
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    library_kicker_at(&setup, 30, cx);
+    // The talk's edited copy is built, as Build components does.
+    assert!(shown(typing, cx, workspace_view::BUILD_ONCE_ID), "the edited copy needs building");
+    click_on(typing, cx, workspace_view::BUILD_ONCE_ID);
+    wait(cx, 500);
+    typing.settle(cx);
+    let entry = index_entry(&folder, "Kicker");
+    let talks = std::fs::read(folder.join("components/kicker.rs")).unwrap();
+    assert_eq!(entry.source_hash, source_hash(&talks), "built from the edited copy");
+    let origin = entry.origin.expect("it still says where it came from");
+    assert_eq!(origin.library, setup.library.id());
+    assert_eq!(origin.name, "Kicker");
+    assert_ne!(origin.source_hash, entry.source_hash);
+
+    select(typing, cx, "<Kicker");
+    let message = said(typing, cx, INSPECTOR_MESSAGE_ID).expect("a message");
+    assert!(message.contains("Your library has a newer Kicker."), "{message}");
+    assert!(message.contains("This talk's copy was changed since it was copied."), "{message}");
+    assert!(shown(typing, cx, INSPECTOR_UPDATE_ID));
+}
+
+#[gpui_kit::test]
+fn a_copy_from_another_library_is_added_as_someone_elses_even_when_always_built(cx: &mut TestAppContext) {
+    let setup = kicker_talk(cx, Some(ANOTHER_LIBRARY), false, false);
+    let typing = &setup.typing;
+    let _permissions = always_build(&setup, cx);
+    library_kicker_at(&setup, 30, cx);
+    select(typing, cx, "<Kicker");
+    click_on(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID);
+    assert_eq!(said(typing, cx, LIBRARY_QUESTION_ID).as_deref(), Some("Your library already has a Kicker."));
+    click_on(typing, cx, REPLACE_IN_LIBRARY_ID);
+    assert_eq!(size_in(&String::from_utf8(library_source(&setup, "Kicker")).unwrap()), "24", "the talk's is added");
+    assert!(setup.library.is_imported("Kicker"), "another library's is someone else's");
+}
+
+#[gpui_kit::test]
+fn an_edited_copy_is_given_back_to_your_library(cx: &mut TestAppContext) {
+    let setup = kicker_talk(cx, None, true, false);
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    let _permissions = always_build(&setup, cx);
+    select(typing, cx, "<Kicker");
+    assert_eq!(said(typing, cx, INSPECTOR_MESSAGE_ID), None, "the library has nothing newer");
+    assert!(shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "the copy was changed, so it can be given back");
+
+    click_on(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID);
+    assert_eq!(said(typing, cx, LIBRARY_QUESTION_ID).as_deref(), Some("Your library already has a Kicker."));
+    click_on(typing, cx, REPLACE_IN_LIBRARY_ID);
+    assert_eq!(typing.status(cx).as_deref(), Some("Added Kicker to your library."));
+    let talks = std::fs::read(folder.join("components/kicker.rs")).unwrap();
+    assert_eq!(library_source(&setup, "Kicker"), talks, "the library has the talk's copy");
+    assert!(!setup.library.is_imported("Kicker"), "it was yours, from a folder always built");
+    library_looked_at_again(&setup, cx);
+    select(typing, cx, "<Kicker");
+    assert!(!shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "there's nothing left to add");
+    assert!(!shown(typing, cx, INSPECTOR_UPDATE_ID), "the library's is the talk's");
+    assert_eq!(said(typing, cx, INSPECTOR_MESSAGE_ID), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_restores_what_your_library_removed(cx: &mut TestAppContext) {
+    let setup = kicker_talk(cx, None, false, false);
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    select(typing, cx, "<Kicker");
+    assert!(!shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "it's the library's already");
+
+    setup.library.remove("Kicker").unwrap();
+    library_looked_at_again(&setup, cx);
+    select(typing, cx, "<Kicker");
+    assert!(shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "the library no longer has it");
+    click_on(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID);
+    assert_eq!(said(typing, cx, LIBRARY_QUESTION_ID), None, "nothing to ask: the name is free");
+    assert_eq!(typing.status(cx).as_deref(), Some("Added Kicker to your library."));
+    assert_eq!(library_source(&setup, "Kicker"), std::fs::read(folder.join("components/kicker.rs")).unwrap());
+    library_looked_at_again(&setup, cx);
+    select(typing, cx, "<Kicker");
+    assert!(!shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "there's nothing left to add");
 }

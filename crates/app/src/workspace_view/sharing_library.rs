@@ -204,7 +204,8 @@ impl WorkspaceView {
 
     /// Adds the talk's own component `tag` to your library, with its build if it's up to date,
     /// asking first if the library has a component of that name. It counts as from someone else
-    /// unless the talk's folder is one whose components are always built.
+    /// unless the talk's folder is one whose components are always built and the talk's copy
+    /// says it came from no library, or from this one.
     pub(crate) fn add_to_library(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;
@@ -215,7 +216,9 @@ impl WorkspaceView {
         let Some(file) = document.read(cx).library_file(tag) else {
             return;
         };
-        let imported = !self.always_build;
+        let id = self.library(cx).map(|library| library.id().to_string());
+        let theirs = document.read(cx).copied_from(tag).is_some_and(|origin| Some(&origin.library) != id.as_ref());
+        let imported = !self.always_build || theirs;
         if !self.library_entries(cx).iter().any(|entry| entry.tag == tag) {
             return self.add_now(file, false, imported, cx);
         }
@@ -230,8 +233,10 @@ impl WorkspaceView {
             return;
         };
         let tag = file.tag.clone();
-        if let Err(error) = library.add(file, replace, imported) {
-            self.say(format!("{tag} couldn't be added to your library: {error}."), cx);
+        match library.add(file, replace, imported) {
+            Ok(true) => self.say_for_a_while(added_to_library(&tag), cx),
+            Ok(false) => {}
+            Err(error) => self.say(format!("{tag} couldn't be added to your library: {error}."), cx),
         }
         library_changed_soon(cx);
     }
@@ -270,6 +275,11 @@ impl WorkspaceView {
                 )
         });
     }
+}
+
+/// What's said once `tag` was added to your library from a talk.
+fn added_to_library(tag: &str) -> String {
+    format!("Added {tag} to your library.")
 }
 
 /// Makes `opened` the app's library, in place of any open, watched for changes if `watch`, and

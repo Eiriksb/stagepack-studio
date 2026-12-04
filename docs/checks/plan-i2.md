@@ -19,7 +19,8 @@ Components you write live in a library of yours and are offered on the Insert ta
   - Inserting copies the source and the build into the talk as pending files, saved with it. The build's index entry gains `origin: {library, name, source_hash}`, and `INDEX_FORMAT` stays 1.
 - **Update.** The copy's form says *Your library has a newer <Tag>.*, with *Update* and *Show changes*, only for a copy of this library's.
   - *Update* is one edit, which Undo and Redo take back and bring again. It asks first if the talk's copy was changed.
-  - *Add to my library* is on the form of a talk's own component.
+  - *Add to my library* is on the form of a talk's own component, unless it's an unchanged copy of one the library still has, or the library's of that name has the same source.
+  - Apps from before I2 drop `origin` when they rewrite a talk's `build/index.json`, as they do when they build its components: the talk still draws, but *Update* is no longer offered for it.
 - **Components….** It lists the library, each row with its comment and state, and *Open file*, *Build* and *Remove*. *Open file* opens the source with the system's opener (`xdg-open`, `cmd /C start`, `open`).
 - **Sharing** (Task 6).
   - *Export…* in Components… ticks every row. *Export* then asks where to save, suggesting `components.spcomponents`, and writes a zip holding `manifest.json`, each source, each build made from its source, and `build/index.json`.
@@ -63,6 +64,7 @@ Tasks 1 to 5 each recorded their own runs in their reports. The whole workspace 
   - *That component has the name of a built-in one, so it wasn't added.* (inserting a library component named like a built-in);
   - the *Show changes* dialog's title, *Your library's <Tag>*;
   - *<Tag> couldn't be added to your library: <error>.* (*Add to my library*, and an import that fails part way);
+  - *Added <Tag> to your library.* (*Add to my library*, once it's added; the owner's ruling);
   - *These are too long to show here.* (*Show changes* on very long sources);
   - the import dialog's title, *Add components to your library*;
   - *Exported <file>.* and *<file> couldn't be written: <error>.* (Export);
@@ -73,9 +75,9 @@ Tasks 1 to 5 each recorded their own runs in their reports. The whole workspace 
 
 ## Owner items
 
-- *Open share file…* and Ctrl+O read any file the dialog gives. Export doesn't add `.spcomponents` to a name typed without it, so such a file opens only through *Open share file…*.
+- *Open share file…* and Ctrl+O read any file the dialog gives. Export adds `.spcomponents` to a name typed without it, after the Save dialog: that dialog asked about the name as typed, so a file of the longer name is written over without asking.
 
 ## Left for I3
 
 - Elements inside text, the PowerPoint picture of a text box holding one, and the I1 leftovers in [`plan-i1.md`](plan-i1.md) (an `.outline_width()` maker, a public `stack`, centring and trailing letter spacing).
-- The minor points deferred in Plan I2's reviews: an unsaved *Update* isn't kept in the recovery copy; Save As paths with replaced files are untested; *Add to my library* stays on the form after it succeeds and says nothing; the library is rescanned more often than it needs to be; and `system_opener` waits on `xdg-open`.
+- The minor points deferred in Plan I2's reviews: an unsaved *Update* isn't kept in the recovery copy; Save As paths with replaced files are untested; the library is rescanned more often than it needs to be; and `system_opener` waits on `xdg-open`.

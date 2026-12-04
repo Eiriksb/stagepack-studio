@@ -16,7 +16,9 @@ use crate::library::{Library, LibraryCopy, LibraryEntry, LibraryFile};
 pub struct LibraryActions {
     /// An update of the talk's copy to your library's newer one.
     pub update: Option<UpdateOffer>,
-    /// Whether it can be added to your library: it isn't a copy of one of its components.
+    /// Whether it can be added to your library: it isn't a copy of one of its components, or
+    /// it is but was changed since it was copied, or the library no longer has the one it was
+    /// copied from; and the library's component of its name isn't the same source.
     pub add: bool,
 }
 
@@ -306,11 +308,20 @@ impl Document {
             return LibraryActions::default();
         };
         let entry = self.index_entry(tag);
-        let ours = entry.as_ref().and_then(|entry| entry.origin.as_ref()).is_some_and(|origin| origin.library == library.id);
+        let source = self.files.read(&source_path);
+        let talks = source.as_deref().map(source_hash);
+        let origin = entry.as_ref().and_then(|entry| entry.origin.as_ref()).filter(|origin| origin.library == library.id);
         let update = entry
-            .filter(|_| ours)
-            .and_then(|entry| offer_from(&library.id, &library.entries, &entry, &self.files.read(&source_path)?));
-        LibraryActions { update, add: !ours }
+            .as_ref()
+            .filter(|_| origin.is_some())
+            .and_then(|entry| offer_from(&library.id, &library.entries, entry, source.as_deref()?));
+        // A copy of one of the library's is given back once it was changed, or the library no
+        // longer has what it was copied from; nothing is added that the library has already.
+        let given_back = origin.is_none_or(|origin| {
+            talks.as_ref() != Some(&origin.source_hash) || !library.entries.iter().any(|theirs| theirs.tag == origin.name)
+        });
+        let same = library.entries.iter().any(|theirs| theirs.tag == tag && Some(&theirs.source_hash) == talks.as_ref());
+        LibraryActions { update, add: given_back && !same }
     }
 
     /// Where the source of the talk's own component `tag` is, if it has one.

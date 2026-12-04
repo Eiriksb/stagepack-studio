@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
-use slides_components::{BuildEntry, BuildIndex, component_tag};
+use gpui_kit::{App, AppContext as _, Bounds, Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size};
+use slides_components::{BuildEntry, BuildIndex, Diagnostic, component_tag};
 use slides_engine::Moment;
 use stagepack_studio::builds::Compile;
 use stagepack_studio::library::opener::Opener;
@@ -24,7 +24,7 @@ use stagepack_studio::library::import::{IMPORT_ADD_ID, IMPORT_CANCEL_ID, IMPORT_
 use stagepack_studio::library::share::{ShareError, read_share, write_share};
 use stagepack_studio::library::window::{
     LIBRARY_ASKED_ID, LIBRARY_EXPORT_GO_ID, LIBRARY_EXPORT_ID, LIBRARY_IMPORT_ID, LIBRARY_NO_ID, LIBRARY_PROBLEM_ID, LIBRARY_SAID_ID, LIBRARY_WINDOW_ID,
-    LIBRARY_YES_ID, SHARE_FILE_NAME, build_id, open_id, remove_id, row_id, tick_id,
+    LIBRARY_YES_ID, SHARE_FILE_NAME, build_id, open_id, problem_id, remove_id, row_id, tick_id,
 };
 use stagepack_studio::library::{LIBRARY_FOLDER, Library, LibraryFile, LibraryProblem, build_library};
 use stagepack_studio::permissions::BuildPermissions;
@@ -484,6 +484,12 @@ fn export_then_open_in_another_library(cx: &mut TestAppContext) {
     for tag in ["Card", "Chip", "Kicker", "Steps"] {
         assert!(shows(&typing, cx, tick_id(tag)), "{tag}");
     }
+    // Kicker's row says why it didn't build, so Steps, the last, is scrolled to first.
+    typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        window.scroll(row_id("Card"), ScrollDelta::Pixels(point(px(0.), px(-400.))), cx);
+    });
+    typing.settle(cx);
     click(&typing, cx, tick_id("Steps"));
     let scratch = tempfile::tempdir().unwrap();
     let out = scratch.path().join("shared.spcomponents");
@@ -677,4 +683,86 @@ fn opening_a_share_file_from_the_open_dialog_imports(cx: &mut TestAppContext) {
     assert!(!shows(&typing, cx, IMPORT_DIALOG_ID));
     assert_eq!(typing.status(cx), Some(ShareError::NotAShare.to_string()));
     assert_eq!(typing.source(cx), "# One\n");
+}
+
+#[gpui_kit::test]
+fn a_build_that_failed_says_why_under_its_row(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let chip = root.path().join("components/chip.rs");
+    let source = std::fs::read_to_string(&chip).unwrap();
+    std::fs::write(&chip, format!("{source}// broken\n")).unwrap();
+    let typing = open(cx, "# One\n");
+    let (fake, _) = compiler::fake_compiler();
+    // A broken source is refused twice over, the first time in two lines.
+    let compile: Compile = Arc::new(move |file: &str, source: &str| {
+        fake(file, source).map_err(|_| {
+            vec![
+                Diagnostic { file: file.to_string(), line: 12, message: "expected `;`\nhelp: add `;` here".to_string() },
+                Diagnostic { file: file.to_string(), line: 14, message: "cannot find value `x`".to_string() },
+            ]
+        })
+    });
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library, compile, opener, cx);
+    show_library(&typing, cx);
+    assert!(labels_within(&typing, cx, row_id("Chip")).iter().any(|label| label == "Needs building"));
+    assert_eq!(label_of(&typing, cx, problem_id("Chip")).as_deref(), Some("components/chip.rs:12: expected `;`"));
+    for tag in ["Card", "Kicker", "Steps"] {
+        assert!(!shows(&typing, cx, problem_id(tag)), "{tag} built");
+    }
+
+    // Mended and built again, it has nothing left to say.
+    std::fs::write(&chip, &source).unwrap();
+    click(&typing, cx, build_id("Chip"));
+    assert!(labels_within(&typing, cx, row_id("Chip")).iter().any(|label| label == "Built"));
+    assert!(!shows(&typing, cx, problem_id("Chip")));
+}
+
+#[gpui_kit::test]
+fn export_names_the_file_as_a_share_file(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let typing = open(cx, "# One\n");
+    let (compile, _) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library, compile, opener, cx);
+    let scratch = tempfile::tempdir().unwrap();
+    for (chosen, written) in [("shared", "shared.spcomponents"), ("kept.zip", "kept.zip.spcomponents"), ("Loud.SPCOMPONENTS", "Loud.SPCOMPONENTS")] {
+        show_library(&typing, cx);
+        click(&typing, cx, LIBRARY_EXPORT_ID);
+        click(&typing, cx, LIBRARY_EXPORT_GO_ID);
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "a Save dialog is showing");
+        let out = scratch.path().join(chosen);
+        cx.simulate_new_path_selection(move |_| Some(out));
+        settle_work(&typing, cx);
+        assert!(!scratch.path().join(chosen).exists() || chosen == written, "{chosen}");
+        let share = read_share(&scratch.path().join(written)).expect(written);
+        assert_eq!(share.components.len(), 4, "{written}");
+        assert_eq!(label_of(&typing, cx, LIBRARY_SAID_ID), Some(format!("Exported {written}.")));
+        close_dialogs(&typing, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_version_is_cut_short_in_the_dialog(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    build_library(&library, &compiler::fake_compiler().0);
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("long.spcomponents");
+    write_share(&library, &["Chip".to_string()], &out, &"9".repeat(1 << 19)).unwrap();
+    let typing = open(cx, "# One\n");
+    let (compile, _) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library, compile, opener, cx);
+    show_library(&typing, cx);
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, out);
+    let row = labels_within(&typing, cx, import_row_id("Chip"));
+    let built = row.iter().find(|label| label.starts_with("Built by version ")).expect("says how it came");
+    let version = built.strip_prefix("Built by version ").unwrap();
+    assert!(version.chars().count() <= 32, "{} characters", version.chars().count());
+    assert!(version.ends_with('…'), "{version}");
 }

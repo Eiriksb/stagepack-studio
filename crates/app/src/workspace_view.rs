@@ -2130,7 +2130,7 @@ fn footer_line(id: &'static str, line: SharedString, color: Hsla) -> impl IntoEl
 /// The most problems the panel lists, before it says how many more there are.
 const MAX_PROBLEM_LINES: usize = 20;
 
-fn problem_line(problem: &Diagnostic) -> SharedString {
+pub(crate) fn problem_line(problem: &Diagnostic) -> SharedString {
     if problem.line == 0 {
         format!("{}: {}", problem.file, problem.message).into()
     } else {

@@ -11,7 +11,7 @@ use std::io::{self, Read, Write as _};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use slides_components::{BuildEntry, BuildIndex, INDEX_FILE, MAX_MODULE_BYTES, component_tag, safe_stem, source_hash};
+use slides_components::{BuildEntry, BuildIndex, INDEX_FILE, MAX_MODULE_BYTES, component_tag, safe_stem, shortened, source_hash};
 use slides_engine::{COMPONENTS_FOLDER, MAX_INDEX_BYTES, MAX_SOURCE_BYTES, normalise, write_atomically};
 use zip::ZipArchive;
 use zip::write::SimpleFileOptions;
@@ -32,6 +32,8 @@ const MAX_UNPACKED_BYTES: u64 = 128 * 1024 * 1024;
 /// The most bytes its manifest can have: far more than 64 components' names need.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const BUILD_FOLDER: &str = "build";
+/// The most characters of the version of the app that wrote a share file that are kept.
+const MAX_VERSION_CHARS: usize = 32;
 
 /// Whether `path` names a share file, by its extension.
 pub fn is_share_file(path: &Path) -> bool {
@@ -41,7 +43,7 @@ pub fn is_share_file(path: &Path) -> bool {
 /// What a share file holds.
 #[derive(Clone, Debug)]
 pub struct Share {
-    /// The version of the app that wrote it.
+    /// The version of the app that wrote it, as it says, held to 32 characters.
     pub app_version: String,
     pub components: Vec<SharedComponent>,
 }
@@ -304,7 +306,8 @@ pub fn read_share(path: &Path) -> Result<Share, ShareError> {
             file: LibraryFile { tag: component.tag, file: component.file, source, build },
         });
     }
-    Ok(Share { app_version: manifest.app_version, components })
+    // Someone else's words, shown in every row: held to a version's length.
+    Ok(Share { app_version: shortened(&manifest.app_version, MAX_VERSION_CHARS), components })
 }
 
 /// The bytes of entry `at`, which says it holds at most `limit`; one that holds more or less

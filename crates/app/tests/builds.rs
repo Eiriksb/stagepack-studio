@@ -686,3 +686,32 @@ fn the_cargo_file_works_with_cargo() {
     assert!(!marker.exists(), "the talk's {} ran", std::fs::read_to_string(&marker).unwrap_or_default());
     assert_eq!(everything_in(&folder), before, "cargo wrote nothing in the talk");
 }
+
+#[test]
+fn a_copy_built_again_keeps_where_it_came_from() {
+    use slides_components::{BuildEntry, Origin};
+    let score = source("Score");
+    let dir = talk(&[("score.rs", &score)]);
+    let (compile, _) = fake_compiler();
+    build_components(dir.path(), &compile);
+    // The talk's Score says it was copied from a library; another, Goal, says nothing.
+    let origin = Origin { library: "0123456789abcdef0123456789abcdef".into(), name: "Score".into(), source_hash: source_hash(score.as_bytes()) };
+    let mut entries = index(dir.path());
+    entries.components[0].origin = Some(origin.clone());
+    std::fs::write(dir.path().join(INDEX_FILE), serde_json::to_vec_pretty(&entries).unwrap()).unwrap();
+    let goal = source("Goal");
+    std::fs::write(dir.path().join("components/goal.rs"), &goal).unwrap();
+
+    // The copy is edited, and built again.
+    let edited = format!("{score}// edited\n");
+    std::fs::write(dir.path().join("components/score.rs"), &edited).unwrap();
+    let BuildOutcome { built, problems, .. } = build_components(dir.path(), &compile);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(built.len(), 2, "{built:?}");
+    let entries = index(dir.path()).components;
+    let score_entry = entries.iter().find(|entry| entry.tag == "Score").unwrap();
+    assert_eq!(score_entry.source_hash, source_hash(edited.as_bytes()));
+    assert_eq!(score_entry.origin, Some(origin));
+    let goal_entry: &BuildEntry = entries.iter().find(|entry| entry.tag == "Goal").unwrap();
+    assert_eq!(goal_entry.origin, None, "one that wasn't copied still says nothing");
+}

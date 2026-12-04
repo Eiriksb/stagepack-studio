@@ -19,7 +19,8 @@ pub struct UpdateOffer {
 
 /// What *Update* offers for `entry`, the talk's index entry of a component whose source is
 /// `talk_source`: only when it was copied from `library`, by its id, the library has the
-/// component it was copied from, and that one's source is no longer what was copied.
+/// component it was copied from, and that one's source is no longer what was copied, nor what
+/// the talk's copy is now, as it is once the talk's copy was given back.
 pub fn offer(library: &Library, entry: &BuildEntry, talk_source: &[u8]) -> Option<UpdateOffer> {
     offer_from(library.id(), &library.entries(), entry, talk_source)
 }
@@ -32,12 +33,13 @@ pub fn offer_from(id: &str, entries: &[LibraryEntry], entry: &BuildEntry, talk_s
         return None;
     }
     let theirs = entries.iter().find(|theirs| theirs.tag == origin.name)?;
-    if theirs.source_hash == origin.source_hash {
+    let talks = source_hash(talk_source);
+    if theirs.source_hash == origin.source_hash || theirs.source_hash == talks {
         return None;
     }
     Some(UpdateOffer {
         tag: entry.tag.clone(),
-        changed: source_hash(talk_source) != origin.source_hash,
+        changed: talks != origin.source_hash,
         ready: theirs.state == ComponentState::UpToDate,
     })
 }

@@ -14,8 +14,8 @@ use std::path::PathBuf;
 
 use super::LibraryEntry;
 use super::opener::Opener;
-use super::share::{read_share, write_share};
-use crate::workspace_view::{self, WorkspaceView};
+use super::share::{SHARE_EXTENSION, read_share, write_share};
+use crate::workspace_view::{self, WorkspaceView, problem_line};
 
 pub const LIBRARY_WINDOW_ID: &str = "library-window";
 /// Why the library can't be shown, in place of its rows.
@@ -71,6 +71,11 @@ pub fn remove_id(tag: &str) -> SharedString {
 /// The id of the state of the component `tag`.
 pub fn state_id(tag: &str) -> SharedString {
     format!("library-state-{tag}").into()
+}
+
+/// The id of what stopped the last build of the component `tag`, under its row.
+pub fn problem_id(tag: &str) -> SharedString {
+    format!("library-build-problem-{tag}").into()
 }
 
 /// What a row says of `entry`'s state.
@@ -250,7 +255,7 @@ impl LibraryWindow {
         let chosen = cx.prompt_for_new_path(&folder, Some(SHARE_FILE_NAME));
         cx.spawn_in(window, async move |this, cx| {
             let out: PathBuf = match chosen.await {
-                Ok(Ok(Some(out))) => out,
+                Ok(Ok(Some(out))) => with_share_extension(out),
                 Ok(Err(error)) => {
                     let problem = format!("Could not show the Save dialog: {error}");
                     this.update(cx, |this, cx| this.say(problem, cx)).ok();
@@ -303,12 +308,12 @@ impl LibraryWindow {
 
 impl Render for LibraryWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (problem, entries) = match self.view.upgrade() {
+        let (problem, entries, build_problems) = match self.view.upgrade() {
             Some(view) => {
                 let view = view.read(cx);
-                (view.library_problem(cx), view.library_entries(cx).to_vec())
+                (view.library_problem(cx), view.library_entries(cx).to_vec(), view.library_build_problems(cx).to_vec())
             }
-            None => (None, Vec::new()),
+            None => (None, Vec::new(), Vec::new()),
         };
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -318,6 +323,13 @@ impl Render for LibraryWindow {
         let rows = entries.into_iter().map(|entry| {
             let tag = entry.tag.clone();
             let up_to_date = entry.state == ComponentState::UpToDate && !entry.imported;
+            // What stopped its last build, if it was built and failed: the first line of the
+            // first thing said, as the rest follows from it, and the window is no place for more.
+            let source_file = format!("{COMPONENTS_FOLDER}/{}.rs", entry.file);
+            let failed = build_problems.iter().find(|problem| problem.file == source_file).map(|problem| {
+                let line = problem_line(problem);
+                SharedString::from(line.lines().next().unwrap_or_default().to_string())
+            });
             let (opened, built, removed, ticking) = (entry.clone(), entry.clone(), entry.clone(), tag.clone());
             let tick = ticked.as_ref().map(|ticked| {
                 Checkbox::new(tick_id(&tag))
@@ -344,7 +356,8 @@ impl Render for LibraryWindow {
                         .when_some(entry.comment.clone(), |this, comment| {
                             this.child(div().text_sm().text_color(muted).child(said(format!("library-comment-{tag}"), comment)))
                         })
-                        .child(div().text_sm().text_color(muted).child(said(state_id(&tag), state_words(&entry)))),
+                        .child(div().text_sm().text_color(muted).child(said(state_id(&tag), state_words(&entry))))
+                        .when_some(failed, |this, failed| this.child(div().text_sm().text_color(danger).child(said(problem_id(&tag), failed)))),
                 )
                 .child(
                     h_flex()
@@ -415,6 +428,18 @@ impl Render for LibraryWindow {
             })
             .when_some(self.said.clone(), |this, said_now| this.child(div().text_sm().text_color(said_color).child(said(LIBRARY_SAID_ID, said_now))))
     }
+}
+
+/// `path`, ending in `.spcomponents`, in any case, as a share file is known by: added if not.
+fn with_share_extension(path: PathBuf) -> PathBuf {
+    let named = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SHARE_EXTENSION));
+    if named {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(SHARE_EXTENSION);
+    PathBuf::from(name)
 }
 
 /// Words shown, by `id`, with the same words as their name for anything that reads them out.

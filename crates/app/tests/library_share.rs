@@ -296,3 +296,17 @@ fn importing_keeps_yours_unless_you_say_replace() {
     assert!(library.is_imported("Chip"));
     assert_eq!(tags(&library), ["Badge", "Card", "Chip", "Kicker", "Steps"]);
 }
+
+#[test]
+fn a_long_app_version_is_cut_short() {
+    let root = tempfile::tempdir().unwrap();
+    let library = built_library(root.path());
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("long.spcomponents");
+    write_share(&library, &["Chip".to_string()], &out, &"9".repeat(1 << 19)).unwrap();
+    let share = read_share(&out).unwrap();
+    assert_eq!(share.app_version, format!("{}…", "9".repeat(31)));
+    // A version of ordinary length is kept as it is.
+    write_share(&library, &["Chip".to_string()], &out, VERSION).unwrap();
+    assert_eq!(read_share(&out).unwrap().app_version, VERSION);
+}

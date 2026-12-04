@@ -245,7 +245,8 @@ pub(crate) fn write_build(folder: &Path, entry: &BuildEntry, module: &[u8]) -> i
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unreadable {
     /// A build: what it writes is true of the talk, so its entry takes the place of any for
-    /// the same component or file, and an index that can't be read is taken as empty, as the
+    /// the same component or file, keeping where that one says the talk's copy came from if
+    /// it says nothing of it itself; and an index that can't be read is taken as empty, as the
     /// scan already counts it as no builds at all.
     Replace,
     /// A save, for builds a paste brought: an entry is only ever added, beside the index's own,
@@ -279,8 +280,15 @@ pub(crate) fn merge_into_index(folder: &Path, entries: &[BuildEntry], unreadable
     for entry in entries {
         let there = index.components.iter().any(|kept| kept.tag == entry.tag || kept.file == entry.file);
         if unreadable == Unreadable::Replace || !there {
+            let mut entry = entry.clone();
+            // A build of a talk's copy of a library's component says nothing of where it came
+            // from, which the copy keeps, built again however often. A library's own entries
+            // never say, so its builds are as they were.
+            if unreadable == Unreadable::Replace && entry.origin.is_none() {
+                entry.origin = index.components.iter().find(|kept| kept.tag == entry.tag).and_then(|kept| kept.origin.clone());
+            }
             index.enter(entry.clone());
-            entered.push(entry.clone());
+            entered.push(entry);
         }
     }
     if entered.is_empty() {
