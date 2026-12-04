@@ -98,6 +98,21 @@ impl<'a> Ctx<'a> {
         self.data.height
     }
 
+    /// The size of the text the tag sits in: the line's, in a line of text, or else its region's.
+    pub fn text_size(&self) -> f32 {
+        if self.data.text_size > 0.0 { self.data.text_size } else { 40.0 }
+    }
+
+    /// The colour of the text the tag sits in, or the theme's text colour.
+    pub fn text_colour(&self) -> Color {
+        self.data.text_colour.unwrap_or(self.data.theme.text)
+    }
+
+    /// Whether the tag sits in a line of text, not on a line of its own.
+    pub fn inline(&self) -> bool {
+        self.data.inline
+    }
+
     pub fn theme(&self) -> &Theme {
         &self.data.theme
     }

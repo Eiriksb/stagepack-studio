@@ -171,6 +171,7 @@ mod probe {
             outline_width: 0.0,
             radius: 0.0,
             padding: 0.0,
+            padding_x: None,
             child: Some(Box::new(col![text("one"), text("two")])),
         }
     }

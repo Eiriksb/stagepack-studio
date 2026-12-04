@@ -238,6 +238,8 @@ impl Flow<'_, '_> {
         let moment = self.env.moment;
         let mut data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
         data.items = u32::try_from(tag_items(&tag.children).len()).unwrap_or(u32::MAX);
+        // A component in the flow sits in its region's text.
+        data = data.with_text(self.region.size, self.text_colour(), false);
         if let Some(component) = self.env.registry.get(&tag.name) {
             let (files, used, seen) = (self.env.files, Cell::new(0), self.env.components.assets_read().clone());
             let assets = |path: &str| read_asset(files, path, &used, &seen);
@@ -303,7 +305,7 @@ impl Flow<'_, '_> {
                 Some((picture.width() as f32, picture.height() as f32))
             }
             Element::Icon { size, .. } => Some((icon_side(*size), icon_side(*size))),
-            Element::Hit { child, .. } | Element::Styled { child, .. } => self.natural_size(child),
+            Element::Hit { child, .. } | Element::Styled { child, .. } | Element::OnBaseline { child } => self.natural_size(child),
             _ => None,
         }
     }
@@ -375,7 +377,7 @@ impl Flow<'_, '_> {
                 Some(self.plain_text(PlainText { text, size: *size, bold: *bold, color: *color, weight: *weight, caps: *caps, spacing: *spacing }, align))
             }
             Element::Stack { horizontal, gap, children } => self.stack(*horizontal, *gap, children, blocks, align),
-            Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, child } => {
+            Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, padding_x, child } => {
                 let child = child.as_deref();
                 // Whatever is in a stack starts at the corner. Anything else is centred, unless
                 // the positioned tag asks for an alignment.
@@ -392,13 +394,18 @@ impl Flow<'_, '_> {
                     None => size_when_empty(*width, *height, boxed),
                 };
                 let tail = if *kind == ShapeKind::Callout { CALLOUT_TAIL } else { 0.0 };
-                let pad = length(limited(*padding, MAX_SIZE));
+                let pad = length(limited(padding_x.unwrap_or(*padding), MAX_SIZE));
                 let style = Style {
                     size,
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::CENTER,
                     align_items: across,
-                    padding: taffy::Rect { left: pad, right: pad, top: pad, bottom: length(limited(*padding, MAX_SIZE) + tail) },
+                    padding: taffy::Rect {
+                        left: pad,
+                        right: pad,
+                        top: length(limited(*padding, MAX_SIZE)),
+                        bottom: length(limited(*padding, MAX_SIZE) + tail),
+                    },
                     ..Style::default()
                 };
                 let look = ShapeLook {
@@ -438,6 +445,8 @@ impl Flow<'_, '_> {
                 Some(self.placeholder(PLACED_TWICE.to_string(), size_when_empty(0.0, 0.0, boxed)))
             }
             Element::Styled { style, child } => self.with_styled(style, |flow| flow.element(child, blocks, align, boxed)),
+            // Where it sits on a line of text matters only in text, which a later task lays out.
+            Element::OnBaseline { child } => self.element(child, blocks, align, boxed),
             // Empty, and whatever a later version adds that this one can't draw.
             _ => None,
         }
@@ -449,8 +458,16 @@ impl Flow<'_, '_> {
             return None;
         }
         let gap = limited(gap, MAX_SIZE);
+        // A row still fills its column, and places its children along it as the column's text sits.
+        let justify = match align {
+            _ if !horizontal => JustifyContent::FLEX_START,
+            Align::Left => JustifyContent::FLEX_START,
+            Align::Center => JustifyContent::CENTER,
+            Align::Right => JustifyContent::FLEX_END,
+        };
         let style = Style {
             flex_direction: if horizontal { FlexDirection::Row } else { FlexDirection::Column },
+            justify_content: justify,
             gap: Size { width: length(gap), height: length(gap) },
             // All the room there is, even inside a parent that centres.
             flex_grow: 1.0,

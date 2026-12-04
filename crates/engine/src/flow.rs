@@ -221,7 +221,7 @@ pub(crate) struct Flow<'a, 'env> {
     tree: TaffyTree<Content>,
     /// What the tree's nodes are, for export.
     semantics: HashMap<NodeId, Semantic>,
-    region: &'a RegionDef,
+    pub(crate) region: &'a RegionDef,
     /// How wide the flow is, which a component is told as the room it has.
     pub(crate) width: f32,
     pub(crate) theme: &'a Theme,
@@ -492,6 +492,11 @@ impl<'a, 'env> Flow<'a, 'env> {
         if !self.notices.contains(&notice) {
             self.notices.push(notice);
         }
+    }
+
+    /// The colour text is drawn in here, as a `<Text>` tag around it says, or else the theme's.
+    pub(crate) fn text_colour(&self) -> toolkit::Color {
+        self.text_style.color.unwrap_or(self.theme.text)
     }
 
     fn region_look(&self) -> TextLook {

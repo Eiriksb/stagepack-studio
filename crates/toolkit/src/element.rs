@@ -42,6 +42,9 @@ pub enum Element {
         radius: f32,
         /// Space kept clear between the edge and what is inside.
         padding: f32,
+        /// Space kept clear at the left and right, where it isn't `padding`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding_x: Option<f32>,
         child: Option<Box<Element>>,
     },
     Picture { src: String, width: f32, height: f32 },
@@ -69,6 +72,9 @@ pub enum Element {
     Styled { style: TextStyle, child: Box<Element> },
     /// Where one item of the list between a component's tags goes, the first being 0.
     Item { index: u32 },
+    /// `child`, which in a line of text sits with its bottom on the line's baseline. Anywhere
+    /// else it is just `child`.
+    OnBaseline { child: Box<Element> },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -163,7 +169,7 @@ pub fn text(text: impl Into<String>) -> Element {
 }
 
 pub fn shape(kind: ShapeKind, width: f32, height: f32) -> Element {
-    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, child: None }
+    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, padding_x: None, child: None }
 }
 
 pub fn picture(src: impl Into<String>, width: f32, height: f32) -> Element {
@@ -194,6 +200,16 @@ pub fn problem(message: impl Into<String>) -> Element {
 /// `child`, named `name` in the events of the pointer over it.
 pub fn hit(name: impl Into<String>, child: Element) -> Element {
     Element::Hit { name: name.into(), child: Box::new(child) }
+}
+
+/// `children` one under the next.
+pub fn col_of(children: Vec<Element>) -> Element {
+    stack(false, children)
+}
+
+/// `children` side by side.
+pub fn row_of(children: Vec<Element>) -> Element {
+    stack(true, children)
 }
 
 #[doc(hidden)]
@@ -330,6 +346,21 @@ impl Element {
         self
     }
 
+    /// The width of a shape's outline, from 0 to 64. A value that isn't a number is ignored.
+    /// Other elements are unchanged.
+    pub fn outline_width(mut self, width: f32) -> Element {
+        if !width.is_finite() {
+            return self;
+        }
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.outline_width(width));
+        }
+        if let Element::Shape { outline_width, .. } = &mut self {
+            *outline_width = width.clamp(0.0, 64.0);
+        }
+        self
+    }
+
     /// The line around a path. Other elements are unchanged.
     pub fn stroke(mut self, color: Color, width: f32) -> Element {
         if let Element::Styled { .. } = self {
@@ -357,10 +388,30 @@ impl Element {
         if let Element::Styled { .. } = self {
             return self.through_style(|child| child.padding(value));
         }
-        if let Element::Shape { padding, .. } = &mut self {
+        if let Element::Shape { padding, padding_x, .. } = &mut self {
             *padding = value;
+            *padding_x = None;
         }
         self
+    }
+
+    /// The space a shape keeps clear at its left and right, and at its top and bottom. `padding`
+    /// sets both alike again. Other elements are unchanged.
+    pub fn padding_sides(mut self, horizontal: f32, vertical: f32) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.padding_sides(horizontal, vertical));
+        }
+        if let Element::Shape { padding, padding_x, .. } = &mut self {
+            *padding = vertical;
+            *padding_x = Some(horizontal);
+        }
+        self
+    }
+
+    /// In a line of text, this element sits with its bottom on the baseline, not centred on the
+    /// letters. Outside text it changes nothing.
+    pub fn on_baseline(self) -> Element {
+        Element::OnBaseline { child: Box::new(self) }
     }
 
     /// What is inside a shape. Other elements are unchanged.

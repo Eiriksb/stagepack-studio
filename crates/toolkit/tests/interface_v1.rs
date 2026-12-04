@@ -73,6 +73,7 @@ fn a_shape_holds() {
             outline_width: 0.0,
             radius: 4.0,
             padding: 0.0,
+            padding_x: None,
             child: None,
         },
     );

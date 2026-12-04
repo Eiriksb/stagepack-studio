@@ -116,16 +116,19 @@ These change an element, written after it with a dot:
 - `.caps()`: text drawn in capitals. What's written stays as it is: only the drawing changes.
 - `.spacing(0.16)`: room added after each letter, as a share of the text's size, so `0.16` is 16% of it. From `-0.5` to `2.0`.
 - `.fill(colour)`: the colour of text or an icon, or the inside of a shape or path.
-- `.outline(colour)`: a line around a shape.
+- `.outline(colour)`: a line around a shape. It is 1 unit wide, unless `.outline_width` says otherwise.
+- `.outline_width(2.0)`: how wide a shape's outline is, from 0 to 64.
 - `.stroke(colour, width)`: the line along a path.
 - `.gap(24.0)`: the space between the elements in a row or a column.
 - `.child(element)`: what's inside a shape, such as `shape(ShapeKind::Rounded, 120.0, 80.0).child(text("3"))`.
 - `.padding(8.0)`: the space a shape keeps clear between its edge and what's inside it.
+- `.padding_sides(14.0, 6.0)`: the same, with 14 units at the left and right and 6 at the top and bottom. `.padding` sets all four alike again.
+- `.on_baseline()`: for an element in a line of text, which is then drawn with its bottom on the line's baseline, not centred on the letters. Anywhere else it changes nothing.
 - `.radius(12.0)`: how round the corners of a `Rounded` shape or a `Callout` are.
 
 Build elements with these, rather than by writing out an `Element`'s fields: a later version of the toolkit can add fields, and code that names them all would stop compiling.
 
-`row![a, b, c]` puts elements side by side, and `col![a, b, c]` puts them one under the other. When you don't know how many there will be, put them in a list and use `toolkit::stack(false, list)` for a column, or `toolkit::stack(true, list)` for a row, as [`Steps`](#styling-the-words-between-the-tags) does.
+`row![a, b, c]` puts elements side by side, and `col![a, b, c]` puts them one under the other. When you don't know how many there will be, put them in a list and use `col_of(list)` for a column, or `row_of(list)` for a row, as [`Steps`](#styling-the-words-between-the-tags) does.
 
 `.size`, `.bold`, `.fill`, `.weight`, `.caps` and `.spacing` also work on a row, a column, the content between the tags or one item of it. Then they set the look of all the text inside, where that text doesn't set its own.
 
@@ -226,7 +229,7 @@ fn Steps(children: Children, ctx: &Ctx) -> Element {
         rows.push(row![number(n, ctx), item].gap(20.0));
     }
     // A column made from a list, for when you don't know how many there will be.
-    toolkit::stack(false, rows).gap(16.0)
+    col_of(rows).gap(16.0)
 }
 
 /// `n` in the slide's background colour, on a 44-unit circle in its accent colour.
@@ -256,7 +259,7 @@ What `items()` gives depends on what's between the tags:
 
 Each item, like the content as a whole, can be placed once. Placing one item twice, or both `children.into()` and an item, shows *A component places the tag's content more than once* in its place. An item past the last is nothing.
 
-The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, which `.outline` doesn't offer, so each has a small function that sets the shape's `outline_width` itself.
+The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
 
 ## Changing with clicks: `ctx.steps`
 

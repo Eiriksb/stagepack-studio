@@ -52,3 +52,39 @@ fn a_context_with_items_and_colours_reads_back() {
     assert_eq!(parsed.theme.colours, vec![("muted".to_string(), Color::rgb(1, 2, 3))]);
     assert_eq!(serde_json::to_string(&parsed).unwrap(), ctx);
 }
+
+fn no_assets(_: &str) -> Option<Vec<u8>> {
+    None
+}
+
+#[test]
+fn a_context_without_text_fields_reads() {
+    let ctx = format!(r#"{{"click_step":0,"time":0.0,"slide_width":1920.0,"slide_height":1080.0,"width":400.0,"height":200.0,"theme":{THEME}}}"#);
+    let parsed: CtxData = serde_json::from_str(&ctx).unwrap();
+    assert_eq!((parsed.text_size, parsed.text_colour, parsed.inline), (0.0, None, false));
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), ctx, "left out again while they hold their defaults");
+    let theme = parsed.theme.clone();
+    let ctx = Ctx::new(parsed, &no_assets);
+    assert_eq!(ctx.text_size(), 40.0);
+    assert_eq!(ctx.text_colour(), theme.text);
+    assert!(!ctx.inline());
+}
+
+#[test]
+fn a_context_with_text_fields_reads_back() {
+    let theme: Theme = serde_json::from_str(THEME).unwrap();
+    let data = CtxData::new(0, 0.0, 1920.0, 1080.0, 400.0, 0.0, theme).with_text(28.0, Color::rgb(1, 2, 3), true);
+    let json = serde_json::to_string(&data).unwrap();
+    assert_eq!(serde_json::from_str::<CtxData>(&json).unwrap(), data);
+    let ctx = Ctx::new(data, &no_assets);
+    assert_eq!((ctx.text_size(), ctx.text_colour(), ctx.inline()), (28.0, Color::rgb(1, 2, 3), true));
+}
+
+#[test]
+fn a_shape_without_side_padding_reads() {
+    let shape = r#"{"Shape":{"kind":"Rect","width":10.0,"height":10.0,"fill":null,"outline":null,"outline_width":0.0,"radius":0.0,"padding":3.0,"child":null}}"#;
+    let parsed: Element = serde_json::from_str(shape).unwrap();
+    let Element::Shape { padding_x, padding, .. } = &parsed else { panic!("not a shape: {parsed:?}") };
+    assert_eq!((*padding_x, *padding), (None, 3.0));
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), shape, "left out again while it is none");
+}

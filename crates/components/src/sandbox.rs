@@ -429,7 +429,7 @@ impl Measure {
             }
             Element::Item { index } if self.children || !self.items.insert(*index) => Err(placed_twice()),
             Element::Item { .. } => Ok(()),
-            Element::Styled { child, .. } => self.element(child, depth + 1),
+            Element::Styled { child, .. } | Element::OnBaseline { child } => self.element(child, depth + 1),
             Element::Stack { children, .. } => children.iter().try_for_each(|child| self.element(child, depth + 1)),
             Element::Shape { child: Some(child), .. } => self.element(child, depth + 1),
             Element::Canvas { items, .. } => items.iter().try_for_each(|item| self.element(&item.element, depth + 1)),
@@ -462,7 +462,7 @@ fn keep_pictures_in_assets(element: &mut Element) {
         Element::Stack { children, .. } => children.iter_mut().for_each(keep_pictures_in_assets),
         Element::Shape { child: Some(child), .. } => keep_pictures_in_assets(child),
         Element::Canvas { items, .. } => items.iter_mut().for_each(|item| keep_pictures_in_assets(&mut item.element)),
-        Element::Hit { child, .. } | Element::Styled { child, .. } => keep_pictures_in_assets(child),
+        Element::Hit { child, .. } | Element::Styled { child, .. } | Element::OnBaseline { child } => keep_pictures_in_assets(child),
         _ => {}
     }
 }

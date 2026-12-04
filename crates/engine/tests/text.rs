@@ -134,9 +134,9 @@ fn spacing_widens_each_advance_by_its_em() {
     let mut fonts = Fonts::bundled_only();
     let plain = shape_text(&mut fonts, &[sized("abc", 40.0)], None, Align::Left).width;
     let spaced = shape_text(&mut fonts, &[TextRun { spacing: 0.25, ..sized("abc", 40.0) }], None, Align::Left).width;
-    // The shaper adds the spacing after every glyph, the last one too: three of them here.
+    // The spacing is after every glyph but the last: two of the three here.
     assert!(spaced - plain >= 2.0 * 10.0, "{plain} to {spaced}");
-    assert!((spaced - plain - 3.0 * 0.25 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
+    assert!((spaced - plain - 2.0 * 0.25 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
 }
 
 #[test]
@@ -154,4 +154,13 @@ fn capitals_are_drawn_from_text_written_in_small_letters() {
     assert_eq!(text.buffer.lines[0].text(), "ABcd");
     let capitals = shape_text(&mut fonts, &[run("ABcd")], None, Align::Left);
     assert!((text.width - capitals.width).abs() < 0.01, "{} against {}", text.width, capitals.width);
+}
+
+#[test]
+fn the_last_letters_spacing_is_not_measured() {
+    let mut fonts = Fonts::bundled_only();
+    let plain = shape_text(&mut fonts, &[sized("AB", 20.0)], None, Align::Left).width;
+    let spaced = shape_text(&mut fonts, &[TextRun { spacing: 0.5, ..sized("AB", 20.0) }], None, Align::Left).width;
+    // Spacing of 0.5 em at size 20 is 10 after each letter but the last.
+    assert!((spaced - (plain + 10.0)).abs() < 0.01, "{plain} to {spaced}");
 }

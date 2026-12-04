@@ -8,7 +8,7 @@ mod props;
 mod wasm;
 
 pub use color::{is_colour_name, Color, Theme};
-pub use element::{at, canvas, hit, icon, path, picture, problem, shape, text, Children, Element, Placed, ShapeKind, TextAlign, TextStyle};
+pub use element::{at, canvas, col_of, hit, icon, path, picture, problem, row_of, shape, text, Children, Element, Placed, ShapeKind, TextAlign, TextStyle};
 #[doc(hidden)]
 pub use element::stack;
 pub use interface::{
@@ -29,7 +29,7 @@ pub mod __private {
 
 pub mod prelude {
     pub use crate::{
-        asset_path_allowed, at, canvas, col, component, hit, icon, is_colour_name, path, picture, problem, row, shape, text, Children, Color,
+        asset_path_allowed, at, canvas, col, col_of, component, hit, icon, is_colour_name, path, picture, problem, row, row_of, shape, text, Children, Color,
         ComponentSchema, Ctx, CtxData, DataFile, Element, Event, NativeComponent, PictureFile, Placed, PointerKind, Prop,
         PropField, PropKind, Props, Registry, RenderInput, RenderOutput, ShapeKind, TextAlign, TextStyle, Theme, ABI_VERSION,
     };

@@ -19,17 +19,13 @@ fn Chip(kind: Kind, children: Children, ctx: &Ctx) -> Element {
         Kind::Warn => ctx.colour("warn"),
         Kind::No => ctx.colour("no"),
     };
-    let words = Element::from(children).size(20.0).weight(600).fill(colour);
-    // A width and height of 0 make the pill as big as its words, and 6 more all round.
-    let pill = shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(6.0).outline(colour).child(words);
+    // On a line of its own, the words are 20 units high. In a line of text, they are three
+    // quarters of that text's size.
+    let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+    let words = Element::from(children).size(size).weight(600).fill(colour);
+    // A width and height of 0 make the pill as big as its words, and some more all round.
+    let room = if ctx.inline() { 0.3 * size } else { 6.0 };
+    let pill = shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(room).outline(colour).outline_width(2.0).child(words);
     // In a row, so it keeps to its words' width rather than stretching across the slide.
-    row![thicker(pill)]
-}
-
-/// `pill` with an outline 2 units wide, where `.outline` gives 1.
-fn thicker(mut pill: Element) -> Element {
-    if let Element::Shape { outline_width, .. } = &mut pill {
-        *outline_width = 2.0;
-    }
-    pill
+    row![pill]
 }

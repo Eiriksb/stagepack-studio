@@ -4,7 +4,7 @@
 //! is sent, and gives back, exactly what it was before. What version 3 added is left out in the
 //! same way when it holds its default, and `tests/interface_v3.rs` holds it.
 
-use crate::color::Theme;
+use crate::color::{Color, Theme};
 use crate::element::Element;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,6 +27,19 @@ pub struct CtxData {
     /// How many items the list between the component's tags has, as `Children::items` gives them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub items: u32,
+    /// The size of the text the tag sits in, or 0 if it isn't said: `Ctx::text_size` gives 40.
+    #[serde(default, skip_serializing_if = "is_zero_size")]
+    pub text_size: f32,
+    /// The colour of that text, or none for the theme's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_colour: Option<Color>,
+    /// Whether the tag sits in a line of text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline: bool,
+}
+
+fn is_zero_size(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -129,7 +142,15 @@ pub enum PropKind {
 impl CtxData {
     #[allow(clippy::too_many_arguments)]
     pub fn new(click_step: u32, time: f32, slide_width: f32, slide_height: f32, width: f32, height: f32, theme: Theme) -> CtxData {
-        CtxData { click_step, time, slide_width, slide_height, width, height, theme, items: 0 }
+        CtxData { click_step, time, slide_width, slide_height, width, height, theme, items: 0, text_size: 0.0, text_colour: None, inline: false }
+    }
+
+    /// This, in text of `size` and `colour`, in a line of text if `inline`.
+    pub fn with_text(mut self, size: f32, colour: Color, inline: bool) -> CtxData {
+        self.text_size = size;
+        self.text_colour = Some(colour);
+        self.inline = inline;
+        self
     }
 }
 

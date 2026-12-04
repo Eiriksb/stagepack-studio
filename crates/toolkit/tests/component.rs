@@ -382,3 +382,42 @@ fn layout_modifiers_reach_through_a_style() {
     let line = path("M0 0", 1.0, 1.0);
     assert_eq!(line.clone().weight(500).stroke(blue, 2.0), line.stroke(blue, 2.0).weight(500));
 }
+
+fn width_of(element: &Element) -> f32 {
+    match element {
+        Element::Shape { outline_width, .. } => *outline_width,
+        Element::Styled { child, .. } => width_of(child),
+        other => panic!("not a shape: {other:?}"),
+    }
+}
+
+#[test]
+fn outline_width_is_held_and_passes_through_style() {
+    let red = Color::rgb(255, 0, 0);
+    let shaped = || shape(ShapeKind::Rect, 10.0, 10.0).outline(red);
+    assert_eq!(width_of(&shaped().outline_width(2.0)), 2.0);
+    assert_eq!(width_of(&shaped().outline_width(100.0)), 64.0);
+    assert_eq!(width_of(&shaped().outline_width(f32::NAN)), 1.0);
+    assert_eq!(width_of(&shaped().outline_width(-3.0)), 0.0);
+    let styled = shaped().caps().outline_width(2.0);
+    assert!(matches!(styled, Element::Styled { .. }));
+    assert_eq!(width_of(&styled), 2.0);
+}
+
+#[test]
+fn col_of_and_row_of_are_stacks() {
+    let items = vec![text("a"), text("b")];
+    assert_eq!(col_of(items.clone()), Element::Stack { horizontal: false, gap: 0.0, children: items.clone() });
+    assert_eq!(row_of(items.clone()), Element::Stack { horizontal: true, gap: 0.0, children: items });
+}
+
+#[test]
+fn padding_sides_then_padding_clears_it() {
+    let sides = |element: &Element| match element {
+        Element::Shape { padding_x, padding, .. } => (*padding_x, *padding),
+        other => panic!("not a shape: {other:?}"),
+    };
+    let wide = shape(ShapeKind::Rect, 0.0, 0.0).padding_sides(14.0, 6.0);
+    assert_eq!(sides(&wide), (Some(14.0), 6.0));
+    assert_eq!(sides(&wide.padding(8.0)), (None, 8.0));
+}

@@ -119,9 +119,17 @@ fn bundle() -> Bundle {
 }
 
 fn render(component: &WasmComponent, case: &Case, click_step: u32, time: f32) -> RenderOutput {
+    render_in(component, case, click_step, time, None)
+}
+
+/// As `render`, in a line of text of `size` if it's `Some`.
+fn render_in(component: &WasmComponent, case: &Case, click_step: u32, time: f32, line: Option<f32>) -> RenderOutput {
     let props: BTreeMap<String, String> = case.attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
     let mut ctx = CtxData::new(click_step, time, 1920.0, 1080.0, 1600.0, 0.0, Theme::default());
     ctx.items = case.items;
+    if let Some(size) = line {
+        ctx = ctx.with_text(size, Color::rgb(30, 41, 59), true);
+    }
     let assets = talk();
     let read = Rc::new(move |path: &str| asset_path_allowed(path).then(|| std::fs::read(assets.join(path)).ok()).flatten());
     component.render(&RenderInput::new(props, ctx), read).unwrap()
@@ -161,8 +169,8 @@ fn check_starter(tag: &str, element: &Element) {
             "{element:?}"
         ),
         "Chip" => assert!(
-            all.iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Rounded, radius, outline, .. }
-                if *radius == 999.0 && *outline == Color::parse("#ea580c"))),
+            all.iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Rounded, radius, outline, outline_width, padding, .. }
+                if *radius == 999.0 && *outline == Color::parse("#ea580c") && *outline_width == 2.0 && *padding == 6.0)),
             "{element:?}"
         ),
         "Card" => {
@@ -215,8 +223,25 @@ fn every_example_builds_and_runs() {
                 assert!(component.schema().children, "{file}");
                 assert!(!output.stepped && !output.animated, "{file}");
                 check_starter(case.tag, &output.element);
+                if case.tag == "Chip" {
+                    // In a line of 40-unit text, the words are 30 units, and the padding 9.
+                    let inline = render_in(&component, case, 1, 15.0, Some(40.0)).element;
+                    assert!(every(&inline).iter().any(|element| matches!(element, Element::Shape { padding, outline_width, .. } if *padding == 9.0 && *outline_width == 2.0)), "{inline:?}");
+                    assert!(every(&inline).iter().any(|element| matches!(element, Element::Styled { style, .. } if style.size == Some(30.0))), "{inline:?}");
+                }
             }
             _ => assert!(!output.stepped && !output.animated, "{file}"),
         }
+    }
+}
+
+#[test]
+fn the_starters_use_the_toolkits_makers() {
+    let source = |file: &str| examples().into_iter().find(|(name, _)| name == file).unwrap().1;
+    assert!(!source("chip.rs").contains("thicker") && source("chip.rs").contains(".outline_width(2.0)"));
+    assert!(!source("card.rs").contains("thicker") && source("card.rs").contains(".outline_width(2.0)"));
+    assert!(source("steps.rs").contains("col_of") && !source("steps.rs").contains("toolkit::stack"));
+    for (file, text) in examples() {
+        assert!(text.lines().count() <= 45, "{file} is over 45 lines");
     }
 }

@@ -48,6 +48,7 @@ fn shape_element(
         outline_width: if outline.is_some() && outline_width == 0.0 { 1.0 } else { outline_width },
         radius,
         padding,
+        padding_x: None,
         child: Some(Box::new(child)),
     }
 }

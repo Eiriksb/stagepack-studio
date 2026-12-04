@@ -5,10 +5,33 @@ use slides_format::parse_talk;
 struct NoFiles;
 impl TalkFiles for NoFiles { fn read(&self, _: &str) -> Option<Vec<u8>> { None } }
 
+mod probe {
+    use toolkit::prelude::*;
+
+    #[component]
+    pub fn Aligned() -> Element {
+        row_of(vec![text("Hi")])
+    }
+
+    #[component]
+    pub fn Wide() -> Element {
+        // In a row, so that the shape keeps to its words' width.
+        row_of(vec![shape(ShapeKind::Rect, 0.0, 0.0).fill(Color::rgb(255, 0, 0)).padding_sides(14.0, 6.0).child(text("Hi"))])
+    }
+
+    #[component]
+    pub fn Sees(ctx: &Ctx) -> Element {
+        text(format!("{} {}", ctx.text_size(), ctx.inline()))
+    }
+}
+
 fn lay_out(source: &str) -> (LaidOutSlide, Fonts) {
     let mut fonts = Fonts::bundled_only();
     let talk = parse_talk(source);
-    let registry = builtin_registry();
+    let mut registry = builtin_registry();
+    registry.add(probe::Aligned_component());
+    registry.add(probe::Wide_component());
+    registry.add(probe::Sees_component());
     let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
     (slide, fonts)
 }
@@ -330,8 +353,8 @@ fn the_spacing_of_a_text_tag_widens_its_text() {
     let width = |src: &str| first_text(&lay_out(src).0.layers[1]).width;
     let plain = width("<Text caps=\"true\">ab</Text>\n");
     let spaced = width("<Text caps=\"true\" spacing=\"0.1\">ab</Text>\n");
-    // Two glyphs at the body's size of 40, each 0.1 em wider.
-    assert!((spaced - plain - 2.0 * 0.1 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
+    // Two glyphs at the body's size of 40, each 0.1 em wider, but the spacing after the last isn't measured.
+    assert!((spaced - plain - 0.1 * 40.0).abs() <= 0.5, "{plain} to {spaced}");
 }
 
 #[test]
@@ -357,4 +380,34 @@ fn a_text_tags_weight_and_spacing_are_held_to_the_toolkits_limits() {
         let run = native_runs(&slide.layers[1]).into_iter().next().unwrap();
         assert_eq!((run.weight, run.spacing), (weight, spacing), "{attrs}");
     }
+}
+
+#[test]
+fn a_row_follows_the_align_of_its_column() {
+    let (slide, _) = lay_out("---\nregion.body: align=center\n---\n\n# T\n\n<Aligned />\n");
+    let layer = slide.layers.iter().find(|layer| layer.rect.h > 0.0 && !layer.is_title && layer.items.iter().any(|item| matches!(item, DisplayItem::Text { .. }))).unwrap();
+    let (x, width) = layer.items.iter().find_map(|item| match item { DisplayItem::Text { text, x, .. } => Some((*x, text.width)), _ => None }).unwrap();
+    assert!((x + width / 2.0 - layer.rect.w / 2.0).abs() <= 1.0, "text from {x} for {width} in {}", layer.rect.w);
+
+    let (slide, _) = lay_out("# T\n\n<Aligned />\n");
+    let layer = slide.layers.last().unwrap();
+    let (x, _, _) = text_boxes(layer)[0];
+    assert_eq!(x, 0.0, "a left region starts at its left");
+}
+
+#[test]
+fn side_padding_widens_a_shape() {
+    let (slide, _) = lay_out("# T\n\n<Wide />\n");
+    let layer = slide.layers.last().unwrap();
+    let text = first_text(layer);
+    let rect = layer.items.iter().find_map(|item| match item { DisplayItem::Fill { path, .. } => Some(path.bounds()), _ => None }).unwrap();
+    assert!((rect.width() - (text.width + 28.0)).abs() < 0.01, "{} around {}", rect.width(), text.width);
+    assert!((rect.height() - (text.height + 12.0)).abs() < 0.01, "{} around {}", rect.height(), text.height);
+}
+
+#[test]
+fn a_block_component_sees_the_regions_text() {
+    let (slide, _) = lay_out("# T\n\n<Sees />\n");
+    let layer = slide.layers.last().unwrap();
+    assert_eq!(first_text(layer).buffer.lines[0].text(), "40 false");
 }

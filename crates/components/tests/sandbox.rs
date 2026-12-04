@@ -451,6 +451,7 @@ fn a_v1_module_still_runs() {
         outline_width: 0.0,
         radius: 0.0,
         padding: 8.0,
+        padding_x: None,
         child: Some(Box::new(points)),
     };
     let team = Element::Text { text: "Oslo".into(), size: Some(48.0), bold: false, color: None, weight: None, caps: false, spacing: None };

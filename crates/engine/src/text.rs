@@ -340,7 +340,11 @@ pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option
     let mut missing = BTreeSet::new();
     let mut borrowed = BTreeSet::new();
     for line in buffer.layout_runs() {
-        shaped_width = shaped_width.max(line.line_w);
+        // The shaper adds a letter's spacing after it, the line's last letter too: that isn't measured.
+        let trailing = line.glyphs.last().and_then(|glyph| runs.get(glyph.metadata).map(|run| (glyph, run))).map_or(0.0, |(glyph, run)| {
+            if run.spacing.is_finite() { run.spacing * glyph.font_size } else { 0.0 }
+        });
+        shaped_width = shaped_width.max(line.line_w - trailing);
         height = height.max(line.line_top + line.line_height);
         // Glyphs of one run are contiguous on a line, so one span per run index.
         let mut spans: Vec<(usize, f32, f32)> = Vec::new();

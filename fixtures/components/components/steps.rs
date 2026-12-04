@@ -11,7 +11,7 @@ fn Steps(children: Children, ctx: &Ctx) -> Element {
         rows.push(row![number(n, ctx), item].gap(20.0));
     }
     // A column made from a list, for when you don't know how many there will be.
-    toolkit::stack(false, rows).gap(16.0)
+    col_of(rows).gap(16.0)
 }
 
 /// `n` in the slide's background colour, on a 44-unit circle in its accent colour.

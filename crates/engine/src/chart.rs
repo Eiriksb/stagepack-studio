@@ -351,8 +351,8 @@ fn label(text: impl Into<String>, color: Color) -> Element {
 /// A small square with round corners, for a legend.
 fn swatch(color: Color) -> Element {
     match shape(ShapeKind::Rounded, SWATCH, SWATCH) {
-        Element::Shape { kind, width, height, outline, outline_width, padding, child, .. } => {
-            Element::Shape { kind, width, height, fill: Some(color), outline, outline_width, radius: 6.0, padding, child }
+        Element::Shape { kind, width, height, outline, outline_width, padding, padding_x, child, .. } => {
+            Element::Shape { kind, width, height, fill: Some(color), outline, outline_width, radius: 6.0, padding, padding_x, child }
         }
         other => other,
     }
