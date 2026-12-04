@@ -955,7 +955,7 @@ fn a_pasted_component_comes_back_from_a_crash_and_saves() {
     into.paste_element(&markdown, copied(&mut from, "<Score").1).unwrap();
     let mut builds = into.builds_to_enter();
     builds[0].tag = "Chart".into();
-    let forged = vec![builds[0].clone(), slides_components::BuildEntry { tag: "Score".into(), file: "../x".into(), source_hash: "a".repeat(64) }];
+    let forged = vec![builds[0].clone(), slides_components::BuildEntry { tag: "Score".into(), file: "../x".into(), source_hash: "a".repeat(64), origin: None }];
     let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
     back.recover_with_builds(into.source().to_string(), into.added_files(), forged).unwrap();
     assert_eq!(score_state_of(&back), Some(ComponentState::NeedsBuilding));

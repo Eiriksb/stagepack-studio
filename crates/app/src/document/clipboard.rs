@@ -302,7 +302,7 @@ impl Document {
                 // Built from what, nobody said: it needs building.
                 None => continue,
             };
-            self.added.enter_build(BuildEntry { tag, file: stem, source_hash });
+            self.added.enter_build(BuildEntry { tag, file: stem, source_hash, origin: None });
             self.deck.files_added();
             self.components_looked_at();
         }

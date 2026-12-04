@@ -163,7 +163,7 @@ fn source(tag: &str) -> String {
 fn index(entries: &[(&str, &str, &str)]) -> Vec<u8> {
     let components = entries
         .iter()
-        .map(|(tag, file, built_from)| BuildEntry { tag: tag.to_string(), file: file.to_string(), source_hash: source_hash(built_from.as_bytes()) })
+        .map(|(tag, file, built_from)| BuildEntry { tag: tag.to_string(), file: file.to_string(), source_hash: source_hash(built_from.as_bytes()), origin: None })
         .collect();
     serde_json::to_vec(&BuildIndex { format: 1, components }).unwrap()
 }
@@ -1147,7 +1147,7 @@ fn hello_with_added(index: Option<Vec<u8>>) -> (tempfile::TempDir, std::sync::Ar
 }
 
 fn entry(tag: &str, file: &str, built_from: &str) -> BuildEntry {
-    BuildEntry { tag: tag.to_string(), file: file.to_string(), source_hash: source_hash(built_from.as_bytes()) }
+    BuildEntry { tag: tag.to_string(), file: file.to_string(), source_hash: source_hash(built_from.as_bytes()), origin: None }
 }
 
 #[test]

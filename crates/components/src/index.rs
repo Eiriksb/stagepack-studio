@@ -22,6 +22,18 @@ pub struct BuildEntry {
     pub tag: String,
     pub file: String,
     pub source_hash: String,
+    /// Where the talk's copy of the component came from, if it was copied from a library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// A library a component was copied from: the library's id, the component's tag there, and the
+/// hash of the source that was copied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub library: String,
+    pub name: String,
+    pub source_hash: String,
 }
 
 impl BuildIndex {

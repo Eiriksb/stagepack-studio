@@ -151,6 +151,7 @@ fn build_one(
         tag: info.tag.clone(),
         file: stem.to_string(),
         source_hash: source_hash(&bytes),
+        origin: None,
     };
     write_build(folder, &entry, &module).map_err(|error| {
         problem(
@@ -163,7 +164,7 @@ fn build_one(
 
 /// Writes `module` as the build of `entry`, then enters it in the index in place of any
 /// entry for the same component or the same file.
-fn write_build(folder: &Path, entry: &BuildEntry, module: &[u8]) -> io::Result<()> {
+pub(crate) fn write_build(folder: &Path, entry: &BuildEntry, module: &[u8]) -> io::Result<()> {
     let build = folder.join(BUILD_FOLDER);
     match std::fs::symlink_metadata(&build) {
         Ok(found) if found.is_dir() => {}
@@ -265,7 +266,7 @@ fn refuse_a_link(path: &Path) -> io::Result<()> {
 
 /// The index as it is, or `None` if it's missing, too large or can't be read. `file` is known
 /// not to be a link.
-fn read_index(file: &Path) -> Option<BuildIndex> {
+pub(crate) fn read_index(file: &Path) -> Option<BuildIndex> {
     std::fs::metadata(file)
         .ok()
         .filter(|found| found.is_file() && found.len() <= MAX_INDEX_BYTES)
@@ -317,7 +318,7 @@ mod tests {
     }
 
     fn entry(tag: &str) -> BuildEntry {
-        BuildEntry { tag: tag.to_string(), file: tag.to_lowercase(), source_hash: "a".repeat(64) }
+        BuildEntry { tag: tag.to_string(), file: tag.to_lowercase(), source_hash: "a".repeat(64), origin: None }
     }
 
     #[test]
