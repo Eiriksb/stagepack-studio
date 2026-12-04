@@ -57,6 +57,11 @@ fn module(name: &str, imports: &str, extra: &str, render: &str) -> Vec<u8> {
 /// As `module`, with `pages` of memory and `alloc` starting at `heap`.
 fn module_of_pages(name: &str, imports: &str, extra: &str, render: &str, pages: u32, heap: u32) -> Vec<u8> {
     let schema = format!(r#"{{"name":"{name}","props":[],"children":true}}"#);
+    module_with_schema(&schema, 1, imports, extra, render, pages, heap)
+}
+
+/// As `module_of_pages`, with `schema` for its schema, of interface `version`.
+fn module_with_schema(schema: &str, version: u32, imports: &str, extra: &str, render: &str, pages: u32, heap: u32) -> Vec<u8> {
     let schema_data = data(SCHEMA_AT, schema.as_bytes());
     let schema_answer = packed(SCHEMA_AT, schema.len());
     let text = format!(
@@ -67,7 +72,7 @@ fn module_of_pages(name: &str, imports: &str, extra: &str, render: &str, pages: 
   {schema_data}
   {extra}
   {CONTAINS}
-  (func (export "abi_version") (result i32) (i32.const 1))
+  (func (export "abi_version") (result i32) (i32.const {version}))
   (func (export "alloc") (param $len i32) (result i32)
     (local $at i32)
     (local.set $at (global.get $heap))
@@ -535,13 +540,50 @@ fn a_packed_talk_runs_its_components() {
 
 #[test]
 fn a_component_in_the_middle_of_a_line_is_noticed() {
+    // A talk's own component goes in the line now, with nothing to say.
     let files = talk_with_hello("Some text <Hello /> and more, <Text bold>bold</Text>\n", answering("Hello", &text_answer("Hi")));
     let mut deck = open(&files);
-    assert_eq!(deck.notices(0), ["Hello is in the middle of a line. A component goes on a line of its own"]);
+    assert_eq!(deck.notices(0), Vec::<String>::new());
+    assert_eq!(deck.inline_elements(0).len(), 1);
+    assert!(shows(&mut deck, 0, "Hi"), "{:?}", texts(&mut deck, 0));
+    // A region can't.
+    let files = talk_with_hello("Some text <Region>words</Region> and more\n", answering("Hello", &text_answer("Hi")));
+    let mut deck = open(&files);
+    assert_eq!(deck.notices(0), ["Region is in the middle of a line. A component goes on a line of its own"]);
+    assert!(deck.inline_elements(0).is_empty());
 }
 
 mod probes {
     use super::*;
+
+    /// A few words in a rounded pill, as the starter `Chip` draws them: in a line, its words are
+    /// three quarters of the text's size.
+    #[component]
+    pub fn Chip(children: Children, ctx: &Ctx) -> Element {
+        let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+        let room = if ctx.inline() { 0.3 * size } else { 6.0 };
+        let words = Element::from(children).size(size).weight(600);
+        let pill = toolkit::shape(toolkit::ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(room).outline(toolkit::Color::rgb(0xb4, 0x53, 0x09)).outline_width(2.0).child(words);
+        toolkit::row![pill]
+    }
+
+    /// What it's told of the text it sits in.
+    #[component]
+    pub fn Sees(ctx: &Ctx) -> Element {
+        text(format!("{} {}", ctx.inline(), ctx.text_size()))
+    }
+
+    /// A square whose bottom sits on the baseline.
+    #[component]
+    pub fn Low() -> Element {
+        toolkit::shape(toolkit::ShapeKind::Rect, 30.0, 30.0).fill(toolkit::Color::rgb(0, 0, 255)).on_baseline()
+    }
+
+    /// A bar 120 units tall.
+    #[component]
+    pub fn Tall() -> Element {
+        toolkit::shape(toolkit::ShapeKind::Rect, 20.0, 120.0).fill(toolkit::Color::rgb(0, 0, 255))
+    }
 
     /// Places what's between its tags twice.
     #[component]
@@ -606,6 +648,10 @@ mod probes {
 
 fn probe_registry() -> Registry {
     let mut registry = builtin_registry();
+    registry.add(probes::Chip_component());
+    registry.add(probes::Sees_component());
+    registry.add(probes::Low_component());
+    registry.add(probes::Tall_component());
     registry.add(probes::Measured_component());
     registry.add(probes::Reader_component());
     registry.add(probes::Hoarder_component());
@@ -1188,4 +1234,176 @@ fn a_build_entered_never_replaces_the_talks_own_entries_and_an_unreadable_index_
     deck.files_added();
     assert_eq!(info(&deck, "Hello").state, ComponentState::NeedsBuilding, "nothing counts as built");
     assert!(has_problem(&deck, INDEX_FILE));
+}
+
+// Components in a line of text.
+
+fn probe_deck(slides: &str) -> Deck {
+    let files = Files::default();
+    files.put("slides.md", slides);
+    open_with(&files, probe_registry())
+}
+
+/// The layer whose text holds `words`, and that text with where it's drawn in the layer.
+fn text_holding<'a>(specs: &'a [LayerSpec], words: &str) -> (&'a LayerSpec, &'a ShapedText, f32, f32) {
+    specs
+        .iter()
+        .find_map(|layer| {
+            layer.items.iter().find_map(|item| match item {
+                DisplayItem::Text { text, x, y } if text.buffer.lines.iter().any(|line| line.text().contains(words)) => Some((layer, text, *x, *y)),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("no text holds {words}"))
+}
+
+/// Body text, 40 units high.
+fn body_run(text: &str) -> TextRun {
+    TextRun { text: text.into(), size: 40.0, weight: 400, italic: false, underline: false, color: toolkit::Color::rgb(0, 0, 0), family: "Inter".into(), caps: false, spacing: 0.0 }
+}
+
+/// Where `Uses ` ends, measured alone.
+fn end_of_uses() -> f32 {
+    let mut fonts = Fonts::bundled_only();
+    let text = shape_text(&mut fonts, &[body_run("Uses x")], None, Align::Left);
+    let line = text.buffer.layout_runs().next().unwrap();
+    line.glyphs.iter().find(|glyph| glyph.start == 5).unwrap().x
+}
+
+/// Each line drawn, with the markers' and placeholders' invisible separators taken out.
+fn plain_texts(deck: &mut Deck, index: usize) -> Vec<String> {
+    texts(deck, index).into_iter().map(|line| line.replace(['\u{2063}', '\u{34F}'], "")).collect()
+}
+
+#[test]
+fn a_chip_in_a_sentence_is_drawn_on_its_line() {
+    let source = "# T\n\nUses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    let mut deck = probe_deck(source);
+    assert_eq!(deck.notices(0), Vec::<String>::new());
+    let inline = deck.inline_elements(0);
+    assert_eq!(inline.len(), 1);
+    assert_eq!(&source[inline[0].source.clone()], "<Chip kind=\"warn\">AGPL</Chip>");
+    // In the paragraph's text, `Uses ` and then the chip's markers around its words.
+    assert_eq!(inline[0].para_range, 5..15);
+    let chip = inline[0].rect;
+    let specs = deck.specs(0).to_vec();
+    let (layer, text, x, y) = text_holding(&specs, "here.");
+    let (left, top) = (layer.rect.x + x, layer.rect.y + y);
+    assert!((chip.x - (left + end_of_uses())).abs() <= 2.0, "the chip starts at {} after `Uses ` at {}", chip.x, left + end_of_uses());
+    let line = text.buffer.layout_runs().next().unwrap();
+    let baseline = top + line.line_y;
+    assert!((chip.y + chip.h / 2.0 - (baseline - 0.3 * 40.0)).abs() <= 1.0, "its middle at {} for a baseline at {baseline}", chip.y + chip.h / 2.0);
+    // What follows it, ` here.`, starts where it ends.
+    let after = line.glyphs.iter().find(|glyph| glyph.start == 15).expect("a glyph just past the chip");
+    assert!((left + after.x - (chip.x + chip.w)).abs() <= 2.0, "` here.` at {} for a chip ending at {}", left + after.x, chip.x + chip.w);
+    // Its words are drawn in it, as text.
+    let words = inline[0].words_rect().expect("the chip has words");
+    assert!(words.x >= chip.x && words.x + words.w <= chip.x + chip.w + 0.01, "{words:?} in {chip:?}");
+    assert!(plain_texts(&mut deck, 0).contains(&"AGPL".to_string()), "{:?}", plain_texts(&mut deck, 0));
+}
+
+#[test]
+fn a_chip_takes_the_texts_size() {
+    let mut body = probe_deck("# T\n\nUses <Chip>AGPL</Chip> here.\n");
+    let mut heading = probe_deck("# T\n\n# Uses <Chip>AGPL</Chip> here\n");
+    let (small, big) = (body.inline_elements(0)[0].rect, heading.inline_elements(0)[0].rect);
+    assert!(big.w > small.w && big.h > small.h, "{big:?} against {small:?}");
+    assert_eq!(heading.notices(0), Vec::<String>::new());
+    let mut seen = probe_deck("# T\n\nIt sees <Sees /> here.\n\n# And <Sees /> here\n");
+    let shown = plain_texts(&mut seen, 0);
+    assert!(shown.contains(&"true 40".to_string()) && shown.contains(&"true 64".to_string()), "{shown:?}");
+}
+
+#[test]
+fn on_baseline_puts_the_bottom_on_the_baseline() {
+    let mut deck = probe_deck("# T\n\nA square <Low /> on the line.\n");
+    let square = deck.inline_elements(0)[0].rect;
+    assert_eq!((square.w, square.h), (30.0, 30.0));
+    let specs = deck.specs(0).to_vec();
+    let (layer, text, _, y) = text_holding(&specs, "on the line.");
+    let baseline = layer.rect.y + y + text.buffer.layout_runs().next().unwrap().line_y;
+    assert!((square.y + square.h - baseline).abs() <= 0.5, "its bottom at {} for a baseline at {baseline}", square.y + square.h);
+}
+
+#[test]
+fn a_chip_that_doesnt_fit_wraps_whole() {
+    // In a narrow column, the chip goes to the next line, whole.
+    let mut deck = probe_deck("# T\n\n<Box x=\"100\" y=\"100\" w=\"300\">\n\nUses many <Chip>AGPL licence</Chip> here.\n\n</Box>\n");
+    let inline = deck.inline_elements(0);
+    assert_eq!(inline.len(), 1);
+    let chip = inline[0].rect;
+    let specs = deck.specs(0).to_vec();
+    let (layer, text, _, y) = text_holding(&specs, "here.");
+    let first = text.buffer.layout_runs().next().unwrap();
+    assert!(chip.y >= layer.rect.y + y + first.line_top + first.line_height - 0.5, "on the second line: {chip:?}");
+    assert!((chip.x - 100.0).abs() <= 1.0, "at the start of its line: {chip:?}");
+    let words = inline[0].words_rect().unwrap();
+    assert!(words.h < 1.25 * 30.0 + 1.0, "its words on one line: {words:?}");
+
+    // One wider than the column is the column's width, with its words wrapped inside.
+    let mut deck = probe_deck("# T\n\n<Box x=\"100\" y=\"100\" w=\"300\">\n\nSee <Chip>AGPL licence for every part</Chip>\n\n</Box>\n");
+    let inline = deck.inline_elements(0);
+    let chip = inline[0].rect;
+    assert!(chip.w <= 300.01 && chip.w >= 299.0, "{chip:?}");
+    assert!(inline[0].words_rect().unwrap().h > 1.25 * 30.0 + 1.0, "its words wrapped: {:?}", inline[0].words_rect());
+
+    // A tall one makes its line taller, and the next line starts below it.
+    let mut deck = probe_deck("# T\n\n<Box x=\"100\" y=\"100\" w=\"600\">\n\nUses <Tall /> here and then a few more words that go on\n\n</Box>\n");
+    let bar = deck.inline_elements(0)[0].rect;
+    assert_eq!(bar.h, 120.0);
+    let specs = deck.specs(0).to_vec();
+    let (layer, text, _, y) = text_holding(&specs, "here");
+    let lines: Vec<_> = text.buffer.layout_runs().collect();
+    assert!(lines.len() >= 2, "it wraps");
+    assert!(lines[0].line_height >= 1.1 * 120.0, "{}", lines[0].line_height);
+    assert!(layer.rect.y + y + lines[1].line_top >= bar.y + bar.h, "the next line at {} for a bar ending at {}", layer.rect.y + y + lines[1].line_top, bar.y + bar.h);
+    assert!(bar.y >= layer.rect.y + y + lines[0].line_top, "the bar below its line's top");
+}
+
+/// An interactive module called `name` whose every render answers `answer`.
+fn interactive(name: &str, answer: &str) -> Vec<u8> {
+    let schema = format!(r#"{{"name":"{name}","props":[],"children":true,"interactive":true}}"#);
+    // Only a module of version 2 on keeps state, so only it can be interactive.
+    module_with_schema(&schema, 2, "", &data(ANSWER_AT, answer.as_bytes()), &format!("(i64.const {})", packed(ANSWER_AT, answer.len())), 8, HEAP_AT)
+}
+
+#[test]
+fn what_cant_go_inline_shows_its_words() {
+    let in_text = |slides: &str| format!("# T\n\n{slides}\n");
+    let hello = || answering("Hello", &text_answer("Hi"));
+    let not_built = || {
+        let files = Files::default();
+        files.put("slides.md", in_text("a <Hello>plain words</Hello> b"));
+        files.put("components/hello.rs", source("Hello"));
+        files
+    };
+    let with_pad = || {
+        let files = talk_with_hello(&in_text("a <Pad>plain words</Pad> b"), hello());
+        files.put("components/pad.rs", source("Pad"));
+        files.put("build/pad.wasm", interactive("Pad", &text_answer("pad")));
+        files.put(INDEX_FILE, index(&[("Hello", "hello", &source("Hello")), ("Pad", "pad", &source("Pad"))]));
+        files
+    };
+    let cases: Vec<(&str, Files, &str, String)> = vec![
+        ("unknown", talk_with_hello(&in_text("a <Nobody>plain words</Nobody> b"), hello()), "a plain words b", "There is no component called Nobody".into()),
+        ("not built", not_built(), "a plain words b", "Hello needs building".into()),
+        ("failing", talk_with_hello(&in_text("a <Hello>plain words</Hello> b"), module("Hello", "", "", "unreachable")), "a plain words b", "Hello: stopped working".into()),
+        ("interactive", with_pad(), "a plain words b", INTERACTIVE_NOT_PLACED.into()),
+        ("video", talk_with_hello(&in_text("a <Video src=\"a.mp4\">plain words</Video> b"), hello()), "a plain words b", VIDEO_IN_TEXT.into()),
+        ("region", talk_with_hello(&in_text("a <Region>plain words</Region> b"), hello()), "a plain words b", "Region is in the middle of a line. A component goes on a line of its own".into()),
+        ("cell", talk_with_hello(&in_text("| A | B |\n|---|---|\n| a <Chip>plain words</Chip> b | c |"), hello()), "a plain words b", "Chip can't go in a table cell, so its words are shown as they are.".into()),
+        ("nested", talk_with_hello(&in_text("a <Chip>plain <Icon name=\"star\" />words</Chip> b"), hello()), "plain words", "Icon can't go inside Chip's words, so its words are shown as they are.".into()),
+    ];
+    for (case, files, words, notice) in cases {
+        let mut deck = open_with(&files, probe_registry());
+        assert_eq!(deck.notices(0), [notice], "{case}");
+        assert!(plain_texts(&mut deck, 0).iter().any(|line| line == words), "{case}: {:?}", plain_texts(&mut deck, 0));
+        // Only the chip around the icon is drawn.
+        assert_eq!(deck.inline_elements(0).len(), usize::from(case == "nested"), "{case}");
+        let flows = slides_format::text_flows(deck.talk(), 0);
+        let in_a_flow = flows.iter().flat_map(|flow| &flow.paras).any(|para| para.spans.iter().any(|span| span.text.contains("plain")));
+        // A tag in a component's words can't be written back from them, so that paragraph isn't
+        // one to type in either.
+        assert_eq!(in_a_flow, case != "cell" && case != "nested", "{case}: the paragraph is a flow, except in a cell");
+    }
 }

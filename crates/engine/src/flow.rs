@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use slides_format::{Block, CellSource, Span, Style as TextStyle, Tag};
+use slides_format::{ALONE, Attr, Block, CLOSE, CellSource, InlineHead, OPEN, Span, Style as TextStyle, Tag};
 use taffy::compute_leaf_layout;
 use taffy::prelude::{
     AvailableSpace, Display, FlexDirection, NodeId, Size, Style, TaffyTree, auto, evenly_sized_tracks, length, line, zero,
@@ -12,16 +12,16 @@ use taffy::prelude::{
 use tiny_skia::{Path, PathBuilder, Pixmap};
 use toolkit::{Color, Theme};
 
-use crate::elements::{PathLook, ShapeLook, path_items, shape_items};
+use crate::elements::{InlineLook, PathLook, ShapeLook, path_items, shape_items};
 use crate::native::{MAX_TABLE_CELLS, Semantic, native_elements};
 use crate::placeholder::placeholder_items;
-use crate::text_geometry::{DrawnBlock, DrawnTable, DrawnText, LayerText};
+use crate::text_geometry::{DrawnBlock, DrawnInline, DrawnTable, DrawnText, LayerText};
 use slides_components::shortened;
 use crate::{
     Align, Bullet, DisplayItem, Fonts, LayoutEnv, NativeElement, NativeParagraph, NativeRun, Notice, Rect, RegionDef, ShapedText, TextRun,
     highlight,
 };
-use crate::text::{shape_text_with, weight_for};
+use crate::text::{InlineSlot, LINE_HEIGHT, limited_size, shape_text_holding, weight_for};
 
 pub(crate) const GAP: f32 = 24.0;
 /// The least a list is indented, however narrow its markers.
@@ -99,11 +99,14 @@ pub(crate) struct Leaf {
     /// at the end of a heading or a paragraph.
     end_line: bool,
     frame: Frame,
+    /// The components drawn in its lines, each standing in its runs as one run.
+    inline: Vec<InlineElement>,
 }
 
 impl Leaf {
     fn shape(&self, width: Option<f32>, fonts: &mut Fonts) -> ShapedText {
-        shape_text_with(fonts, &self.runs, width.filter(|_| self.wraps), self.align, self.end_line)
+        let slots: Vec<InlineSlot> = self.inline.iter().map(|element| element.slot).collect();
+        shape_text_holding(fonts, &self.runs, &slots, width.filter(|_| self.wraps), self.align, self.end_line)
     }
 
     /// Takes the space Taffy offers, not its known size: only the space has had the
@@ -118,6 +121,26 @@ impl Leaf {
         Size { width: text.width, height: text.height }
     }
 }
+
+/// A component drawn in a line of a leaf's text, laid out alone, waiting for its place on the line.
+pub(crate) struct InlineElement {
+    /// The run that stands for it.
+    slot: InlineSlot,
+    size: (f32, f32),
+    /// Whether its bottom sits on the baseline, rather than its middle a little above it.
+    on_baseline: bool,
+    /// Its drawing, its top-left corner at 0,0.
+    items: Vec<DisplayItem>,
+    source: Range<usize>,
+    para_range: Range<usize>,
+    /// Its words as drawn, relative to its top-left corner, with offsets in its paragraph's text.
+    words: Option<DrawnText>,
+}
+
+/// How far above the baseline a component's middle sits in a line, as a share of the text's size.
+const INLINE_MIDDLE: f32 = 0.3;
+/// How much taller than a component its line is.
+const INLINE_ROOM: f32 = 1.1;
 
 /// What a text leaf is of the slide's text: the block it draws and that block's content,
 /// with the size its text takes before its spans have their say.
@@ -253,6 +276,10 @@ pub(crate) struct Flow<'a, 'env> {
     hits: Vec<(String, Rect)>,
     /// The state the tag laid out is drawn from, if it's an interactive component: 0 for none yet.
     pub(crate) interactive: Option<u64>,
+    /// The components written in the slide's lines of text, wherever they are, in source order.
+    pub(crate) inline_tags: &'a [Tag],
+    /// The size and colour of the text the tag laid out sits in, if it's a component in a line.
+    pub(crate) inline_text: Option<(f32, Color)>,
 }
 
 /// A layer's drawing, what it is for export, and where its text is.
@@ -278,6 +305,7 @@ pub(crate) fn column() -> Style {
 /// Lays `blocks` out in a column `width` wide and returns their drawing and what they
 /// are, in layer coordinates. The column is as tall as its content, which can be taller
 /// than the region.
+/// `inline_tags` are the components written in the slide's lines of text.
 pub(crate) fn flow_region(
     blocks: &[&Block],
     region: &RegionDef,
@@ -285,8 +313,10 @@ pub(crate) fn flow_region(
     theme: &Theme,
     env: &mut LayoutEnv,
     notices: &mut Vec<Notice>,
+    inline_tags: &[Tag],
 ) -> Drawing {
     let mut flow = Flow::new(region, width, theme, env, notices);
+    flow.inline_tags = inline_tags;
     let children: Vec<NodeId> = blocks.iter().filter_map(|block| flow.block(block, region.align)).collect();
     let root = flow.node(Style { size: Size { width: length(width), height: auto() }, ..column() }, &children);
     flow.finish(root, width)
@@ -311,8 +341,10 @@ pub(crate) fn flow_region_each(
     theme: &Theme,
     env: &mut LayoutEnv,
     notices: &mut Vec<Notice>,
+    inline_tags: &[Tag],
 ) -> Vec<Piece> {
     let mut flow = Flow::new(region, width, theme, env, notices);
+    flow.inline_tags = inline_tags;
     let placed: Vec<(&Block, NodeId)> =
         blocks.iter().filter_map(|block| flow.block(block, region.align).map(|node| (*block, node))).collect();
     let children: Vec<NodeId> = placed.iter().map(|(_, node)| *node).collect();
@@ -383,6 +415,8 @@ impl<'a, 'env> Flow<'a, 'env> {
             hit_names: HashMap::new(),
             hits: Vec::new(),
             interactive: None,
+            inline_tags: &[],
+            inline_text: None,
         }
     }
 
@@ -394,6 +428,42 @@ impl<'a, 'env> Flow<'a, 'env> {
         self.draw(root, (0.0, 0.0), &mut items);
         let native = self.native(root, (0.0, 0.0));
         Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive }
+    }
+
+    /// A flow for a component in a line of this one's text: as wide as this one, its text looking
+    /// as `region` says and as the tags and elements around this one's text ask. The component is
+    /// told it sits in text of `region`'s size, coloured `colour`.
+    pub(crate) fn for_a_line<'b>(&'b mut self, region: &'b RegionDef, colour: Color) -> Flow<'b, 'env> {
+        let mut flow = Flow::new(region, self.width, self.theme, &mut *self.env, &mut *self.notices);
+        flow.inline_text = Some((region.size, colour));
+        flow.text_style = self.text_style.clone();
+        flow.depth = self.depth;
+        flow.inline_tags = self.inline_tags;
+        flow
+    }
+
+    /// Lays out `content` as wide as it is, up to `width`, and returns its size and its drawing,
+    /// its top-left corner at 0,0. What it is for export isn't needed.
+    pub(crate) fn finish_hugging(mut self, content: Option<NodeId>, width: f32) -> ((f32, f32), Drawing) {
+        let hugging = Style {
+            flex_direction: FlexDirection::Column,
+            // Narrower than its content if it must be, with its text wrapped.
+            min_size: Size { width: length(0.0), height: auto() },
+            ..Style::default()
+        };
+        let hug = self.node(hugging, content.as_slice());
+        let row = Style {
+            size: Size { width: length(width), height: auto() },
+            align_items: taffy::prelude::AlignItems::FLEX_START,
+            ..Style::default()
+        };
+        let root = self.node(row, &[hug]);
+        self.compute(root, width);
+        let size = self.tree.layout(hug).expect("every node is in the tree").size;
+        let mut items = Vec::new();
+        self.draw(root, (0.0, 0.0), &mut items);
+        let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive };
+        ((size.width, size.height), drawing)
     }
 
     /// What `node` and its children are, for export. Call it once, after laying out.
@@ -586,16 +656,21 @@ impl<'a, 'env> Flow<'a, 'env> {
             .unzip()
     }
 
-    /// A heading's or a paragraph's text. One with nothing in it is still a line of its
-    /// look's height, and a break at its end is an empty last line.
-    fn text(&mut self, spans: &[Span], look: TextLook, align: Align) -> NodeId {
+    /// A heading's or a paragraph's text, of the block at `range` whose content is at `inline`. One
+    /// with nothing in it is still a line of its look's height, and a break at its end is an empty
+    /// last line. Each component in it that can go in a line is drawn there.
+    fn text(&mut self, spans: &[Span], look: TextLook, align: Align, range: &Range<usize>, inline: &Range<usize>) -> NodeId {
         let (mut runs, mut native) = self.runs(spans, look);
+        let mut elements = Vec::new();
         if runs.iter().all(|run| run.text.is_empty()) {
             let run = self.run(&Span { text: String::new(), style: Default::default() }, look);
             native = vec![NativeRun::new(&run, None)];
             runs = vec![run];
+        } else if spans.iter().any(|span| span.text.contains([OPEN, ALONE])) {
+            (runs, elements) = self.in_line(spans, runs, range, inline);
         }
-        let node = self.leaf(Style::default(), Content::Text(Leaf { runs, align, wraps: true, end_line: true, frame: Frame::None }));
+        let leaf = Leaf { runs, align, wraps: true, end_line: true, frame: Frame::None, inline: elements };
+        let node = self.leaf(Style::default(), Content::Text(leaf));
         self.note(node, Semantic::Paragraph(NativeParagraph::new(native, align)));
         node
     }
@@ -629,7 +704,7 @@ impl<'a, 'env> Flow<'a, 'env> {
         run.caps |= caps;
         run.spacing = spacing.filter(|spacing| spacing.is_finite()).map_or(run.spacing, |spacing| spacing.clamp(-0.5, 2.0));
         let paragraph = NativeParagraph::new(vec![NativeRun::new(&run, None)], align);
-        let node = self.leaf(Style::default(), Content::Text(Leaf { runs: vec![run], align, wraps: true, end_line: false, frame: Frame::None }));
+        let node = self.leaf(Style::default(), Content::Text(Leaf { runs: vec![run], align, wraps: true, end_line: false, frame: Frame::None, inline: Vec::new() }));
         self.note(node, Semantic::Paragraph(paragraph));
         node
     }
@@ -673,7 +748,7 @@ impl<'a, 'env> Flow<'a, 'env> {
 
     /// A heading's or a paragraph's text, noted as the text of the block at `range`.
     fn para(&mut self, spans: &[Span], look: TextLook, align: Align, range: &Range<usize>, inline: &Range<usize>) -> NodeId {
-        let node = self.text(spans, look, align);
+        let node = self.text(spans, look, align, range, inline);
         self.paras.insert(node, ParaKey { range: range.clone(), inline: inline.clone(), size: look.size, cell: false });
         node
     }
@@ -719,7 +794,7 @@ impl<'a, 'env> Flow<'a, 'env> {
     fn marker(&self, label: String) -> Leaf {
         let span = Span { text: label, style: Default::default() };
         let run = self.run(&span, self.region_look());
-        Leaf { runs: vec![run], align: Align::Left, wraps: false, end_line: false, frame: Frame::None }
+        Leaf { runs: vec![run], align: Align::Left, wraps: false, end_line: false, frame: Frame::None, inline: Vec::new() }
     }
 
     /// Columns share the width evenly. Cells are placed by number, so a row with too
@@ -744,7 +819,8 @@ impl<'a, 'env> Flow<'a, 'env> {
                     ..Style::default()
                 };
                 let (runs, native) = self.runs(spans, look);
-                let cell = self.leaf(style, Content::Text(Leaf { runs, align, wraps: true, end_line: false, frame: Frame::Outline }));
+                self.no_components_in_a_cell(spans);
+                let cell = self.leaf(style, Content::Text(Leaf { runs, align, wraps: true, end_line: false, frame: Frame::Outline, inline: Vec::new() }));
                 if let Some(source) = sources.get(r).and_then(|row| row.get(c)) {
                     self.paras.insert(cell, ParaKey { range: source.range.clone(), inline: source.inline.clone(), size: look.size, cell: true });
                 }
@@ -797,7 +873,7 @@ impl<'a, 'env> Flow<'a, 'env> {
             lines.push(NativeParagraph::new(without_line_ending(native), Align::Left));
         }
         let style = Style { padding: length(CODE_PADDING), ..Style::default() };
-        let node = self.leaf(style, Content::Text(Leaf { runs, align: Align::Left, wraps: true, end_line: false, frame: Frame::Panel }));
+        let node = self.leaf(style, Content::Text(Leaf { runs, align: Align::Left, wraps: true, end_line: false, frame: Frame::Panel, inline: Vec::new() }));
         self.note(node, Semantic::Code(lines));
         node
     }
@@ -813,16 +889,22 @@ impl<'a, 'env> Flow<'a, 'env> {
                 let text = leaf.shape(Some(layout.content_box_width()), self.env.fonts);
                 let align = leaf.align;
                 let drawn: String = leaf.runs.iter().map(|run| run.text.as_str()).collect();
+                let at = (x + layout.padding.left, y + layout.padding.top);
+                let placed = placed_in_line(&leaf.inline, &text, at);
                 for notice in &text.notices {
                     self.notice(notice.0.clone());
                 }
                 if let Some(key) = self.paras.get(&node) {
-                    let rect = Rect { x: x + layout.padding.left, y: y + layout.padding.top, w: layout.content_box_width(), h: layout.content_box_height() };
+                    let rect = Rect { x: at.0, y: at.1, w: layout.content_box_width(), h: layout.content_box_height() };
                     let (range, inline, size) = (key.range.clone(), key.inline.clone(), key.size);
                     let cell = key.cell.then_some(Rect { x, y, w, h });
                     self.drawn.texts.push(DrawnText { range, inline, rect, size, align, shaped: Some((drawn, text.buffer.clone())), cell });
                 }
-                items.push(DisplayItem::Text { text, x: x + layout.padding.left, y: y + layout.padding.top });
+                items.push(DisplayItem::Text { text, x: at.0, y: at.1 });
+                for (inline, drawing) in placed {
+                    items.extend(drawing);
+                    self.drawn.inlines.push(inline);
+                }
             }
             Some(Content::Shape(look)) => items.extend(shape_items(look, x, y, w, h, self.theme)),
             Some(Content::Path(look)) => items.extend(path_items(look, x, y)),
@@ -923,6 +1005,223 @@ pub(crate) fn rounded_rect_with(x: f32, y: f32, w: f32, h: f32, radius: f32, alo
     b.finish()
 }
 
+/// A component in a paragraph's text: where it is in the text, opening marker to past closing
+/// one, and its head.
+struct InText<'s> {
+    range: Range<usize>,
+    head: &'s InlineHead,
+    /// Its words' spans, cut from the paragraph's, if it has words.
+    words: Option<Vec<Span>>,
+}
+
+/// The components in `spans`, a paragraph's text with its line endings as they're drawn, in order.
+fn components_in(spans: &[Span]) -> Vec<InText<'_>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    let mut open: Option<(usize, &InlineHead)> = None;
+    for span in spans {
+        for (offset, c) in span.text.char_indices() {
+            let here = at + offset;
+            match (c, &span.style.element) {
+                (OPEN, Some(head)) => open = Some((here, head)),
+                (ALONE, Some(head)) => found.push(InText { range: here..here + ALONE.len_utf8(), head, words: None }),
+                (CLOSE, Some(_)) => {
+                    if let Some((start, head)) = open.take() {
+                        let words = cut(spans, start + OPEN.len_utf8()..here);
+                        found.push(InText { range: start..here + CLOSE.len_utf8(), head, words: Some(words) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        at += span.text.len();
+    }
+    found
+}
+
+/// The pieces of `spans` within `range` of their text joined.
+fn cut(spans: &[Span], range: Range<usize>) -> Vec<Span> {
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        let end = at + span.text.len();
+        let (from, to) = (range.start.max(at), range.end.min(end));
+        if from < to {
+            pieces.push(Span { text: span.text[from - at..to - at].to_string(), style: span.style.clone() });
+        }
+        at = end;
+    }
+    pieces
+}
+
+/// The pieces of `runs` within `range` of their text joined.
+fn cut_runs(runs: &[TextRun], range: Range<usize>, into: &mut Vec<TextRun>) {
+    let mut at = 0;
+    for run in runs {
+        let end = at + run.text.len();
+        let (from, to) = (range.start.max(at), range.end.min(end));
+        if from < to {
+            into.push(TextRun { text: run.text[from - at..to - at].to_string(), ..run.clone() });
+        }
+        at = end;
+    }
+}
+
+/// The run that holds offset `at` of `runs`' text joined, or the last.
+fn run_at(runs: &[TextRun], at: usize) -> &TextRun {
+    let mut start = 0;
+    for run in runs {
+        if at < start + run.text.len() {
+            return run;
+        }
+        start += run.text.len();
+    }
+    runs.last().expect("a paragraph has a run")
+}
+
+/// `len` bytes of text that draws nothing, takes no room and never breaks a line: invisible
+/// separators, three bytes each, with a combining grapheme joiner or two, of two bytes, for the
+/// rest. Any length but 1 can be made; a component's text is never 1 byte long.
+fn filler(len: usize) -> String {
+    let joiners = [0, 2, 1][len % 3].min(len / 2);
+    let separators = (len - 2 * joiners) / 3;
+    let mut filler = "\u{2063}".repeat(separators);
+    filler.push_str(&"\u{34F}".repeat(joiners));
+    filler
+}
+
+/// A component in a line, laid out, as it will stand in its paragraph's runs.
+struct Standing {
+    range: Range<usize>,
+    run: TextRun,
+    element: InlineElement,
+}
+
+impl Flow<'_, '_> {
+    /// The components written in lines of text within `inline`, outside any other's words, in order.
+    fn tags_in(&self, inline: &Range<usize>) -> Vec<&Tag> {
+        let tags = self.inline_tags;
+        let within = |outer: &Range<usize>, inner: &Range<usize>| outer != inner && outer.start <= inner.start && inner.end <= outer.end;
+        tags.iter()
+            .filter(|tag| inline.start <= tag.range.start && tag.range.end <= inline.end)
+            .filter(|tag| !tags.iter().any(|other| within(&other.range, &tag.range)))
+            .collect()
+    }
+
+    /// `runs`, of `spans`, the text of the block at `range` whose content is at `inline`, with each
+    /// component in it that can go in a line standing as one run, and those components laid out.
+    /// One that can't is its words, with a notice.
+    fn in_line(&mut self, spans: &[Span], runs: Vec<TextRun>, range: &Range<usize>, inline: &Range<usize>) -> (Vec<TextRun>, Vec<InlineElement>) {
+        // Line endings as they're drawn, so that offsets are those of the runs.
+        let spans: Vec<Span> = spans.iter().map(|span| Span { text: drawn_line_endings(&span.text), style: span.style.clone() }).collect();
+        let tags: Vec<Tag> = self.tags_in(inline).into_iter().cloned().collect();
+        let mut standing = Vec::new();
+        for (index, component) in components_in(&spans).into_iter().enumerate() {
+            let tag = tags.get(index).filter(|tag| tag.name == component.head.name);
+            if let Some(tag) = tag {
+                for inner in self.inline_tags.iter().filter(|inner| inner.range != tag.range && tag.range.start <= inner.range.start && inner.range.end <= tag.range.end) {
+                    self.notice(format!("{} can't go inside {}'s words, so its words are shown as they are.", inner.name, tag.name));
+                }
+            }
+            // The text it sits in is its words', or else its marker's.
+            let words_at = component.range.start + OPEN.len_utf8();
+            let base = run_at(&runs, if component.words.as_ref().is_some_and(|words| !words.is_empty()) { words_at } else { component.range.start }).clone();
+            let children = component.words.map(|words| {
+                // Its words come after text that takes no room, so that their offsets are the paragraph's.
+                let style = words.first().map_or_else(TextStyle::default, |span| span.style.clone());
+                let mut words_spans = vec![Span { text: filler(words_at), style }];
+                words_spans.extend(words);
+                vec![Block::Paragraph { spans: words_spans, range: range.clone(), inline: inline.clone(), only_text: true }]
+            });
+            let source = tag.map_or(inline.end..inline.end, |tag| tag.range.clone());
+            let head = component.head;
+            let attrs = head.attrs.iter().map(|(name, value)| Attr { name: name.clone(), value: value.clone(), name_range: 0..0, value_range: 0..0 }).collect();
+            let open_end = tag.map_or(source.start, |tag| tag.open_end);
+            let tag = Tag { name: head.name.clone(), attrs, children: children.unwrap_or_default(), range: source.clone(), open_end };
+            let size = limited_size(base.size);
+            let look = InlineLook { size, colour: base.color, bold: base.weight >= 600 };
+            let Some(laid) = self.lay_out_inline_tag(&tag, look) else { continue };
+            let (w, h) = laid.size;
+            let mut line_height = (LINE_HEIGHT * size).max(INLINE_ROOM * h);
+            if laid.on_baseline {
+                // Room above the baseline for all of it, the baseline sitting a little below the line's middle.
+                line_height = line_height.max(2.0 * h - 0.7 * size);
+            }
+            let words = laid.drawing.text.texts.into_iter().next();
+            let element = InlineElement {
+                slot: InlineSlot { run: 0, line_height },
+                size: (w, h),
+                on_baseline: laid.on_baseline,
+                items: laid.drawing.items,
+                source,
+                para_range: component.range.clone(),
+                words,
+            };
+            let run = TextRun { text: "\u{2063}".to_string(), spacing: w / size, underline: false, caps: false, ..base };
+            standing.push(Standing { range: component.range, run, element });
+        }
+        if standing.is_empty() {
+            return (runs, Vec::new());
+        }
+        // Each component stands as its one run, and text that takes no room for the rest of its bytes.
+        let len: usize = runs.iter().map(|run| run.text.len()).sum();
+        let mut placed = Vec::new();
+        let mut elements = Vec::new();
+        let mut at = 0;
+        for Standing { range, run, mut element } in standing {
+            cut_runs(&runs, at..range.start, &mut placed);
+            element.slot.run = placed.len();
+            let rest = filler(range.len() - run.text.len());
+            let rest = TextRun { text: rest, spacing: 0.0, ..run.clone() };
+            placed.push(run);
+            if !rest.text.is_empty() {
+                placed.push(rest);
+            }
+            elements.push(element);
+            at = range.end;
+        }
+        cut_runs(&runs, at..len, &mut placed);
+        (placed, elements)
+    }
+
+    /// Says of each component in a table's cell, `spans`, that it can't go there.
+    fn no_components_in_a_cell(&mut self, spans: &[Span]) {
+        for component in components_in(spans) {
+            self.notice(format!("{} can't go in a table cell, so its words are shown as they are.", component.head.name));
+        }
+    }
+}
+
+/// Each of `elements` placed on the lines of `text`, drawn at `at`: where it is, and its drawing there.
+fn placed_in_line(elements: &[InlineElement], text: &ShapedText, at: (f32, f32)) -> Vec<(DrawnInline, Vec<DisplayItem>)> {
+    let mut placed = Vec::new();
+    for element in elements {
+        let found = text.buffer.layout_runs().find_map(|line| line.glyphs.iter().find(|glyph| glyph.metadata == element.slot.run).map(|glyph| (glyph.x, glyph.font_size, line.line_y)));
+        let Some((x, size, baseline)) = found else { continue };
+        let (w, h) = element.size;
+        let below = if element.on_baseline { h } else { INLINE_MIDDLE * size + h / 2.0 };
+        let rect = Rect { x: at.0 + x, y: at.1 + baseline - below, w, h };
+        let items = element.items.iter().filter_map(|item| moved_item(item, rect.x, rect.y)).collect();
+        let words = element.words.clone().map(|mut words| {
+            words.rect = Rect { x: words.rect.x + rect.x, y: words.rect.y + rect.y, ..words.rect };
+            words
+        });
+        placed.push((DrawnInline { source: element.source.clone(), para_range: element.para_range.clone(), rect, words }, items));
+    }
+    placed
+}
+
+/// `item` moved `dx` across and `dy` down.
+fn moved_item(item: &DisplayItem, dx: f32, dy: f32) -> Option<DisplayItem> {
+    let along = tiny_skia::Transform::from_translate(dx, dy);
+    Some(match item {
+        DisplayItem::Fill { path, color } => DisplayItem::Fill { path: path.clone().transform(along)?, color: *color },
+        DisplayItem::Stroke { path, color, width } => DisplayItem::Stroke { path: path.clone().transform(along)?, color: *color, width: *width },
+        DisplayItem::Text { text, x, y } => DisplayItem::Text { text: text.clone(), x: x + dx, y: y + dy },
+        DisplayItem::Picture { pixmap, src, rect } => DisplayItem::Picture { pixmap: pixmap.clone(), src: src.clone(), rect: Rect { x: rect.x + dx, y: rect.y + dy, ..*rect } },
+    })
+}
+
 /// Whether `c` is one of the code points that mark a component in a line, which a run never draws.
 fn is_marker(c: char) -> bool {
     ('\u{FFF9}'..='\u{FFFC}').contains(&c)
@@ -933,6 +1232,11 @@ fn is_marker(c: char) -> bool {
 /// no wider, and neither a place to break nor one that can't be. Like the marker it's three bytes long, so that a caret's
 /// offset in the text is still its offset in what's drawn.
 fn drawn_text(text: &str) -> String {
-    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() };
+    let text = drawn_line_endings(text);
     if text.contains(is_marker) { text.replace(is_marker, "\u{2063}") } else { text }
+}
+
+/// `text` with its line endings as the text model has them.
+fn drawn_line_endings(text: &str) -> String {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() }
 }

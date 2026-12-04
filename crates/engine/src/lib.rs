@@ -57,5 +57,5 @@ pub use talk_components::{
 };
 pub use terminal_screen::{TERMINAL_BAD_SIZE, TERMINAL_IN_TEXT, TERMINAL_NO_FILE, TERMINAL_ROW, screen_items, terminal_complaint, terminal_run_complaint, terminal_size};
 pub use text::*;
-pub use text_geometry::{CaretRect, ElementBox, Hit, LineMove, PlacedPara, RegionBox, SelectionRects, TextLayout};
+pub use text_geometry::{CaretRect, DrawnInline, ElementBox, Hit, LineMove, PlacedPara, RegionBox, SelectionRects, TextLayout};
 pub use timeline::*;

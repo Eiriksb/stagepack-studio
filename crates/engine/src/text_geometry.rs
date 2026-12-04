@@ -131,6 +131,27 @@ pub(crate) struct DrawnText {
     pub cell: Option<Rect>,
 }
 
+/// A component drawn in a line of text. `source` is where its tag is written in the talk, and
+/// `para_range` where it is in its paragraph's text: from its opening marker to past its closing
+/// one, or its one marker if it has no words.
+#[derive(Clone)]
+pub struct DrawnInline {
+    pub source: Range<usize>,
+    pub para_range: Range<usize>,
+    /// Where it's drawn: relative to its layer in a layer's text, and on the slide from
+    /// [`crate::Deck::inline_elements`].
+    pub rect: Rect,
+    /// Its words, drawn in it, if it has any. Their offsets are in the same paragraph's text.
+    pub(crate) words: Option<DrawnText>,
+}
+
+impl DrawnInline {
+    /// Where its words are drawn, as `rect` is.
+    pub fn words_rect(&self) -> Option<Rect> {
+        self.words.as_ref().map(|words| words.rect)
+    }
+}
+
 /// A block drawn in a layer, relative to the layer.
 #[derive(Clone)]
 pub(crate) struct DrawnBlock {
@@ -149,6 +170,8 @@ pub(crate) struct DrawnTable {
 #[derive(Clone, Default)]
 pub(crate) struct LayerText {
     pub texts: Vec<DrawnText>,
+    /// The components drawn in its lines of text.
+    pub inlines: Vec<DrawnInline>,
     pub blocks: Vec<DrawnBlock>,
     pub tables: Vec<DrawnTable>,
     /// The layout region the layer is, if it is one, and where that region is on the slide.
@@ -166,6 +189,14 @@ impl LayerText {
             shift(&mut text.range);
             shift(&mut text.inline);
         }
+        // Offsets in a paragraph's text stay as they are.
+        for inline in &mut self.inlines {
+            shift(&mut inline.source);
+            if let Some(words) = &mut inline.words {
+                shift(&mut words.range);
+                shift(&mut words.inline);
+            }
+        }
         for block in &mut self.blocks {
             shift(&mut block.range);
         }
@@ -178,7 +209,8 @@ impl LayerText {
     pub(crate) fn sources(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         let texts = self.texts.iter().flat_map(|text| [text.range.clone(), text.inline.clone()]);
         let tables = self.tables.iter().map(|table| table.range.clone());
-        texts.chain(self.blocks.iter().map(|block| block.range.clone())).chain(tables)
+        let inlines = self.inlines.iter().flat_map(|inline| std::iter::once(inline.source.clone()).chain(inline.words.iter().flat_map(|words| [words.range.clone(), words.inline.clone()])));
+        texts.chain(self.blocks.iter().map(|block| block.range.clone())).chain(tables).chain(inlines)
     }
 }
 

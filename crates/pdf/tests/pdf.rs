@@ -375,3 +375,36 @@ fn weight_capitals_and_spacing_are_drawn_on_the_page() {
     let Some(fonts) = run("pdffonts", &[&spaced]) else { return };
     assert!(fonts.lines().any(|line| line.contains("Inter-SemiBold")), "the SemiBold face is embedded: {fonts}");
 }
+
+mod chip {
+    use toolkit::prelude::*;
+
+    /// A few words in a rounded pill, as the starter `Chip` draws them.
+    #[component]
+    pub fn Chip(children: Children, ctx: &Ctx) -> Element {
+        let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+        let words = Element::from(children).size(size).weight(600);
+        row_of(vec![shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(0.3 * size).outline(Color::rgb(0xb4, 0x53, 0x09)).outline_width(2.0).child(words)])
+    }
+}
+
+#[test]
+fn an_inline_chip_is_in_the_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let deck = |source: &str| {
+        let mut registry = slides_engine::builtin_registry();
+        registry.add(chip::Chip_component());
+        Deck::with_registry(Box::new(FolderFiles::new(dir.path().to_path_buf())), Fonts::bundled_only(), source.to_string(), registry)
+    };
+    let mut with_chip = deck("# T\n\nUses <Chip kind=\"warn\">AGPL</Chip> here.\n");
+    assert_eq!(with_chip.inline_elements(0).len(), 1);
+    let pdf = slides_pdf::write_pdf(&mut with_chip).unwrap();
+    // The chip's outline is a stroked path on the page, in its colour; a sentence without one has none.
+    let stroked = |pdf: &[u8]| streams(pdf).iter().map(|stream| String::from_utf8_lossy(stream).into_owned()).any(|page| page.contains("0.7058824 0.3254902 0.03529412 RG") && page.lines().any(|line| line.trim() == "S"));
+    assert!(stroked(&pdf), "the chip's outline is on the page");
+    assert!(!stroked(&slides_pdf::write_pdf(&mut deck("# T\n\nUses AGPL here.\n")).unwrap()));
+    let path = dir.path().join("chip.pdf");
+    std::fs::write(&path, &pdf).unwrap();
+    let Some(text) = run("pdftotext", &[&path.to_string_lossy(), "-"]) else { return };
+    assert!(text.contains("AGPL") && text.contains("here."), "{text}");
+}

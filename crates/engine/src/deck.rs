@@ -14,7 +14,7 @@ use toolkit::{ComponentSchema, Registry};
 use crate::builtins::DEFAULT_ICON_SIZE;
 use crate::pictures::picture_size;
 use crate::slide::{EmptyRegion, MAX_SIZE, SLIDE_WIDTH, empty_region_layer, layout_slide_placed, placed_at, placed_tag, placed_tag_layer};
-use crate::text_geometry::{LayerText, RegionBox, TextLayout};
+use crate::text_geometry::{DrawnInline, LayerText, RegionBox, TextLayout};
 use crate::timeline::MAX_CLICK;
 use crate::render::device_offset;
 use crate::{
@@ -1486,6 +1486,17 @@ impl Deck {
         let layout = Arc::new(TextLayout::build(talk, index, &laid.specs, &laid.texts, &laid.empty_regions, &laid.regions, &takes_content));
         laid.text_layout = Some((generation, layout.clone()));
         layout
+    }
+
+    /// The components drawn in slide `index`'s lines of text, each where it is on the slide, as
+    /// its layer is placed before it's turned, in the order drawn.
+    pub fn inline_elements(&mut self, index: usize) -> Vec<DrawnInline> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        let moment = self.ensure_whole(index);
+        let laid = self.slides[index].laid_at(moment);
+        crate::slide::on_the_slide(&laid.specs, &laid.texts)
     }
 
     /// Every source range slide `index`'s text geometry is read from, in order, for tests.

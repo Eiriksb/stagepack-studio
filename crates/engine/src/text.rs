@@ -285,15 +285,29 @@ pub struct ShapedText {
     pub notices: Vec<Notice>,
 }
 
+/// A run that stands for a component drawn in a line: one character with no width of its own,
+/// as wide as the component through its letter spacing, and a line at least `line_height` tall.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InlineSlot {
+    pub run: usize,
+    pub line_height: f32,
+}
+
 fn run_attrs(run: &TextRun, index: usize) -> Attrs<'_> {
+    run_attrs_holding(run, index, None)
+}
+
+/// As [`run_attrs`], for a run whose lines are at least `line_height` tall, if it says.
+fn run_attrs_holding(run: &TextRun, index: usize, line_height: Option<f32>) -> Attrs<'_> {
     let size = limited_size(run.size);
+    let line_height = line_height.filter(|height| height.is_finite()).map_or(size * LINE_HEIGHT, |height| height.max(size * LINE_HEIGHT));
     Attrs::new()
         .family(Family::Name(&run.family))
         .weight(Weight(drawn_weight_of(run.weight, run.italic)))
         .letter_spacing(if run.spacing.is_finite() { run.spacing } else { 0.0 })
         .style(if run.italic { Style::Italic } else { Style::Normal })
         .color(TextColor::rgba(run.color.r, run.color.g, run.color.b, run.color.a))
-        .metrics(Metrics::new(size, size * LINE_HEIGHT))
+        .metrics(Metrics::new(size, line_height))
         .metadata(index)
 }
 
@@ -310,11 +324,23 @@ fn ends_a_line(c: char) -> bool {
 /// As [`shape_text`]. With `end_line`, text that ends with a line break has an empty line
 /// after it, as a paragraph ending in a break is drawn, where the shaper would leave none.
 pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option<f32>, align: Align, end_line: bool) -> ShapedText {
+    shape_text_holding(fonts, runs, &[], width, align, end_line)
+}
+
+/// As [`shape_text_with`], with the runs `slots` name standing for components in the lines.
+pub(crate) fn shape_text_holding(fonts: &mut Fonts, runs: &[TextRun], slots: &[InlineSlot], width: Option<f32>, align: Align, end_line: bool) -> ShapedText {
+    let slot_of = |index: usize| slots.iter().find(|slot| slot.run == index);
     let biggest = runs.iter().map(|r| limited_size(r.size)).fold(MIN_TEXT_SIZE, f32::max);
     let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(biggest, biggest * LINE_HEIGHT));
     // A line's last letter keeps its spacing when the text is shaped, though that isn't measured.
     // Wrapping at a measured width, with that spacing added back, keeps the last letter on its line.
-    let slack = runs.iter().filter(|run| run.spacing.is_finite()).map(|run| run.spacing * limited_size(run.size)).fold(0.0, f32::max);
+    // A component's spacing is its width, which is measured.
+    let slack = runs
+        .iter()
+        .enumerate()
+        .filter(|(index, run)| run.spacing.is_finite() && slot_of(*index).is_none())
+        .map(|(_, run)| run.spacing * limited_size(run.size))
+        .fold(0.0, f32::max);
     buffer.set_size(width.map(|width| width + slack), None);
     let alignment = match align {
         Align::Left => TextAlign::Left,
@@ -324,7 +350,7 @@ pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option
     // Capitals have one character for each written one, so a caret goes by characters alike.
     let drawn: Vec<std::borrow::Cow<str>> = runs.iter().map(|run| if run.caps { drawn_caps(&run.text).into() } else { run.text.as_str().into() }).collect();
     buffer.set_rich_text(
-        runs.iter().zip(&drawn).enumerate().map(|(i, (run, text))| (text.as_ref(), run_attrs(run, i))),
+        runs.iter().zip(&drawn).enumerate().map(|(i, (run, text))| (text.as_ref(), run_attrs_holding(run, i, slot_of(i).map(|slot| slot.line_height)))),
         &Attrs::new().family(Family::Name("Inter")),
         Shaping::Advanced,
         Some(alignment),
@@ -344,7 +370,9 @@ pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option
     let mut borrowed = BTreeSet::new();
     for line in buffer.layout_runs() {
         // The shaper adds a letter's spacing after it, the line's last letter too: that isn't measured.
-        let trailing = line.glyphs.last().and_then(|glyph| runs.get(glyph.metadata).map(|run| (glyph, run))).map_or(0.0, |(glyph, run)| {
+        // A component's is its width, which is.
+        let last = line.glyphs.last().filter(|glyph| slot_of(glyph.metadata).is_none());
+        let trailing = last.and_then(|glyph| runs.get(glyph.metadata).map(|run| (glyph, run))).map_or(0.0, |(glyph, run)| {
             if run.spacing.is_finite() { run.spacing * glyph.font_size } else { 0.0 }
         });
         shaped_width = shaped_width.max(line.line_w - trailing);

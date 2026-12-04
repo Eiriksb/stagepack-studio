@@ -24,6 +24,27 @@ mod probe {
         row_of(vec![shape(ShapeKind::Rect, 0.0, 0.0).fill(Color::rgb(255, 0, 0)).child(text("ABC").size(40.0).spacing(0.5))])
     }
 
+    /// A few words in a rounded pill, as the starter `Chip` draws them. Not called `Chip`, as
+    /// the tests above have a `Chip` that isn't there.
+    #[component]
+    pub fn Pill(children: Children, ctx: &Ctx) -> Element {
+        let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+        let words = Element::from(children).size(size).weight(600);
+        row_of(vec![shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(0.3 * size).outline(Color::rgb(0, 0, 0)).outline_width(2.0).child(words)])
+    }
+
+    /// Its content in a filled box as wide as it.
+    #[component]
+    pub fn Hug(children: Children) -> Element {
+        row_of(vec![shape(ShapeKind::Rect, 0.0, 0.0).fill(Color::rgb(255, 0, 0)).child(children.into())])
+    }
+
+    /// A bar `width` wide.
+    #[component]
+    pub fn Bar(width: f32) -> Element {
+        shape(ShapeKind::Rect, width, 10.0).fill(Color::rgb(0, 0, 255))
+    }
+
     #[component]
     pub fn Sees(ctx: &Ctx) -> Element {
         text(format!("{} {}", ctx.text_size(), ctx.inline()))
@@ -38,6 +59,9 @@ fn lay_out(source: &str) -> (LaidOutSlide, Fonts) {
     registry.add(probe::Wide_component());
     registry.add(probe::Sees_component());
     registry.add(probe::Spaced_component());
+    registry.add(probe::Pill_component());
+    registry.add(probe::Hug_component());
+    registry.add(probe::Bar_component());
     let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
     (slide, fonts)
 }
@@ -476,7 +500,8 @@ fn a_component_in_a_line_does_not_change_where_the_line_wraps() {
             variants.push(around.join(" "));
         }
         let mut around = words.clone();
-        let empty = format!("{}<Icon name=\"star\" />", words[at]);
+        // One that has no words and isn't drawn, as there's no such component.
+        let empty = format!("{}<Nobody />", words[at]);
         around[at] = &empty;
         variants.push(around.join(" "));
         let split = words[at].len() / 2;
@@ -490,6 +515,58 @@ fn a_component_in_a_line_does_not_change_where_the_line_wraps() {
             let counts = |lines: &[Vec<(f32, f32)>]| lines.iter().map(Vec::len).collect::<Vec<_>>();
             assert_eq!(counts(&with_elements), counts(&same), "{variant}");
             assert_eq!(with_elements, same, "{variant}");
+        }
+    }
+}
+
+/// The body's layer of a slide with text in its body.
+fn body_layer(slide: &LaidOutSlide) -> &LayerSpec {
+    slide.layers.iter().rev().find(|layer| layer.items.iter().any(|item| matches!(item, DisplayItem::Text { .. }))).expect("a layer with text")
+}
+
+#[test]
+fn a_chip_at_the_end_of_a_line_keeps_its_width() {
+    // Last on its line, the text is measured to its right edge.
+    let (slide, _) = lay_out("# T\n\nUses <Pill>AGPL</Pill>\n");
+    let chip = slide.inline_elements()[0].rect;
+    let layer = body_layer(&slide);
+    let text = first_text(layer);
+    assert!((layer.rect.x + text.width - (chip.x + chip.w)).abs() < 0.01, "measured {} for a chip ending at {}", layer.rect.x + text.width, chip.x + chip.w);
+
+    // Last in a box that hugs its text, it stays on the line, and the box holds it.
+    let (slide, _) = lay_out("# T\n\n<Hug>\n\nUses <Pill>AGPL</Pill>\n\n</Hug>\n");
+    let chip = slide.inline_elements()[0].rect;
+    let layer = body_layer(&slide);
+    let paragraph = layer.items.iter().find_map(|item| match item {
+        DisplayItem::Text { text, .. } if text.buffer.lines[0].text().starts_with("Uses") => Some(text),
+        _ => None,
+    }).unwrap();
+    assert_eq!(paragraph.buffer.layout_runs().count(), 1, "the chip wrapped");
+    let hug = layer.items.iter().find_map(|item| match item { DisplayItem::Fill { path, color } if *color == toolkit::Color::rgb(255, 0, 0) => Some(path.bounds()), _ => None }).unwrap();
+    assert!((layer.rect.x + hug.right() - (chip.x + chip.w)).abs() < 0.01, "the box ends at {} for a chip ending at {}", layer.rect.x + hug.right(), chip.x + chip.w);
+}
+
+#[test]
+fn a_paragraph_with_an_element_wraps_where_one_with_a_word_as_wide_would() {
+    let words: Vec<&str> = "Uses AGPL licensed parts of the tool in every release that ships, including the older ones people still run".split(' ').collect();
+    let boxed = |text: &str| format!("<Box x=\"100\" y=\"100\" w=\"420\">\n\n{text}\n\n</Box>\n");
+    let mut fonts = Fonts::bundled_only();
+    let run = |text: &str| TextRun { text: text.into(), size: 40.0, weight: 400, italic: false, underline: false, color: toolkit::Color::rgb(0, 0, 0), family: "Inter".into(), caps: false, spacing: 0.0 };
+    let lines = |source: &str| {
+        let (slide, _) = lay_out(source);
+        first_text(body_layer(&slide)).buffer.layout_runs().map(|run| run.line_w).collect::<Vec<f32>>()
+    };
+    let plain = lines(&boxed(&words.join(" ")));
+    assert!(plain.len() >= 4, "the box is narrow enough to wrap: {}", plain.len());
+    for at in 0..words.len() {
+        let width = shape_text(&mut fonts, &[run(words[at])], None, Align::Left).width;
+        let mut with_bar = words.clone();
+        let bar = format!("<Bar width=\"{width}\" />");
+        with_bar[at] = &bar;
+        let with_bar = lines(&boxed(&with_bar.join(" ")));
+        assert_eq!(with_bar.len(), plain.len(), "{} as a bar: {with_bar:?} against {plain:?}", words[at]);
+        for (a, b) in with_bar.iter().zip(&plain) {
+            assert!((a - b).abs() < 0.01, "{} as a bar: {with_bar:?} against {plain:?}", words[at]);
         }
     }
 }

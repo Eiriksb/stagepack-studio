@@ -2230,3 +2230,23 @@ fn a_valid_map_button_has_no_problem() {
     let range = at..at + source[at..].find("/>").unwrap() + 2;
     assert_eq!(deck.button_problem(0, &range).as_deref(), Some(MAP_BUTTON_NO_LAYER));
 }
+
+#[test]
+fn an_icon_and_a_box_go_inline() {
+    let (slide, _) = lay_out("# T\n\nA <Icon name=\"star\" size=\"40\" /> and <Box fill=\"#ff0000\" padding=\"4\">boxed</Box> here.\n", &[]);
+    assert_eq!(slide.notices, Vec::<Notice>::new());
+    let inline = slide.inline_elements();
+    assert_eq!(inline.len(), 2);
+    let layer = slide.layers.last().unwrap();
+    let at = |rect: Rect| Rect { x: layer.rect.x + rect.x, y: layer.rect.y + rect.y, ..rect };
+    // The icon is its picture, at its own size.
+    let (_, icon) = picture_of(layer);
+    let icon = at(icon);
+    assert_eq!((inline[0].rect.w, inline[0].rect.h), (40.0, 40.0));
+    assert!((icon.x - inline[0].rect.x).abs() < 0.01 && (icon.y - inline[0].rect.y).abs() < 0.01, "{icon:?} for {:?}", inline[0].rect);
+    // The box is its fill, around its words, and comes after the icon.
+    let fill = fills(layer)[0].bounds();
+    let boxed = inline[1].rect;
+    assert!((layer.rect.x + fill.x() - boxed.x).abs() < 0.01 && (fill.width() - boxed.w).abs() < 0.01, "{fill:?} for {boxed:?}");
+    assert!(boxed.x > inline[0].rect.x + inline[0].rect.w, "{boxed:?} after {:?}", inline[0].rect);
+}

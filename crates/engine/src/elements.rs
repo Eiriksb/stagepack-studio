@@ -178,6 +178,7 @@ fn positioned_tag_region() -> &'static RegionDef {
 /// Lays out a tag with a layer of its own, and returns the size of its box, its drawing,
 /// what it is and where its text is. `wanted` is the width and height the tag gives, and
 /// `align` the alignment it asks for.
+/// `inline_tags` are the components written in the slide's lines of text.
 pub(crate) fn lay_out_positioned_tag(
     tag: &Tag,
     wanted: (Option<f32>, Option<f32>),
@@ -185,10 +186,12 @@ pub(crate) fn lay_out_positioned_tag(
     theme: &Theme,
     env: &mut LayoutEnv,
     notices: &mut Vec<Notice>,
+    inline_tags: &[Tag],
 ) -> ((f32, f32), Drawing) {
     let room = (wanted.0.unwrap_or(POSITIONED_ROOM), wanted.1.unwrap_or(0.0));
     let mut flow = Flow::new(positioned_tag_region(), room.0, theme, env, notices);
     flow.box_align = align;
+    flow.inline_tags = inline_tags;
     let (natural, content) = if tag.name == VIDEO_TAG {
         let (natural, node) = flow.video(tag, true);
         (Some(natural), Some(node))
@@ -221,7 +224,93 @@ pub(crate) fn lay_out_positioned_tag(
     ((w, h), flow.finish(root, w))
 }
 
+/// The text a component in a line sits in.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineLook {
+    pub size: f32,
+    pub colour: Color,
+    pub bold: bool,
+}
+
+/// A component in a line, laid out alone: its size, whether its bottom sits on the baseline, and
+/// its drawing, its top-left corner at 0,0.
+pub(crate) struct InlineDrawing {
+    pub size: (f32, f32),
+    pub on_baseline: bool,
+    pub drawing: Drawing,
+}
+
+/// Whether the component called `name` can't go in a line, and if so what's said of it, if
+/// anything is: a region or notes are said of where the slide is laid out.
+fn not_in_a_line(name: &str) -> Option<Option<String>> {
+    let said = match name {
+        "Region" | "Notes" => return Some(None),
+        VIDEO_TAG => VIDEO_IN_TEXT.to_string(),
+        MODEL_TAG => MODEL_IN_TEXT.to_string(),
+        MAP_TAG => MAP_IN_TEXT.to_string(),
+        BUTTON_TAG => BUTTON_IN_TEXT.to_string(),
+        crate::terminal_screen::TERMINAL_TAG => crate::TERMINAL_IN_TEXT.to_string(),
+        "Picture" | "Chart" => crate::slide::in_the_middle_of_a_line(name),
+        _ => return None,
+    };
+    Some(Some(said))
+}
+
+/// The problem `element` is, if it is one.
+fn problem_of(element: &Element) -> Option<&str> {
+    match element {
+        Element::Problem { message } => Some(message),
+        Element::Hit { child, .. } | Element::Styled { child, .. } | Element::OnBaseline { child } => problem_of(child),
+        _ => None,
+    }
+}
+
+/// Whether `element` asks for its bottom to sit on the baseline of the line it's in.
+fn sits_on_baseline(element: &Element) -> bool {
+    match element {
+        Element::OnBaseline { .. } => true,
+        Element::Hit { child, .. } | Element::Styled { child, .. } => sits_on_baseline(child),
+        _ => false,
+    }
+}
+
 impl Flow<'_, '_> {
+    /// Lays out `tag`, a component in a line of text that looks as `look` says, as wide as it is,
+    /// up to the flow's width, which it's told is its room. `None`, with a notice, if it can't go
+    /// in a line: an interactive one, one that isn't there or gives a problem, and those that are
+    /// never drawn in text. Its words are shown in its place.
+    pub(crate) fn lay_out_inline_tag(&mut self, tag: &Tag, look: InlineLook) -> Option<InlineDrawing> {
+        if let Some(said) = not_in_a_line(&tag.name) {
+            if let Some(said) = said {
+                self.notice(said);
+            }
+            return None;
+        }
+        if self.env.components.is_interactive(&tag.name) {
+            self.notice(INTERACTIVE_NOT_PLACED.to_string());
+            return None;
+        }
+        if self.over_budget() {
+            return None;
+        }
+        let region = RegionDef { size: look.size, bold: look.bold, ..*self.region };
+        let width = self.width;
+        let mut flow = self.for_a_line(&region, look.colour);
+        let element = flow.render_tag(tag, (width, 0.0), false)?;
+        // One not loaded before is known to be interactive once it's run, and has been said to be.
+        if flow.env.components.is_interactive(&tag.name) {
+            return None;
+        }
+        if let Some(problem) = problem_of(&element) {
+            flow.notice(problem.to_string());
+            return None;
+        }
+        let on_baseline = sits_on_baseline(&element);
+        let content = flow.tag_element(tag, &element, Align::Left, false);
+        let (size, drawing) = flow.finish_hugging(content, width);
+        Some(InlineDrawing { size, on_baseline, drawing })
+    }
+
     /// What a tag's component returned, or `None`, with a notice, if there's no such
     /// component. It looks for a built-in first, then for one of the talk's own. `room` is
     /// the width and height of the box the tag sits in, where a height of 0 grows with it.
@@ -238,8 +327,11 @@ impl Flow<'_, '_> {
         let moment = self.env.moment;
         let mut data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
         data.items = u32::try_from(tag_items(&tag.children).len()).unwrap_or(u32::MAX);
-        // A component in the flow sits in its region's text.
-        data = data.with_text(self.region.size, self.text_colour(), false);
+        // A component in a line sits in that line's text, and one in the flow in its region's.
+        data = match self.inline_text {
+            Some((size, colour)) => data.with_text(size, colour, true),
+            None => data.with_text(self.region.size, self.text_colour(), false),
+        };
         if let Some(component) = self.env.registry.get(&tag.name) {
             let (files, used, seen) = (self.env.files, Cell::new(0), self.env.components.assets_read().clone());
             let assets = |path: &str| read_asset(files, path, &used, &seen);
@@ -445,7 +537,7 @@ impl Flow<'_, '_> {
                 Some(self.placeholder(PLACED_TWICE.to_string(), size_when_empty(0.0, 0.0, boxed)))
             }
             Element::Styled { style, child } => self.with_styled(style, |flow| flow.element(child, blocks, align, boxed)),
-            // Where it sits on a line of text matters only in text, which a later task lays out.
+            // Where it sits on a line matters only in a line, where the line places it.
             Element::OnBaseline { child } => self.element(child, blocks, align, boxed),
             // Empty, and whatever a later version adds that this one can't draw.
             _ => None,

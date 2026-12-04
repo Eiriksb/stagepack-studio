@@ -12,7 +12,7 @@ use slides_components::shortened;
 use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timing, read_transition};
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
-use crate::text_geometry::{LayerText, RegionBox};
+use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
 use crate::{
     Align, ComponentAsks, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
     Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
@@ -68,6 +68,32 @@ pub struct LaidOutSlide {
     pub(crate) each_steps: u32,
     /// Each region shown a piece at a time, by name, and the steps it takes.
     pub(crate) each_regions: Vec<(String, u32)>,
+}
+
+impl LaidOutSlide {
+    /// The components drawn in the slide's lines of text, each where it is on the slide, as its
+    /// layer is placed before it's turned, in the order drawn.
+    pub fn inline_elements(&self) -> Vec<DrawnInline> {
+        on_the_slide(&self.layers, &self.texts)
+    }
+}
+
+/// The components drawn in the lines of text of `layers`, whose text is `texts`, each where it
+/// is on the slide, as its layer is placed before it's turned.
+pub(crate) fn on_the_slide(layers: &[LayerSpec], texts: &[LayerText]) -> Vec<DrawnInline> {
+    let mut found = Vec::new();
+    for (layer, text) in layers.iter().zip(texts) {
+        let along = |rect: Rect| Rect { x: layer.rect.x + rect.x, y: layer.rect.y + rect.y, ..rect };
+        for inline in &text.inlines {
+            let mut inline = inline.clone();
+            inline.rect = along(inline.rect);
+            if let Some(words) = &mut inline.words {
+                words.rect = along(words.rect);
+            }
+            found.push(inline);
+        }
+    }
+    found
 }
 
 /// A place to show a thing or a region at that its source doesn't say yet, as while it's
@@ -251,6 +277,11 @@ pub fn talk_theme(talk: &Talk) -> Theme {
     theme
 }
 
+/// What's said of a component in a line that can't be drawn there and has nothing else said of it.
+pub(crate) fn in_the_middle_of_a_line(name: &str) -> String {
+    format!("{name} is in the middle of a line. A component goes on a line of its own")
+}
+
 /// Lays out slide `index`: the background, then each region with content, in layout order.
 pub fn layout_slide(talk: &Talk, index: usize, env: &mut LayoutEnv) -> LaidOutSlide {
     layout_slide_placed(talk, index, env, &[])
@@ -263,10 +294,12 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
     let theme = talk_theme(talk);
     env.components.new_layout();
     env.asks = ComponentAsks::default();
+    // Any other component in a line is drawn there, or said of where it's laid out.
     let mut notices: Vec<Notice> = slide
         .inline_tags
         .iter()
-        .map(|name| Notice(format!("{name} is in the middle of a line. A component goes on a line of its own")))
+        .filter(|name| matches!(name.as_str(), "Region" | "Notes"))
+        .map(|name| Notice(in_the_middle_of_a_line(name)))
         .collect();
     let mut layers = vec![background(&theme)];
     let mut texts = vec![LayerText::default()];
@@ -324,7 +357,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                 )));
             } else {
                 let (pieces, varies) =
-                    noting_asks(env, |env| flow_region_each(blocks, region, rect.w, &theme, env, &mut notices));
+                    noting_asks(env, |env| flow_region_each(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
                 if !pieces.is_empty() {
                     let steps = (pieces.len() as u32).min(MAX_CLICK);
                     each_steps = each_steps.max(steps);
@@ -359,7 +392,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                 click = Some(1);
             }
         }
-        let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices));
+        let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
         let (items, native) = (drawing.items, drawing.native);
         layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
@@ -369,7 +402,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             && is_positioned(tag)
         {
             let placing = tag_placing(placing, &tag.range);
-            let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices));
+            let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices, &slide.inline_elements));
             layer.varies = varies;
             layers.push(layer);
             texts.push(LayerText { whole: true, ..text });
@@ -394,7 +427,7 @@ pub(crate) fn placed_tag_layer(
     let theme = talk_theme(talk);
     env.components.new_layout();
     let mut notices = Vec::new();
-    let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, Some(placing), &theme, env, &mut notices));
+    let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, Some(placing), &theme, env, &mut notices, &talk.slides[index].inline_elements));
     layer.varies = varies;
     Some((layer, LayerText { whole: true, ..text }))
 }
@@ -457,7 +490,8 @@ pub fn is_positioned(tag: &Tag) -> bool {
     place.x.is_some() || place.y.is_some() || place.w.is_some() || place.h.is_some()
 }
 
-fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &mut LayoutEnv, notices: &mut Vec<Notice>) -> (LayerSpec, LayerText) {
+/// `inline_tags` are the components written in the slide's lines of text.
+fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &mut LayoutEnv, notices: &mut Vec<Notice>, inline_tags: &[Tag]) -> (LayerSpec, LayerText) {
     let mut place = TagPlace::of(tag);
     if let Some(Placing { rect, rotate, .. }) = placing {
         place.x = held(rect.x, place.x, MIN_POSITION, MAX_POSITION);
@@ -474,7 +508,7 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
     if tag.name == TERMINAL_TAG {
         return (terminal_layer(tag, &place, placing.is_some(), theme, env, notices), LayerText::default());
     }
-    let ((w, h), drawing) = lay_out_positioned_tag(tag, (place.w, place.h), place.align, theme, env, notices);
+    let ((w, h), drawing) = lay_out_positioned_tag(tag, (place.w, place.h), place.align, theme, env, notices, inline_tags);
     let rect = Rect { x: place.x.unwrap_or(0.0), y: place.y.unwrap_or(0.0), w, h };
     let rotate = place.rotate.unwrap_or(0.0);
     let video = (tag.name == VIDEO_TAG).then(|| VideoOn {
