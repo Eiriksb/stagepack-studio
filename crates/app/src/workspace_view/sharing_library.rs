@@ -37,6 +37,7 @@ impl WorkspaceView {
     /// and why is kept to be shown with it.
     pub fn open_library(&mut self, cx: &mut Context<Self>) {
         if self.library(cx).is_some() {
+            self.offer_library(cx);
             return;
         }
         let Some(app_folder) = self.app_folder.clone() else {
@@ -81,9 +82,35 @@ impl WorkspaceView {
         cx.try_global::<SharedLibrary>().is_some_and(|shared| shared.building)
     }
 
-    /// The library was built, or looked at again: what the window shows of it is drawn again.
+    /// The library was built, or looked at again: what the window shows of it is drawn again,
+    /// and its Insert tab lists it as it is now.
     fn library_changed(&mut self, cx: &mut Context<Self>) {
+        self.offer_library(cx);
         cx.notify();
+    }
+
+    /// Has the talk's palette list the library's components as last looked at.
+    fn offer_library(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let library = self.library(cx);
+        let entries = self.library_entries(cx).to_vec();
+        document.update(cx, |document, cx| {
+            document.offer_library(library.as_deref(), &entries);
+            cx.notify();
+        });
+    }
+
+    /// Puts a copy of `tag` from the library on the slide, if it's built from its source as it
+    /// is; if not, says to build it.
+    pub(super) fn insert_from_library(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let Some(copy) = self.library(cx).and_then(|library| library.copy(tag)) else {
+            self.say(palette::BUILD_IT_FIRST.to_string(), cx);
+            return;
+        };
+        // The edit's notice is what has the working copy keep the files added.
+        self.edit(|document| document.insert_from_library(&copy), cx);
     }
 }
 

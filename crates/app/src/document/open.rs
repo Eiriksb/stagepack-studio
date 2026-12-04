@@ -221,6 +221,7 @@ impl Document {
             palette: Vec::new(),
             palette_given_up: BTreeSet::new(),
             palette_longest_step: Duration::ZERO,
+            library: None,
             large: Default::default(),
             tiles_answer: crate::map_tiles::TilesAnswer::Unasked,
         };

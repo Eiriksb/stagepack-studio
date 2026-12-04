@@ -32,7 +32,7 @@ use crate::clipboard_tools::ClipboardTools;
 use crate::document::{Document, EditRefused, OpenProblem, Reload, SLIDES_FILE, TalkPlace, UNREADABLE_FILE, UntitledId};
 use crate::export::{self, ExportKind, stagepack_executable};
 use crate::icon_picker::{self, IconPicked, IconPicker};
-use crate::palette::InsertComponent;
+use crate::palette::{self, InsertComponent};
 use crate::insert_tools::{InsertButton, InsertMap, InsertModel, InsertPicture, InsertShape, InsertTerminal, InsertTextBox, InsertVideo};
 use crate::layout_picker::SetLayout;
 use crate::inspector::{self, Inspector};
@@ -768,7 +768,11 @@ impl WorkspaceView {
         });
         let component_list = ribbon.read(cx).component_list().clone();
         let component_picked = cx.subscribe_in(&component_list, window, |this, _, picked: &InsertComponent, window, cx| {
-            this.edit(|document| document.insert_component(&picked.0), cx);
+            if picked.from_library {
+                this.insert_from_library(&picked.tag, cx);
+            } else {
+                this.edit(|document| document.insert_component(&picked.tag), cx);
+            }
             this.keyboard_to_the_slide(window, cx);
         });
         let slide_strip = cx.new(|cx| SlideStrip::new(document.clone(), cx));

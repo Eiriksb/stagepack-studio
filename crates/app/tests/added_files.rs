@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[path = "support/compiler.rs"]
+mod compiler;
+
 use proptest::prelude::*;
 use slides_engine::{FolderFiles, Fonts, TalkFiles};
 use slides_format::{Change, SourceEdit, parse_talk};
@@ -806,4 +809,41 @@ fn a_pmtiles_over_512_mb_is_not_added() {
     assert_eq!(refused, Err(NotAdded::MapTilesTooLarge));
     assert_eq!(copied.get(), 0, "refused before anything is copied");
     assert!(!recovery.exists() || names_under(&recovery).iter().all(|name| !name.ends_with(".pmtiles")));
+}
+
+#[test]
+fn a_library_copy_is_of_a_built_component_and_carries_where_it_came_from() {
+    use stagepack_studio::document::EditRefused;
+    use stagepack_studio::library::{Library, build_library};
+
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    assert!(library.copy("Kicker").is_none(), "not built yet");
+    let (compile, _) = compiler::fake_compiler();
+    build_library(&library, &compile);
+    let copy = library.copy("Kicker").expect("built");
+    let source = library.source("Kicker").unwrap();
+    assert_eq!((copy.tag.as_str(), copy.file.as_str()), ("Kicker", "kicker"));
+    assert_eq!(&*copy.source, source.as_slice());
+    assert_eq!(&*copy.build, library.build("Kicker").unwrap().as_slice());
+    assert_eq!(copy.origin.library, library.id());
+    assert_eq!(copy.origin.name, "Kicker");
+    assert_eq!(copy.origin.source_hash, slides_components::source_hash(&source));
+    assert!(library.copy("Nothing").is_none());
+
+    let (_dir, folder, mut doc) = talk();
+    let mut built_in = copy.clone();
+    built_in.tag = "Chart".to_string();
+    built_in.source = component("Chart").into();
+    assert_eq!(doc.insert_from_library(&built_in), Err(EditRefused::BuiltInName));
+    assert!(doc.unsaved_files().is_empty(), "nothing is added");
+
+    doc.insert_from_library(&copy).unwrap();
+    assert!(doc.source().contains("<Kicker "), "{}", doc.source());
+    let mut added: Vec<String> = doc.unsaved_files().into_iter().map(|(path, _)| path).collect();
+    added.sort();
+    assert_eq!(added, ["build/kicker.wasm", "components/kicker.rs"]);
+    assert!(!folder.join("components").exists(), "written only at a save");
+    save(&mut doc);
+    assert_eq!(std::fs::read(folder.join("components/kicker.rs")).unwrap(), source);
 }

@@ -4,7 +4,9 @@
 //! change; what a new one is written with is [`default_attrs`]'s. Opening the list loads the
 //! builds not loaded yet, one at a time with the window drawn between, for at most
 //! [`LOADING_BUDGET`]; an entry still waiting says so. A click on an entry asks the window to
-//! put it on the slide. Nothing here builds anything.
+//! put it on the slide. After the talk's own come the components of your library the talk
+//! hasn't one of by that name, under a heading of their own; one of those is put on the slide
+//! with a copy of it given to the talk. Nothing here builds anything.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -33,6 +35,11 @@ pub const NEEDS_BUILDING_FIRST: &str = "Build this talk's components first.";
 pub const OUT_OF_DATE: &str = "out of date";
 /// What an entry whose build isn't loaded yet says beside its name, and when pointed at.
 pub const STILL_LOADING: &str = "Still loading…";
+/// The heading above the components of your library.
+pub const LIBRARY_HEADING_ID: &str = "component-list-library";
+pub const YOUR_LIBRARY: &str = "Your library";
+/// What an entry of your library that isn't built from its source as it is says beside its name.
+pub const BUILD_IT_FIRST: &str = "Build it in Components… first.";
 
 /// The most time an opening of the palette spends loading its components' builds.
 pub const LOADING_BUDGET: Duration = Duration::from_secs(1);
@@ -63,13 +70,18 @@ pub struct PaletteEntry {
     /// Whether its build is still to be loaded in this opening of the palette, which it can't
     /// be put on the slide till it is.
     pub loading: bool,
+    /// Whether it's one of your library's, which the talk hasn't one of by that name: put on
+    /// the slide, the talk is given a copy of it. `state` is how built it is in the library.
+    pub library: bool,
 }
 
 impl PaletteEntry {
     /// Whether it can go on the slide: it has a build to run, or is a built-in, and isn't
-    /// waiting for its build to load.
+    /// waiting for its build to load. One of your library's needs a build made from its source
+    /// as it is.
     pub fn can_insert(&self) -> bool {
-        self.state != Some(ComponentState::NeedsBuilding) && !self.loading
+        let built = if self.library { self.state == Some(ComponentState::UpToDate) } else { self.state != Some(ComponentState::NeedsBuilding) };
+        built && !self.loading
     }
 }
 
@@ -89,8 +101,12 @@ pub fn label(tag: &str) -> String {
     crate::selection::spaced(tag)
 }
 
-/// What `entry` says beside its name: that its build is still loading, or out of date.
+/// What `entry` says beside its name: that its build is still loading, or out of date; for one
+/// of your library's not built from its source as it is, to build it.
 pub fn note(entry: &PaletteEntry) -> Option<&'static str> {
+    if entry.library && entry.state != Some(ComponentState::UpToDate) {
+        return Some(BUILD_IT_FIRST);
+    }
     if entry.loading {
         return Some(STILL_LOADING);
     }
@@ -99,6 +115,9 @@ pub fn note(entry: &PaletteEntry) -> Option<&'static str> {
 
 /// What `entry` says when pointed at: why it can't go on the slide, if it can't.
 pub fn tooltip(entry: &PaletteEntry) -> Option<&'static str> {
+    if entry.library {
+        return note(entry);
+    }
     if entry.state == Some(ComponentState::NeedsBuilding) {
         return Some(NEEDS_BUILDING_FIRST);
     }
@@ -147,9 +166,13 @@ fn is_writable(value: &str) -> bool {
     !(value.contains('"') && value.contains('\'')) && !value.chars().any(char::is_control)
 }
 
-/// An entry of the list was clicked: the component with tag `0` is to go on the slide.
+/// An entry of the list was clicked: the component with tag `tag` is to go on the slide, a
+/// copy of your library's if `from_library`.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct InsertComponent(pub String);
+pub struct InsertComponent {
+    pub tag: String,
+    pub from_library: bool,
+}
 
 /// The list the Insert tab's Component tool opens: the document's palette, an entry each.
 pub struct ComponentList {
@@ -196,8 +219,8 @@ impl ComponentList {
         cx.notify();
     }
 
-    fn pick(&mut self, tag: String, cx: &mut Context<Self>) {
-        cx.emit(InsertComponent(tag));
+    fn pick(&mut self, tag: String, from_library: bool, cx: &mut Context<Self>) {
+        cx.emit(InsertComponent { tag, from_library });
         self.set_open(false, cx);
     }
 }
@@ -250,11 +273,12 @@ impl Render for ComponentList {
         };
         let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
         let none_of_its_own = self.open && !entries.iter().any(|entry| entry.ours);
-        let rows = entries.into_iter().map(|entry| {
+        let (theirs, library): (Vec<PaletteEntry>, Vec<PaletteEntry>) = entries.into_iter().partition(|entry| !entry.library);
+        let row = |entry: PaletteEntry, cx: &mut Context<Self>| {
             let can_insert = entry.can_insert();
             let note = note(&entry);
             let tip = tooltip(&entry);
-            let tag = entry.tag.clone();
+            let (tag, from_library) = (entry.tag.clone(), entry.library);
             div()
                 .id(SharedString::from(entry_id(&entry.tag)))
                 .test_support()
@@ -280,11 +304,16 @@ impl Render for ComponentList {
                 .when(can_insert, |row| {
                     row.cursor_pointer()
                         .hover(move |row| row.bg(hover))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick(tag.clone(), cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick(tag.clone(), from_library, cx)))
                 })
                 .when(!can_insert, |row| row.text_color(muted))
                 .when_some(tip, |row, tip| row.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
-        });
+        };
+        let rows: Vec<_> = theirs.into_iter().map(|entry| row(entry, cx)).collect();
+        let library_rows: Vec<_> = library.into_iter().map(|entry| row(entry, cx)).collect();
+        let line = |id: &'static str, text: &'static str| {
+            div().id(id).test_support().aria_label(text).px_2().py_1().text_sm().text_color(muted).child(text)
+        };
         v_flex()
             .id(COMPONENT_LIST_ID)
             .test_support()
@@ -294,18 +323,9 @@ impl Render for ComponentList {
             .p_1()
             .gap(px(2.))
             .children(rows)
-            .when(none_of_its_own, |list| {
-                list.child(
-                    div()
-                        .id(NO_COMPONENTS_ID)
-                        .test_support()
-                        .aria_label(NO_COMPONENTS_OF_ITS_OWN)
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(NO_COMPONENTS_OF_ITS_OWN),
-                )
+            .when(none_of_its_own, |list| list.child(line(NO_COMPONENTS_ID, NO_COMPONENTS_OF_ITS_OWN)))
+            .when(!library_rows.is_empty(), |list| {
+                list.child(line(LIBRARY_HEADING_ID, YOUR_LIBRARY).font_weight(FontWeight::SEMIBOLD).mt_1()).children(library_rows)
             })
     }
 }

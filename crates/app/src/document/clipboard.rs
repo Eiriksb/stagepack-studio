@@ -66,6 +66,22 @@ impl Brought {
     }
 }
 
+/// What became of a component brought into the talk, by [`Document::bring_component`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ComponentBrought {
+    /// Its source was added, and its build too if `built`.
+    Added { built: bool },
+    /// The talk has it already, with the same source, and that's used.
+    Had,
+    /// It has the name of one every talk has, so nothing was added.
+    BuiltIn,
+    /// The talk has a different component of its name, called this, or a different file of its
+    /// file's name, so nothing was added.
+    Different(String),
+    /// It couldn't be added.
+    LeftOut,
+}
+
 /// The files a paste carries, as a talk's files, to tell which of them its text uses.
 struct CarriedFiles<'a>(&'a [PastedFile]);
 
@@ -185,16 +201,8 @@ impl Document {
     /// left out. A new file never takes the name of a file `text` names that wasn't pasted, so a
     /// name it had to be given is never one the text already meant for another.
     ///
-    /// A component's source and build are added only if the talk has no component of that name,
-    /// and it isn't the name of one every talk has. If it has one with the same source, that
-    /// one is used as it is; with different source, nothing of the pasted one is added, and
-    /// that's said. A build is added only beside its source, only to a free name, and only if the
-    /// talk's build index has no entry for that component or file: an entry there is never
-    /// replaced. It's entered in the index, kept with the files added until a save, named for
-    /// the component the app finds in that source, and recorded as built from it only if the copy
-    /// says it was built from exactly those bytes, by their hash as the app works it out; if it
-    /// says another, that's recorded, and the engine shows it out of date. Nothing is built, and
-    /// no component's source or build is ever replaced.
+    /// A component's source and build are added as [`Self::bring_component`] says, with no
+    /// origin: a copy says it was built from the hash the copied talk's index recorded.
     ///
     /// The hash a copy says a build was built from can't be checked without building it: a
     /// clipboard that says the right one has its module shown as up to date for the pasted
@@ -263,50 +271,81 @@ impl Document {
         for source in sources {
             let Some(stem) = stem_of(&source.path) else { continue };
             let build = builds.iter().position(|build| stem_of(&build.path).as_deref() == Some(stem.as_str())).map(|at| builds.swap_remove(at));
-            let Some(tag) = std::str::from_utf8(&source.bytes).ok().and_then(slides_components::component_tag) else {
-                brought.left_out = true;
-                continue;
-            };
-            if self.deck.is_built_in(&tag) {
-                brought.built_in = true;
-                continue;
+            let build = build.map(|build| (build.bytes, build.built_from));
+            match self.bring_component(&stem, source.bytes, build, None) {
+                ComponentBrought::Added { .. } | ComponentBrought::Had => {}
+                ComponentBrought::BuiltIn => brought.built_in = true,
+                ComponentBrought::Different(tag) => brought.different = Some(clipboard::different_component(&palette::label(&tag))),
+                ComponentBrought::LeftOut => brought.left_out = true,
             }
-            if let Some(info) = self.components().iter().find(|info| info.tag == tag) {
-                if !self.files.read(&info.file).is_some_and(|held| held == source.bytes) {
-                    brought.different = Some(clipboard::different_component(&palette::label(&tag)));
-                }
-                continue;
-            }
-            let hash = source_hash(&source.bytes);
-            if self.add_file(FileKind::ComponentSource, &format!("{stem}.rs"), source.bytes).is_err() {
-                brought.left_out = true;
-                continue;
-            }
-            // Without its build, it needs building, as any source does.
-            let Some(build) = build else { continue };
-            let build_path = format!("build/{stem}.wasm");
-            let indexed = added_files::build_index(&*self.files)
-                .is_some_and(|index| index.components.iter().any(|entry| entry.tag == tag || entry.file == stem));
-            // A build or an entry already there is the talk's: the pasted one needs building.
-            if indexed || self.files.len(&build_path).is_some() || self.on_disk(&build_path) {
-                continue;
-            }
-            let built_from = build.built_from.clone();
-            if self.add_file(FileKind::ComponentBuild, &format!("{stem}.wasm"), build.bytes).is_err() {
-                brought.left_out = true;
-                continue;
-            }
-            let source_hash = match built_from {
-                Some(said) if said == hash => hash,
-                Some(other) => other,
-                // Built from what, nobody said: it needs building.
-                None => continue,
-            };
-            self.added.enter_build(BuildEntry { tag, file: stem, source_hash, origin: None });
-            self.deck.files_added();
-            self.components_looked_at();
         }
         (renames, brought)
+    }
+
+    /// Adds the component whose source is `source` to the talk as `components/<stem>.rs`, with
+    /// `build`, its build and the hash of the source it says it was built from, if it came with
+    /// one: the rules for a component brought from elsewhere, pasted or from your library.
+    ///
+    /// Nothing is added if its source isn't a component, if it has the name of one every talk
+    /// has, or if the talk has a component of that name or a file of that name: with the same
+    /// source, that one is used as it is; with a different one, that's said. A build is added
+    /// only beside its source, only to a free name, and only if the talk's build index has no
+    /// entry for that component or file: an entry there is never replaced. It's entered in the
+    /// index, with `origin`, kept with the files added until a save, named for the component the
+    /// app finds in that source, and recorded as built from it only if `build` says it was built
+    /// from exactly those bytes, by their hash as the app works it out; if it says another,
+    /// that's recorded, and the engine shows it out of date. Nothing is built, and no
+    /// component's source or build is ever replaced.
+    pub(super) fn bring_component(
+        &mut self,
+        stem: &str,
+        source: Vec<u8>,
+        build: Option<(Vec<u8>, Option<String>)>,
+        origin: Option<Origin>,
+    ) -> ComponentBrought {
+        let Some(tag) = std::str::from_utf8(&source).ok().and_then(slides_components::component_tag) else {
+            return ComponentBrought::LeftOut;
+        };
+        if self.deck.is_built_in(&tag) {
+            return ComponentBrought::BuiltIn;
+        }
+        let held = |path: &str| self.files.read(path).is_some_and(|held| held == source);
+        if let Some(info) = self.components().iter().find(|info| info.tag == tag) {
+            return if held(&info.file) { ComponentBrought::Had } else { ComponentBrought::Different(tag) };
+        }
+        // A file of that name holds another component, or what isn't one.
+        let path = format!("components/{stem}.rs");
+        let taken = self.files.names_in("components").into_iter().find(|there| there.eq_ignore_ascii_case(&path));
+        if taken.as_deref().is_some_and(|there| !held(there)) || (taken.is_none() && self.on_disk(&path) && !held(&path)) {
+            return ComponentBrought::Different(tag);
+        }
+        let hash = source_hash(&source);
+        if self.add_file(FileKind::ComponentSource, &format!("{stem}.rs"), source).is_err() {
+            return ComponentBrought::LeftOut;
+        }
+        // Without its build, it needs building, as any source does.
+        let Some((build, built_from)) = build else {
+            return ComponentBrought::Added { built: false };
+        };
+        let build_path = format!("build/{stem}.wasm");
+        let indexed = added_files::build_index(&*self.files).is_some_and(|index| index.components.iter().any(|entry| entry.tag == tag || entry.file == stem));
+        // A build or an entry already there is the talk's: the one brought needs building.
+        if indexed || self.files.len(&build_path).is_some() || self.on_disk(&build_path) {
+            return ComponentBrought::Added { built: false };
+        }
+        if self.add_file(FileKind::ComponentBuild, &format!("{stem}.wasm"), build).is_err() {
+            return ComponentBrought::LeftOut;
+        }
+        let source_hash = match built_from {
+            Some(said) if said == hash => hash,
+            Some(other) => other,
+            // Built from what, nobody said: it needs building.
+            None => return ComponentBrought::Added { built: false },
+        };
+        self.added.enter_build(BuildEntry { tag, file: stem.to_string(), source_hash, origin });
+        self.deck.files_added();
+        self.components_looked_at();
+        ComponentBrought::Added { built: true }
     }
 
     /// The files of the talk's that `text`, a slide's own text or a thing's, uses, as

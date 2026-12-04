@@ -8,9 +8,10 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use slides_components::{BuildEntry, Diagnostic, INDEX_FILE, MAX_MODULE_BYTES, component_tag, safe_stem, source_hash};
+use slides_components::{BuildEntry, Diagnostic, INDEX_FILE, MAX_MODULE_BYTES, Origin, component_tag, safe_stem, source_hash};
 use slides_engine::{COMPONENTS_FOLDER, ComponentState, FolderFiles, MAX_SOURCE_BYTES, TalkComponents, TalkFiles, write_atomically};
 
 pub use comment::component_comment;
@@ -97,6 +98,18 @@ pub struct LibraryFile {
     pub file: String,
     pub source: Vec<u8>,
     pub build: Option<Vec<u8>>,
+}
+
+/// What a talk is given of one of the library's components when it's put on a slide: its
+/// source and its build, made from that source, and where they came from, for the talk's index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryCopy {
+    pub tag: String,
+    /// Its source's file name without `.rs`, which the talk's copy is given too.
+    pub file: String,
+    pub source: Arc<[u8]>,
+    pub build: Arc<[u8]>,
+    pub origin: Origin,
 }
 
 #[derive(Clone)]
@@ -187,7 +200,33 @@ impl Library {
 
     /// The build of `tag`, only if it was made from its source as it is now.
     pub fn build(&self, tag: &str) -> Option<Vec<u8>> {
-        let entry = self.entry(tag).filter(|entry| entry.state == ComponentState::UpToDate)?;
+        self.build_of(&self.entry(tag)?)
+    }
+
+    /// A copy of `tag` for a talk, only if its build was made from its source as it is now.
+    pub fn copy(&self, tag: &str) -> Option<LibraryCopy> {
+        let entry = self.entry(tag)?;
+        let build = self.build_of(&entry)?;
+        let source = FolderFiles::new(self.root.clone()).read(&format!("{COMPONENTS_FOLDER}/{}.rs", entry.file))?;
+        // Changed since it was looked at: the build isn't of this.
+        if source_hash(&source) != entry.source_hash {
+            return None;
+        }
+        Some(LibraryCopy {
+            tag: entry.tag.clone(),
+            file: entry.file,
+            source: source.into(),
+            build: build.into(),
+            origin: Origin { library: self.id.clone(), name: entry.tag, source_hash: entry.source_hash },
+        })
+    }
+
+    /// The build of `entry`, only if it was made from its source as it is now.
+    fn build_of(&self, entry: &LibraryEntry) -> Option<Vec<u8>> {
+        if entry.state != ComponentState::UpToDate {
+            return None;
+        }
+        let tag = entry.tag.as_str();
         let index = read_index(&self.root.join(INDEX_FILE))?;
         let built = index.components.iter().find(|built| built.tag == tag && built.source_hash == entry.source_hash)?;
         let files = FolderFiles::new(self.root.clone());

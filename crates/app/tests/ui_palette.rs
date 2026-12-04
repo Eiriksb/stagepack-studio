@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 mod typing;
 #[path = "support/components.rs"]
 mod components;
+#[path = "support/compiler.rs"]
+mod compiler;
 
 use components::*;
 use typing::*;
@@ -24,10 +26,11 @@ use stagepack_studio::builds::Compile;
 use stagepack_studio::document::{Document, PaletteEntry};
 use stagepack_studio::insert::hex;
 use stagepack_studio::insert_tools::INSERT_COMPONENT_ID;
+use stagepack_studio::library::Library;
 use stagepack_studio::inspector::{INSPECTOR_HEADING_ID, Inspector};
 use stagepack_studio::palette::{
-    self, NEEDS_BUILDING_FIRST, NO_COMPONENTS_ID, NO_COMPONENTS_OF_ITS_OWN, OUT_OF_DATE, STILL_LOADING, default_attrs, entry_id,
-    note_id,
+    self, BUILD_IT_FIRST, LIBRARY_HEADING_ID, NEEDS_BUILDING_FIRST, NO_COMPONENTS_ID, NO_COMPONENTS_OF_ITS_OWN, OUT_OF_DATE,
+    STILL_LOADING, YOUR_LIBRARY, default_attrs, entry_id, note_id,
 };
 use stagepack_studio::permissions::BuildPermissions;
 use stagepack_studio::ribbon::{MORE_RIGHT_ID, TAB_INSERT_ID};
@@ -851,4 +854,101 @@ proptest::proptest! {
             }
         }
     }
+}
+
+/// A talk of one slide with a `Chip` of its own, built.
+fn talk_with_chip() -> tempfile::TempDir {
+    let dir = show_talk();
+    let chip = include_str!("../../../fixtures/components/components/chip.rs");
+    std::fs::create_dir(dir.path().join("components")).unwrap();
+    std::fs::create_dir(dir.path().join("build")).unwrap();
+    std::fs::write(dir.path().join("components/chip.rs"), chip).unwrap();
+    std::fs::write(dir.path().join("build/chip.wasm"), compiler::module("Chip")).unwrap();
+    let index = format!(r#"{{"format":1,"components":[{{"tag":"Chip","file":"chip","source_hash":"{}"}}]}}"#, source_hash(chip.as_bytes()));
+    std::fs::write(dir.path().join("build/index.json"), index).unwrap();
+    dir
+}
+
+/// Gives `typing`'s window a library of the starter set in a scratch folder, built with a fake
+/// compiler if `built`, or with none.
+fn with_library(typing: &Typing, cx: &mut TestAppContext, built: bool) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    cx.update(|cx| {
+        typing.view.update(cx, |view, cx| {
+            view.set_no_watching_for_test();
+            if built {
+                view.set_compile_for_test(compiler::fake_compiler().0);
+            } else {
+                view.set_no_compiler_for_test();
+            }
+            view.set_library_for_test(library, cx);
+        })
+    });
+    typing.settle(cx);
+    root
+}
+
+#[gpui_kit::test]
+fn the_library_is_listed_after_the_talks_own(cx: &mut TestAppContext) {
+    let typing = open_folder(cx, talk_with_chip(), None);
+    let _library = with_library(&typing, cx, true);
+    open_list(&typing, cx);
+    typing.settle(cx);
+    let palette = palette_of(&typing, cx);
+    let tags: Vec<(&str, bool)> = palette.iter().map(|entry| (entry.tag.as_str(), entry.library)).collect();
+    assert_eq!(tags, [("Chart", false), ("Chip", false), ("Card", true), ("Kicker", true), ("Steps", true)]);
+    assert!(palette.iter().all(PaletteEntry::can_insert), "{palette:?}");
+    assert_eq!(label_of(&typing, cx, LIBRARY_HEADING_ID).as_deref(), Some(YOUR_LIBRARY));
+    assert_eq!(YOUR_LIBRARY, "Your library");
+    let top = |typing: &Typing, cx: &mut TestAppContext, id: String| bounds_of(typing, cx, id).expect("shown").origin.y;
+    let heading = bounds_of(&typing, cx, LIBRARY_HEADING_ID).expect("shown").origin.y;
+    assert!(top(&typing, cx, entry_id("Chip")) < heading && heading < top(&typing, cx, entry_id("Card")));
+    for tag in ["Card", "Kicker", "Steps"] {
+        assert!(!is_shown(&typing, cx, note_id(tag)), "nothing to say of {tag}");
+    }
+    assert!(!is_shown(&typing, cx, NO_COMPONENTS_ID));
+
+    // The talk's own Chip is the one put on the slide: nothing of the library's comes with it.
+    click_on(&typing, cx, entry_id("Chip"));
+    assert!(selected_text(&typing, cx).is_some_and(|text| text.starts_with("<Chip")), "{:?}", selected_text(&typing, cx));
+    let added = typing.document(cx).read_with(cx, |document, _| document.unsaved_files().len());
+    assert_eq!(added, 0);
+}
+
+#[gpui_kit::test]
+fn an_unbuilt_library_component_says_how_to_build_it(cx: &mut TestAppContext) {
+    let typing = open_folder(cx, show_talk(), None);
+    let _library = with_library(&typing, cx, false);
+    open_list(&typing, cx);
+    typing.settle(cx);
+    let palette = palette_of(&typing, cx);
+    let tags: Vec<&str> = palette.iter().map(|entry| entry.tag.as_str()).collect();
+    assert_eq!(tags, ["Chart", "Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(BUILD_IT_FIRST, "Build it in Components… first.");
+    for entry in &palette[1..] {
+        assert!(entry.library && !entry.can_insert(), "{entry:?}");
+        assert_eq!(label_of(&typing, cx, note_id(&entry.tag)).as_deref(), Some(BUILD_IT_FIRST), "{}", entry.tag);
+    }
+    // The talk has none of its own, which is said before the library.
+    let none = bounds_of(&typing, cx, NO_COMPONENTS_ID).expect("shown").origin.y;
+    assert!(none < bounds_of(&typing, cx, LIBRARY_HEADING_ID).expect("shown").origin.y);
+
+    click_on(&typing, cx, entry_id("Kicker"));
+    assert_eq!(typing.source(cx), SHOW, "nothing is put on the slide");
+    assert!(is_shown(&typing, cx, entry_id("Kicker")), "the list stays open");
+    let added = typing.document(cx).read_with(cx, |document, _| document.unsaved_files().len());
+    assert_eq!(added, 0);
+}
+
+#[gpui_kit::test]
+fn with_no_library_the_talks_own_are_listed(cx: &mut TestAppContext) {
+    let typing = open_folder(cx, components_talk(None), None);
+    open_list(&typing, cx);
+    let palette = palette_of(&typing, cx);
+    let tags: Vec<&str> = palette.iter().map(|entry| entry.tag.as_str()).collect();
+    assert_eq!(tags, ["Chart", "Bars", "Callout", "Clock", "Counter", "Reveal", "Score"]);
+    assert!(palette.iter().all(|entry| !entry.library));
+    assert!(!is_shown(&typing, cx, LIBRARY_HEADING_ID));
+    assert!(cx.read(|cx| typing.view.read(cx).library(cx).is_none()));
 }

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "support/typing.rs"]
 mod typing;
+#[path = "support/compiler.rs"]
+mod compiler;
 
 use typing::*;
 
@@ -19,7 +21,8 @@ use slides_engine::{Deck, FolderFiles, Fonts, NativeContent};
 use stagepack_studio::clipboard_tools::PASTE_ID;
 use stagepack_studio::export::{ExportKind, run_export};
 use stagepack_studio::insert::place_for;
-use stagepack_studio::insert_tools::{INSERT_ICON_ID, INSERT_PICTURE_ID, INSERT_SHAPES_ID, INSERT_TEXT_BOX_ID, shape_id};
+use stagepack_studio::palette::entry_id;
+use stagepack_studio::insert_tools::{INSERT_COMPONENT_ID, INSERT_ICON_ID, INSERT_PICTURE_ID, INSERT_SHAPES_ID, INSERT_TEXT_BOX_ID, shape_id};
 use stagepack_studio::recovery::Recovery;
 use stagepack_studio::ribbon::{DELETE_ID, DUPLICATE_ID, MORE_RIGHT_ID, RIBBON_ID, TAB_HOME_ID, TAB_INSERT_ID};
 use stagepack_studio::text_tools::{ALIGN_CENTER_ID, BOLD_ID, BULLETS_ID, NUMBERING_ID};
@@ -1528,4 +1531,128 @@ fn a_styled_paste_into_a_pending_box_keeps_what_the_paste_rules_give(cx: &mut Te
         typing.press(cx, "ctrl-v");
         assert_eq!(typing.source(cx), written_box(written));
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// From your library
+
+const BADGE_IN_CHIP: &str = "use toolkit::prelude::*;\n\n/// A badge.\n#[component]\nfn Badge(children: Children) -> Element {\n    Element::from(children)\n}\n";
+
+/// Gives `typing`'s window a library of the starter set, built with a fake compiler, in a
+/// scratch folder.
+fn with_library(typing: &Typing, cx: &mut TestAppContext) -> (tempfile::TempDir, std::rc::Rc<stagepack_studio::library::Library>) {
+    let root = tempfile::tempdir().unwrap();
+    let library = stagepack_studio::library::Library::open(root.path()).unwrap();
+    cx.update(|cx| {
+        typing.view.update(cx, |view, cx| {
+            view.set_no_watching_for_test();
+            view.set_compile_for_test(compiler::fake_compiler().0);
+            view.set_library_for_test(library, cx);
+        })
+    });
+    typing.settle(cx);
+    let library = cx.read(|cx| typing.view.read(cx).library(cx)).expect("a library");
+    (root, library)
+}
+
+/// Picks `tag` from the Insert tab's list of components.
+fn insert_component(typing: &Typing, cx: &mut TestAppContext, tag: &str) {
+    insert_tab(typing, cx);
+    for _ in 0..10 {
+        let in_view = typing.with_window(cx, |window, cx| {
+            window.render_frame(cx);
+            let tool = window.try_find(INSERT_COMPONENT_ID).map(|found| found.bounds());
+            tool.is_some_and(|bounds| bounds.origin.x + bounds.size.width <= px(1280.))
+        });
+        if in_view {
+            break;
+        }
+        click_on(typing, cx, MORE_RIGHT_ID);
+    }
+    click_on(typing, cx, INSERT_COMPONENT_ID);
+    typing.settle(cx);
+    click_on(typing, cx, entry_id(tag));
+}
+
+fn index_entry(folder: &Path, tag: &str) -> Option<serde_json::Value> {
+    let index: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("build/index.json")).ok()?).ok()?;
+    index["components"].as_array()?.iter().find(|entry| entry["tag"] == tag).cloned()
+}
+
+fn notices(typing: &Typing, cx: &mut TestAppContext) -> Vec<String> {
+    typing.document(cx).update(cx, |document, _| document.notices())
+}
+
+fn kicker_is_up_to_date(components: &[slides_engine::ComponentInfo]) -> bool {
+    components.iter().any(|info| info.tag == "Kicker" && info.state == slides_engine::ComponentState::UpToDate)
+}
+
+#[gpui_kit::test]
+fn inserting_from_the_library_copies_it_into_the_talk(cx: &mut TestAppContext) {
+    let typing = open(cx, TALK);
+    let folder = folder_of(&typing);
+    let (_root, library) = with_library(&typing, cx);
+    let source = library.source("Kicker").unwrap();
+    let build = library.build("Kicker").unwrap();
+
+    insert_component(&typing, cx, "Kicker");
+    let inserted = selected_text(&typing, cx).expect("the Kicker is selected");
+    assert!(inserted.starts_with("<Kicker ") && inserted.ends_with("/>"), "{inserted}");
+    assert_eq!(typing.source(cx), with_inserted(&inserted), "only the tag is written");
+    assert_eq!(notices(&typing, cx), Vec::<String>::new(), "it draws");
+    assert!(kicker_is_up_to_date(&typing.document(cx).read_with(cx, |document, _| document.components().to_vec())));
+    assert!(!folder.join("components").exists(), "nothing is written before a save");
+
+    typing.press(cx, "ctrl-z");
+    assert_eq!(typing.source(cx), TALK, "one step");
+    typing.press(cx, "ctrl-s");
+    cx.run_until_parked();
+    typing.settle(cx);
+    assert!(!folder.join("components/kicker.rs").exists() && !folder.join("build/kicker.wasm").exists(), "unused, so not saved");
+
+    typing.press(cx, "ctrl-shift-z");
+    assert_eq!(typing.source(cx), with_inserted(&inserted));
+    typing.press(cx, "ctrl-s");
+    cx.run_until_parked();
+    typing.settle(cx);
+    assert_eq!(std::fs::read(folder.join("components/kicker.rs")).unwrap(), source);
+    assert_eq!(std::fs::read(folder.join("build/kicker.wasm")).unwrap(), build);
+    let entry = index_entry(&folder, "Kicker").expect("in the index");
+    let hash = slides_components::source_hash(&source);
+    assert_eq!(entry["source_hash"], hash.as_str());
+    assert_eq!(entry["origin"], serde_json::json!({"library": library.id(), "name": "Kicker", "source_hash": hash}));
+}
+
+#[gpui_kit::test]
+fn inserting_into_a_packed_talk_carries_it(cx: &mut TestAppContext) {
+    let typing = open_packed(cx, TALK);
+    let (_root, _library) = with_library(&typing, cx);
+    insert_component(&typing, cx, "Kicker");
+    let source = typing.source(cx);
+    assert!(source.contains("<Kicker "), "{source}");
+    typing.press(cx, "ctrl-s");
+    cx.run_until_parked();
+    typing.settle(cx);
+
+    // Opened again with no library at all, the talk has its own copy.
+    let mut reopened = stagepack_studio::document::Document::open_packed(&typing.file, Fonts::bundled_only()).unwrap();
+    assert_eq!(reopened.source(), source);
+    assert!(kicker_is_up_to_date(reopened.components()), "{:?}", reopened.components());
+    assert_eq!(reopened.notices(), Vec::<String>::new(), "it draws");
+}
+
+#[gpui_kit::test]
+fn a_different_component_in_the_same_file_refuses_the_insert(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("slides.md"), TALK).unwrap();
+    std::fs::create_dir(folder.path().join("components")).unwrap();
+    std::fs::write(folder.path().join("components/chip.rs"), BADGE_IN_CHIP).unwrap();
+    let typing = open_folder(cx, folder, None);
+    let (_root, _library) = with_library(&typing, cx);
+    insert_component(&typing, cx, "Chip");
+    assert_eq!(typing.source(cx), TALK, "nothing is put on the slide");
+    assert_eq!(typing.status(cx), Some(stagepack_studio::clipboard::different_component("Chip")));
+    let added = typing.document(cx).read_with(cx, |document, _| document.unsaved_files().len());
+    assert_eq!(added, 0, "nothing is added");
+    assert!(!can_undo(&typing, cx));
 }

@@ -63,7 +63,34 @@ pub enum EditRefused {
     TooManyViews,
     /// A map has as many views as it can have.
     TooManyMapViews,
+    /// A component from your library has the name of one every talk has.
+    BuiltInName,
+    /// The talk has a different component of the name of the one from your library, called
+    /// this as the list calls it, or one in the file it would be copied to. Made with
+    /// [`EditRefused::different_component`].
+    DifferentComponent(&'static str),
 }
+
+impl EditRefused {
+    /// Refused as the talk has a different component of the name `label`, as the list calls it.
+    /// The name is kept once for each name ever refused, so a refusal stays a plain value.
+    pub fn different_component(label: &str) -> EditRefused {
+        static NAMES: std::sync::Mutex<BTreeSet<&'static str>> = std::sync::Mutex::new(BTreeSet::new());
+        let mut names = NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let name = match names.get(label) {
+            Some(name) => *name,
+            None => {
+                let name: &'static str = Box::leak(label.to_string().into_boxed_str());
+                names.insert(name);
+                name
+            }
+        };
+        EditRefused::DifferentComponent(name)
+    }
+}
+
+/// What's said when a component from your library has the name of a built-in one.
+pub const BUILT_IN_COMPONENT: &str = "That component has the name of a built-in one, so it wasn't added.";
 
 impl std::fmt::Display for EditRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -106,6 +133,8 @@ impl std::fmt::Display for EditRefused {
             EditRefused::EmptyArea => "Type something in it first.",
             EditRefused::TooManyViews => "This 3D model has as many views as it can have.",
             EditRefused::TooManyMapViews => "This map has as many views as it can have.",
+            EditRefused::BuiltInName => BUILT_IN_COMPONENT,
+            EditRefused::DifferentComponent(name) => return f.write_str(&clipboard::different_component(name)),
         })
     }
 }
