@@ -92,7 +92,7 @@ pub(crate) fn read_slides(source: &str, raw_slides: &[&RawSlide]) -> Vec<Slide> 
 }
 
 fn empty_slide(raw: &RawSlide) -> Slide {
-    Slide { range: raw.range.clone(), settings: raw.settings.clone(), blocks: Vec::new(), notes: None, error: None, inline_tags: Vec::new(), quotes: Vec::new() }
+    Slide { range: raw.range.clone(), settings: raw.settings.clone(), blocks: Vec::new(), notes: None, error: None, inline_tags: Vec::new(), inline_elements: Vec::new(), quotes: Vec::new() }
 }
 
 fn refused_slide(raw: &RawSlide, message: &str) -> Slide {
@@ -110,7 +110,7 @@ fn read_slide(source: &str, raw: &RawSlide) -> Slide {
     }
     // A slide that trips a bug in the `markdown` crate shouldn't take the rest of the talk with it.
     match catch_unwind(AssertUnwindSafe(|| read_body(source, raw.body.clone()))) {
-        Ok(Ok(Body { blocks, notes, inline_tags, quotes })) => Slide { blocks, notes, inline_tags, quotes, ..empty_slide(raw) },
+        Ok(Ok(Body { blocks, notes, inline_tags, inline_elements, quotes })) => Slide { blocks, notes, inline_tags, inline_elements, quotes, ..empty_slide(raw) },
         Ok(Err(message)) => refused_slide(raw, &message),
         Err(_) => refused_slide(raw, UNREADABLE),
     }
@@ -122,6 +122,7 @@ struct Body {
     notes: Option<Notes>,
     /// The tags in the middle of a line.
     inline_tags: Vec<String>,
+    inline_elements: Vec<Tag>,
     quotes: Vec<Range<usize>>,
 }
 
@@ -131,12 +132,12 @@ fn read_body(source: &str, body: Range<usize>) -> Result<Body, String> {
         return Err(TOO_DEEP.to_string());
     }
     // Nothing past the slide is looked at, so that a slide reads the same wherever it sits.
-    let ctx = Ctx { source: &source[..body.end], base: body.start, inline_tags: RefCell::new(Vec::new()), quotes: RefCell::new(Vec::new()) };
+    let ctx = Ctx { source: &source[..body.end], base: body.start, inline_tags: RefCell::new(Vec::new()), inline_elements: RefCell::new(Vec::new()), quotes: RefCell::new(Vec::new()) };
     let (mut blocks, mut notes) = (Vec::new(), None);
     for node in root.children().into_iter().flatten() {
         ctx.block(node, &mut blocks, &mut notes);
     }
-    Ok(Body { blocks, notes, inline_tags: ctx.inline_tags.into_inner(), quotes: ctx.quotes.into_inner() })
+    Ok(Body { blocks, notes, inline_tags: ctx.inline_tags.into_inner(), inline_elements: ctx.inline_elements.into_inner(), quotes: ctx.quotes.into_inner() })
 }
 
 /// Whether a line starts with more quote and list markers than a slide can nest. Markers
@@ -208,6 +209,8 @@ struct Ctx<'a> {
     base: usize,
     /// The tags found in the middle of a line, other than `<Text>`.
     inline_tags: RefCell<Vec<String>>,
+    /// Each of them, in source order.
+    inline_elements: RefCell<Vec<Tag>>,
     /// The block quotes found, at any depth.
     quotes: RefCell<Vec<Range<usize>>>,
 }
@@ -226,7 +229,7 @@ impl Ctx<'_> {
                 level: h.depth,
                 spans: self.spans(&h.children),
                 inline: self.inline_range(&h.children, &range),
-                only_text: only_text(&h.children),
+                only_text: only_text(&h.children, true),
                 range,
             }),
             Node::Paragraph(p) => match p.children.as_slice() {
@@ -242,7 +245,7 @@ impl Ctx<'_> {
                     out.push(Block::Paragraph {
                         spans: if empty { Vec::new() } else { self.spans(children) },
                         inline,
-                        only_text: empty || only_text(children),
+                        only_text: empty || only_text(children, true),
                         range,
                     })
                 }
@@ -281,7 +284,7 @@ impl Ctx<'_> {
                         let children = cell.children().map_or(&[][..], |children| children);
                         let range = self.range(cell);
                         spans.push(self.spans(children));
-                        sources.push(CellSource { inline: self.cell_inline(children, &range), only_text: only_text(children), range });
+                        sources.push(CellSource { inline: self.cell_inline(children, &range), only_text: only_text(children, false), range });
                     }
                     rows.push(spans);
                     cells.push(sources);
@@ -411,7 +414,8 @@ impl Ctx<'_> {
             Node::Image(i) => push_span(out, &i.alt, style),
             Node::MdxJsxTextElement(element) => {
                 let mut inner = style.clone();
-                if let Some(name) = element.name.as_deref().filter(|name| *name != "Text") {
+                let name = element.name.as_deref().filter(|name| *name != "Text");
+                if let Some(name) = name {
                     let mut found = self.inline_tags.borrow_mut();
                     if !found.iter().any(|known| known == name) {
                         found.push(name.to_string());
@@ -428,6 +432,28 @@ impl Ctx<'_> {
                         inner.apply_text_attr(&p.name, value);
                     }
                 }
+                if let Some(name) = name {
+                    let range = self.range(node);
+                    let (attrs, open_end) = scan_open_tag(self.source, range.start);
+                    self.inline_elements.borrow_mut().push(Tag { name: name.to_string(), attrs: attrs.clone(), children: Vec::new(), range: range.clone(), open_end });
+                    // Inside another element's words, a tag is only its words.
+                    if style.element.is_none() {
+                        let head = InlineHead {
+                            name: name.to_string(),
+                            attrs: attrs.into_iter().map(|attr| (attr.name, attr.value)).collect(),
+                            open: self.source.get(range.start..open_end).unwrap_or_default().to_string(),
+                        };
+                        inner.element = Some(Box::new(head));
+                        // The markers have only the head: how the words look is theirs alone.
+                        let marker = Style { element: inner.element.clone(), ..Style::default() };
+                        if element.children.is_empty() && self.source[range.clone()].ends_with("/>") {
+                            return push_span(out, &ALONE.to_string(), &marker);
+                        }
+                        push_span(out, &OPEN.to_string(), &marker);
+                        nested(&element.children, inner, out);
+                        return push_span(out, &CLOSE.to_string(), &marker);
+                    }
+                }
                 nested(&element.children, inner, out);
             }
             other => {
@@ -441,30 +467,45 @@ impl Ctx<'_> {
 
 /// Whether `nodes`, a paragraph's or heading's content, are text alone: plain, bold,
 /// italic, code or a link with no title, or inside `<Text>` tags whose attributes are all
-/// ones a [`Style`] holds, with values it reads.
+/// ones a [`Style`] holds, with values it reads. With `elements`, a component in the line
+/// counts too, if its attributes are all literal and its words are text alone. Text that
+/// holds a marker as it's typed doesn't, as the marker would be read as a component.
 /// Anything else is drawn as something the spans don't say, or means something they leave out.
-fn only_text(nodes: &[Node]) -> bool {
+fn only_text(nodes: &[Node], elements: bool) -> bool {
+    let literal = |attribute: &AttributeContent| matches!(attribute, AttributeContent::Property(p) if matches!(p.value, None | Some(AttributeValue::Literal(_))));
     nodes.iter().all(|node| match node {
-        Node::Text(_) | Node::Break(_) | Node::InlineCode(_) => true,
-        Node::Strong(s) => only_text(&s.children),
-        Node::Emphasis(e) => only_text(&e.children),
+        Node::Text(t) => !t.value.contains(is_marker),
+        Node::Break(_) => true,
+        Node::InlineCode(c) => !c.value.contains(is_marker),
+        Node::Strong(s) => only_text(&s.children, elements),
+        Node::Emphasis(e) => only_text(&e.children, elements),
         // A link's title isn't kept.
-        Node::Link(l) => l.title.is_none() && only_text(&l.children),
+        Node::Link(l) => l.title.is_none() && !l.url.contains(is_marker) && only_text(&l.children, elements),
+        Node::MdxJsxTextElement(element) if element.name.as_deref() == Some("Text") => {
+            element.attributes.iter().all(|attribute| {
+                let AttributeContent::Property(p) = attribute else { return false };
+                let value = match &p.value {
+                    None => "true",
+                    Some(AttributeValue::Literal(value)) => value.as_str(),
+                    Some(_) => return false,
+                };
+                Style::knows_text_attr(&p.name, value)
+            }) && only_text(&element.children, elements)
+        }
+        // Its words can't hold another component.
         Node::MdxJsxTextElement(element) => {
-            element.name.as_deref() == Some("Text")
-                && element.attributes.iter().all(|attribute| {
-                    let AttributeContent::Property(p) = attribute else { return false };
-                    let value = match &p.value {
-                        None => "true",
-                        Some(AttributeValue::Literal(value)) => value.as_str(),
-                        Some(_) => return false,
-                    };
-                    Style::knows_text_attr(&p.name, value)
-                })
-                && only_text(&element.children)
+            elements
+                && element.name.is_some()
+                && element.attributes.iter().all(literal)
+                && only_text(&element.children, false)
         }
         _ => false,
     })
+}
+
+/// Whether `c` is one of the four code points that stand for a component in a line.
+fn is_marker(c: char) -> bool {
+    ('\u{FFF9}'..='\u{FFFC}').contains(&c)
 }
 
 fn push_span(out: &mut Vec<Span>, text: &str, style: &Style) {

@@ -399,3 +399,91 @@ fn a_text_tags_weight_and_spacing_are_held_as_the_toolkit_holds_them() {
         assert_eq!(Style::knows_text_attr(name, value), known, "{name}={value}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Components in a line
+
+fn head(name: &str, attrs: &[(&str, &str)], open: &str) -> Option<Box<InlineHead>> {
+    Some(Box::new(InlineHead { name: name.to_string(), attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), open: open.to_string() }))
+}
+
+fn spans_of(talk: &Talk) -> &[Span] {
+    match &talk.slides[0].blocks[0] {
+        Block::Paragraph { spans, .. } | Block::Heading { spans, .. } => spans,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_inline_component_is_read_with_its_head() {
+    let source = "Uses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    let talk = parse_talk(source);
+    let Block::Paragraph { spans, only_text, .. } = &talk.slides[0].blocks[0] else { panic!() };
+    assert!(*only_text);
+    let element = head("Chip", &[("kind", "warn")], "<Chip kind=\"warn\">");
+    assert_eq!(
+        spans,
+        &[
+            Span { text: "Uses ".into(), style: Style::default() },
+            Span { text: "\u{FFF9}AGPL\u{FFFB}".into(), style: Style { element, ..Style::default() } },
+            Span { text: " here.".into(), style: Style::default() },
+        ]
+    );
+    let slide = &talk.slides[0];
+    assert_eq!(slide.inline_elements.len(), 1);
+    assert_eq!(&source[slide.inline_elements[0].range.clone()], "<Chip kind=\"warn\">AGPL</Chip>");
+    assert_eq!(slide.inline_elements[0].name, "Chip");
+    assert_eq!(slide.inline_elements[0].attr("kind"), Some("warn"));
+    assert!(slide.inline_elements[0].children.is_empty());
+    assert_eq!(slide.inline_tags, ["Chip"]);
+    assert_eq!(find_tag(&talk, 0, &slide.inline_elements[0].range), Some(&slide.inline_elements[0]));
+    assert_eq!(head("Chip", &[("kind", "warn")], "<Chip kind=\"warn\">").unwrap().attr("kind"), Some("warn"));
+}
+
+#[test]
+fn self_closing_and_empty_and_styled_words() {
+    let talk = parse_talk("a <Icon name=\"star\" /> b\n");
+    let text: String = spans_of(&talk).iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(text, "a \u{FFFC} b");
+    assert_eq!(spans_of(&talk)[1].style.element, head("Icon", &[("name", "star")], "<Icon name=\"star\" />"));
+
+    let talk = parse_talk("x <Chip></Chip>\n");
+    let text: String = spans_of(&talk).iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(text, "x \u{FFF9}\u{FFFB}");
+
+    let talk = parse_talk("x <Chip>**AG**PL</Chip>\n");
+    let spans = spans_of(&talk);
+    let bold = spans.iter().find(|span| span.text == "AG").expect("a bold span");
+    assert!(bold.style.bold);
+    assert_eq!(bold.style.element, head("Chip", &[], "<Chip>"));
+
+    let talk = parse_talk("x <Text bold>x</Text>\n");
+    assert!(spans_of(&talk).iter().all(|span| span.style.element.is_none()));
+    assert!(talk.slides[0].inline_elements.is_empty());
+}
+
+#[test]
+fn inline_elements_in_headings_lists_and_a_components_content() {
+    let source = "# A <Chip>one</Chip>\n\n- b <Icon name=\"x\" />\n\n<Box x=\"1\" y=\"2\">\n\nc <Chip>two</Chip> d <Badge />\n\n</Box>\n";
+    let talk = parse_talk(source);
+    let slide = &talk.slides[0];
+    let found: Vec<&str> = slide.inline_elements.iter().map(|tag| &source[tag.range.clone()]).collect();
+    assert_eq!(found, ["<Chip>one</Chip>", "<Icon name=\"x\" />", "<Chip>two</Chip>", "<Badge />"]);
+    assert_eq!(slide.inline_tags, ["Chip", "Icon", "Badge"]);
+    assert!(matches!(&slide.blocks[0], Block::Heading { only_text: true, .. }));
+}
+
+#[test]
+fn a_component_inside_another_ones_words_is_only_words() {
+    let talk = parse_talk("x <Chip>a <Badge>b</Badge></Chip>\n");
+    let Block::Paragraph { spans, only_text, .. } = &talk.slides[0].blocks[0] else { panic!() };
+    assert!(!only_text);
+    assert_eq!(spans.iter().map(|span| span.text.as_str()).collect::<String>(), "x \u{FFF9}a b\u{FFFB}");
+    assert_eq!(talk.slides[0].inline_elements.len(), 2);
+}
+
+#[test]
+fn a_component_with_an_expression_for_an_attribute_is_not_only_text() {
+    let talk = parse_talk("x <Chip kind={1}>a</Chip>\n");
+    assert!(matches!(&talk.slides[0].blocks[0], Block::Paragraph { only_text: false, .. }));
+}

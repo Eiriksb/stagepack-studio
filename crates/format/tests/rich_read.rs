@@ -328,7 +328,7 @@ fn a_blank_slide_has_no_title() {
 
 #[test]
 fn a_paragraph_with_a_component_in_it_is_in_no_flow() {
-    let source = "# T\n\nOne.\n\nA <Badge /> here.\n\nTwo.\n\nA ![picture](a.png) here.\n\nThree.\n";
+    let source = "# T\n\nOne.\n\nA <Badge a={1} /> here.\n\nTwo.\n\nA ![picture](a.png) here.\n\nThree.\n";
     let talk = parse_talk(source);
     let flows = text_flows(&talk, 0);
     let body: Vec<Vec<Para>> = flows[1..].iter().map(|flow| flow.paras.clone()).collect();
@@ -341,7 +341,7 @@ fn a_paragraph_with_a_component_in_it_is_in_no_flow() {
 
 #[test]
 fn a_list_with_a_component_in_an_item_is_in_no_flow() {
-    let source = "- one\n- two <Badge /> here\n";
+    let source = "- one\n- two <Badge a={1} /> here\n";
     assert!(flows(source).is_empty());
     assert!(uneditable_reason(&parse_talk(source), 0, source.find("one").unwrap()).is_some());
 }
@@ -525,5 +525,30 @@ proptest! {
     fn reading_odd_text_never_panics(source in typed_notes()) {
         let talk = parse_talk(&source);
         assert_flows_are_sound(&talk)?;
+    }
+}
+
+#[test]
+fn a_table_cell_with_an_inline_component_stays_uneditable() {
+    let source = "| a | b |\n| - | - |\n| x <Chip>y</Chip> | z |\n";
+    let talk = parse_talk(source);
+    let table = talk.slides[0].blocks[0].range().clone();
+    let cells: Vec<(usize, usize)> = text_flows(&talk, 0).iter().filter_map(|flow| match &flow.place {
+        FlowPlace::Cell { row, column, .. } => Some((*row, *column)),
+        _ => None,
+    }).collect();
+    assert!(!cells.contains(&(1, 0)), "{cells:?} of {table:?}");
+    assert!(cells.contains(&(1, 1)));
+    assert!(uneditable_reason(&talk, 0, source.find("Chip").unwrap()).is_some());
+}
+
+#[test]
+fn a_literal_marker_makes_a_paragraph_uneditable() {
+    for marker in ["\u{FFFC}", "\u{FFF9}", "\u{FFFB}", "\u{FFFA}"] {
+        let source = format!("# T\n\nOne {marker} two.\n\nThree.\n");
+        let talk = parse_talk(&source);
+        let reason = uneditable_reason(&talk, 0, source.find("One").unwrap()).expect("a reason");
+        assert!(reason.contains("component or picture"), "{reason}");
+        assert_eq!(text_flows(&talk, 0).iter().filter(|flow| flow.place != region("title")).count(), 1);
     }
 }

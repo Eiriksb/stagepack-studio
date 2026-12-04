@@ -730,6 +730,7 @@ fn style() -> impl Strategy<Value = Style> {
             weight,
             caps,
             spacing,
+            element: None,
         })
 }
 
@@ -998,4 +999,80 @@ fn what_a_cell_cannot_hold_is_refused() {
     assert_eq!(set_align(&talk, 0, &flow.place, "center"), None, "a cell has no alignment of its own");
     let (after, _) = written(source, 0, cell_in(&flows, 1, 0), &[]);
     assert_eq!(after, "| a |\n| - |\n|  |\n", "no paragraph at all empties it");
+}
+
+// ---------------------------------------------------------------------------------------
+// Components in a line
+
+fn only_paragraph(source: &str) -> Vec<Span> {
+    let talk = parse_talk(source);
+    let flows = text_flows(&talk, 0);
+    let [flow] = flows.as_slice() else { panic!("{flows:?}") };
+    let [para] = flow.paras.as_slice() else { panic!("{flow:?}") };
+    para.spans.clone()
+}
+
+#[test]
+fn an_unchanged_element_writes_back_as_written() {
+    for line in [
+        "x <Chip   kind='warn' >AGPL</Chip> y",
+        "x <Icon name=\"star\"/> y",
+        "x <Chip></Chip> y",
+        "a <Chip>b</Chip><Chip>c</Chip> d",
+        "<Chip>a</Chip> and <Chip>b</Chip>",
+    ] {
+        let spans = only_paragraph(&format!("{line}\n"));
+        assert_eq!(write_inline(&spans), line, "{spans:?}");
+    }
+}
+
+#[test]
+fn styled_words_in_and_around_elements_read_back_as_the_same_spans() {
+    for line in ["a <Chip>**b** and *c*</Chip> z", "x **d <Chip>e</Chip>** f", "x [<Chip>e</Chip> g](http://a.example) f"] {
+        let spans = only_paragraph(&format!("{line}\n"));
+        let written = write_inline(&spans);
+        assert_eq!(only_paragraph(&format!("{written}\n")), spans, "{line} written as {written}");
+    }
+}
+
+#[test]
+fn a_line_of_nothing_but_components_is_still_a_paragraph() {
+    let spans = vec![Span { text: "\u{FFFC}".into(), style: Style { element: Some(Box::new(InlineHead { name: "Icon".into(), attrs: vec![], open: "<Icon />".into() })), ..Style::default() } }];
+    let source = format!("{}\n", write_inline(&spans));
+    assert_eq!(only_paragraph(&source), spans, "{source}");
+}
+
+fn chip(words: &str) -> Vec<Span> {
+    let style = Style { element: Some(Box::new(InlineHead { name: "Chip".into(), attrs: vec![("kind".into(), "warn".into())], open: "<Chip kind=\"warn\">".into() })), ..Style::default() };
+    vec![plain("Two "), Span { text: format!("\u{FFF9}{words}\u{FFFB}"), style }, plain(".")]
+}
+
+#[test]
+fn words_that_need_escaping_read_back() {
+    for words in ["a<b", "*x*", "{y}", "back\\slash", "# not a heading", "- x", "1. y", "a_b_", "&amp;", "[l](u)", "`c`", "a|b", "> q", ""] {
+        let spans = chip(words);
+        let source = "One.\n\nTwo <Chip kind=\"warn\">x</Chip>.\n\nThree.\n";
+        let (after, flows) = written(source, 0, 0, &[para(BODY, "One."), Para { kind: BODY, spans: spans.clone() }, para(BODY, "Three.")]);
+        let read = flows.iter().find(|flow| flow.paras.len() == 3).expect("one flow");
+        assert_eq!(read.paras[1].spans, spans, "{words:?} in {after:?}");
+        if words.is_empty() {
+            assert!(after.contains("<Chip kind=\"warn\"></Chip>"), "{after}");
+        }
+    }
+}
+
+#[test]
+fn typing_in_a_chip_changes_only_its_paragraph() {
+    let source = "One.\n\nTwo <Chip>x</Chip>.\n\nThree.\n";
+    let talk = parse_talk(source);
+    let flows = text_flows(&talk, 0);
+    let mut paras = flows[0].paras.clone();
+    assert_eq!(paras.len(), 3);
+    for span in &mut paras[1].spans {
+        if span.style.element.is_some() {
+            span.text = "\u{FFF9}xy\u{FFFB}".into();
+        }
+    }
+    let change = write_flow(&talk, 0, &flows[0], &paras).expect("it can be written");
+    assert_eq!(change.apply(source), "One.\n\nTwo <Chip>xy</Chip>.\n\nThree.\n");
 }

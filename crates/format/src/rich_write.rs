@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::edit::{Change, SourceEdit, eol_in};
-use crate::model::{Block, Slide, Span, Style, Talk};
+use crate::model::{ALONE, Block, CLOSE, InlineHead, OPEN, Slide, Span, Style, Talk};
 use crate::parse::parse_talk;
 use crate::rich::{FlowPlace, MAX_LEVEL, Para, ParaKind, TextFlow, is_positioned, layout_of, text_flows, text_flows_with, typed_tables};
 use crate::split::split_slides;
@@ -186,33 +186,97 @@ fn run_end(spans: &[Span], from: usize, same: impl Fn(&Span, &Span) -> bool) -> 
 fn render(spans: &[Span], ctx: &Inline, form: Form, escapes: Escapes, nothing: &str) -> String {
     let text: String = spans.iter().map(|span| span.text.as_str()).collect();
     let mut writer = Writer { out: String::new(), ctx, escapes, nothing, edge: edge_whitespace(&text), at: 0, line_start: true, leading_digits: false };
-    let mut index = 0;
-    while index < spans.len() {
-        match form {
-            Form::Marks => {
-                let look = |span: &Span| Style { bold: false, italic: false, code: false, link: None, ..span.style.clone() };
-                let end = run_end(spans, index, |a, b| look(a) == look(b));
-                let attrs = text_attrs(&look(&spans[index]));
-                writer.raw_open(&attrs);
-                writer.links(&spans[index..end], |writer, span, wrapped| writer.marked(span, wrapped || !attrs.is_empty()));
-                writer.raw_close(&attrs);
-                index = end;
-            }
-            Form::Tags => {
-                let end = run_end(spans, index, |a, b| a.style.link == b.style.link);
-                writer.links(&spans[index..end], |writer, span, wrapped| {
-                    let attrs = text_attrs(&Style { code: false, link: None, ..span.style.clone() });
-                    writer.raw_open(&attrs);
-                    writer.content(span, wrapped || !attrs.is_empty(), false);
-                    writer.raw_close(&attrs);
-                });
-                index = end;
+    let parts = parts_of(spans);
+    // A line of nothing but components would be read as a block of its own.
+    let only_tags = parts.iter().any(|part| matches!(part, Part::Element { .. }))
+        && parts.iter().all(|part| match part {
+            Part::Run(spans) => spans.iter().all(|span| span.text.trim().is_empty()),
+            Part::Element { .. } => true,
+        });
+    if only_tags {
+        writer.raw(nothing);
+    }
+    for part in &parts {
+        match part {
+            Part::Run(spans) => writer.run(spans, form),
+            Part::Element { head, words } => {
+                writer.raw(&head.open);
+                writer.at += if words.is_some() { OPEN.len_utf8() } else { ALONE.len_utf8() };
+                if let Some(words) = words {
+                    writer.run(words, form);
+                    writer.raw(&format!("</{}>", head.name));
+                    writer.at += CLOSE.len_utf8();
+                }
             }
         }
     }
     // In a cell, a `|` anywhere, in text, code, a link's address or a tag's attribute, would end
     // the cell; escaped, it reads as itself there.
     if ctx.cell { writer.out.replace('|', "\\|") } else { writer.out }
+}
+
+/// A paragraph's content, cut at the components in it.
+enum Part {
+    /// Spans with no component in them.
+    Run(Vec<Span>),
+    /// A component: its words, or `None` if it has none.
+    Element { head: InlineHead, words: Option<Vec<Span>> },
+}
+
+/// `spans` cut at the markers of components. A marker that has no partner, or no head, or sits
+/// inside another component's words, is left out.
+fn parts_of(spans: &[Span]) -> Vec<Part> {
+    fn push(out: &mut Vec<Span>, text: &str, style: &Style) {
+        let style = Style { element: None, ..style.clone() };
+        match out.last_mut() {
+            Some(last) if last.style == style => last.text.push_str(text),
+            _ => out.push(Span { text: text.to_string(), style }),
+        }
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    // The head and the words so far of the component whose words are open.
+    let mut open: Option<(InlineHead, Vec<Span>)> = None;
+    for span in spans {
+        let mut piece = String::new();
+        let flush = |piece: &mut String, parts: &mut Vec<Part>, open: &mut Option<(InlineHead, Vec<Span>)>| {
+            if piece.is_empty() {
+                return;
+            }
+            match open {
+                Some((_, words)) => push(words, piece, &span.style),
+                None => match parts.last_mut() {
+                    Some(Part::Run(run)) => push(run, piece, &span.style),
+                    _ => {
+                        let mut run = Vec::new();
+                        push(&mut run, piece, &span.style);
+                        parts.push(Part::Run(run));
+                    }
+                },
+            }
+            piece.clear();
+        };
+        for c in span.text.chars() {
+            match (c, &span.style.element) {
+                (OPEN, Some(head)) if open.is_none() => {
+                    flush(&mut piece, &mut parts, &mut open);
+                    open = Some(((**head).clone(), Vec::new()));
+                }
+                (CLOSE, Some(head)) if open.as_ref().is_some_and(|(open, _)| open == &**head) => {
+                    flush(&mut piece, &mut parts, &mut open);
+                    let (head, words) = open.take().expect("checked above");
+                    parts.push(Part::Element { head, words: Some(words) });
+                }
+                (ALONE, Some(head)) if open.is_none() => {
+                    flush(&mut piece, &mut parts, &mut open);
+                    parts.push(Part::Element { head: (**head).clone(), words: None });
+                }
+                (OPEN | CLOSE | ALONE, _) => {}
+                _ => piece.push(c),
+            }
+        }
+        flush(&mut piece, &mut parts, &mut open);
+    }
+    parts
 }
 
 /// The attributes of a `<Text>` tag giving `style`'s bold, italic, underline, colour, size,
@@ -279,6 +343,34 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    /// `spans`, which hold no component, in `form`.
+    fn run(&mut self, spans: &[Span], form: Form) {
+        let mut index = 0;
+        while index < spans.len() {
+            match form {
+                Form::Marks => {
+                    let look = |span: &Span| Style { bold: false, italic: false, code: false, link: None, ..span.style.clone() };
+                    let end = run_end(spans, index, |a, b| look(a) == look(b));
+                    let attrs = text_attrs(&look(&spans[index]));
+                    self.raw_open(&attrs);
+                    self.links(&spans[index..end], |writer, span, wrapped| writer.marked(span, wrapped || !attrs.is_empty()));
+                    self.raw_close(&attrs);
+                    index = end;
+                }
+                Form::Tags => {
+                    let end = run_end(spans, index, |a, b| a.style.link == b.style.link);
+                    self.links(&spans[index..end], |writer, span, wrapped| {
+                        let attrs = text_attrs(&Style { code: false, link: None, ..span.style.clone() });
+                        writer.raw_open(&attrs);
+                        writer.content(span, wrapped || !attrs.is_empty(), false);
+                        writer.raw_close(&attrs);
+                    });
+                    index = end;
+                }
+            }
+        }
+    }
+
     fn raw(&mut self, text: &str) {
         self.out.push_str(text);
         self.line_start = false;

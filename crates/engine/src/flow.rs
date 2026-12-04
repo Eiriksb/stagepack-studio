@@ -562,7 +562,7 @@ impl<'a, 'env> Flow<'a, 'env> {
         };
         TextRun {
             // Line endings as the text model has them, so that a caret's offset is the drawn text's.
-            text: if span.text.contains('\r') { span.text.replace("\r\n", "\n").replace('\r', "\n") } else { span.text.clone() },
+            text: drawn_text(&span.text),
             size: style.size.map(|size| size as f32).or(tag.size).unwrap_or(look.size),
             weight,
             italic: style.italic || tag.italic,
@@ -921,4 +921,18 @@ pub(crate) fn rounded_rect_with(x: f32, y: f32, w: f32, h: f32, radius: f32, alo
     b.quad_to(x, y, x + r, y);
     b.close();
     b.finish()
+}
+
+/// Whether `c` is one of the code points that mark a component in a line, which a run never draws.
+fn is_marker(c: char) -> bool {
+    ('\u{FFF9}'..='\u{FFFC}').contains(&c)
+}
+
+/// `text` as it's drawn: line endings as the text model has them, so that a caret's offset is
+/// the drawn text's, and each marker of a component in a line drawn as a word joiner: nothing,
+/// no wider, and no place to break. Like the marker it's three bytes long, so that a caret's
+/// offset in the text is still its offset in what's drawn.
+fn drawn_text(text: &str) -> String {
+    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() };
+    if text.contains(is_marker) { text.replace(is_marker, "\u{2060}") } else { text }
 }

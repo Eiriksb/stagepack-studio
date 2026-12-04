@@ -75,9 +75,11 @@ pub fn delete_block(talk: &Talk, slide: usize, range: &Range<usize>) -> Option<C
     guarded(|| delete_change(talk, slide, range))
 }
 
-/// The tag at exactly `range` on slide `slide`, at any depth.
+/// The tag at exactly `range` on slide `slide`, at any depth, or a component in a line.
 pub fn find_tag<'a>(talk: &'a Talk, slide: usize, range: &Range<usize>) -> Option<&'a Tag> {
-    guarded(|| tag_at(talk, slide, range))
+    guarded(|| {
+        tag_at(talk, slide, range).or_else(|| talk.slides.get(slide)?.inline_elements.iter().find(|tag| tag.range == *range))
+    })
 }
 
 /// The tag at the top level of `slide` whose range is exactly `range`.

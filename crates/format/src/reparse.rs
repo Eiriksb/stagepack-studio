@@ -51,6 +51,7 @@ fn moved(slide: &Slide, from: usize, to: usize) -> Slide {
         notes: slide.notes.as_ref().map(|notes| Notes { text: notes.text.clone(), range: shift.range(&notes.range) }),
         error: slide.error.clone(),
         inline_tags: slide.inline_tags.clone(),
+        inline_elements: slide.inline_elements.iter().map(|tag| shift.tag(tag)).collect(),
         quotes: slide.quotes.iter().map(|quote| shift.range(quote)).collect(),
     }
 }
@@ -108,17 +109,21 @@ impl Shift {
             Block::Code { language, code, range } => Block::Code { language: language.clone(), code: code.clone(), range: self.range(range) },
             Block::Picture { src, alt, range } => Block::Picture { src: src.clone(), alt: alt.clone(), range: self.range(range) },
             Block::Region { name, range } => Block::Region { name: name.clone(), range: self.range(range) },
-            Block::Tag(tag) => Block::Tag(Tag {
-                name: tag.name.clone(),
-                attrs: tag
-                    .attrs
-                    .iter()
-                    .map(|attr| Attr { name_range: self.range(&attr.name_range), value_range: self.range(&attr.value_range), ..attr.clone() })
-                    .collect(),
-                children: self.blocks(&tag.children),
-                range: self.range(&tag.range),
-                open_end: self.at(tag.open_end),
-            }),
+            Block::Tag(tag) => Block::Tag(self.tag(tag)),
+        }
+    }
+
+    fn tag(&self, tag: &Tag) -> Tag {
+        Tag {
+            name: tag.name.clone(),
+            attrs: tag
+                .attrs
+                .iter()
+                .map(|attr| Attr { name_range: self.range(&attr.name_range), value_range: self.range(&attr.value_range), ..attr.clone() })
+                .collect(),
+            children: self.blocks(&tag.children),
+            range: self.range(&tag.range),
+            open_end: self.at(tag.open_end),
         }
     }
 }

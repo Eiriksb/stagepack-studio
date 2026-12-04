@@ -950,6 +950,7 @@ fn model_span(span: JsonSpan) -> Option<Span> {
         weight: span.weight,
         caps: span.caps,
         spacing: span.spacing,
+        element: None,
     };
     Some(Span { text, style })
 }

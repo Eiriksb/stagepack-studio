@@ -425,3 +425,24 @@ fn spaced_text_in_a_shrink_wrapped_box_stays_on_one_line() {
     assert_eq!(text.buffer.layout_runs().count(), 1, "the last letter wrapped");
     assert_eq!(text.buffer.lines[0].text(), "ABC");
 }
+
+#[test]
+fn the_markers_of_a_component_in_a_line_are_never_drawn() {
+    // A word joiner takes each marker's place: no glyph, no width, no break, and the same bytes.
+    let drawn = |source: &str| {
+        let (slide, _) = lay_out(source);
+        let layer = slide.layers.iter().find(|layer| layer.items.iter().any(|item| matches!(item, DisplayItem::Text { .. }))).expect("a layer with text");
+        let text = first_text(layer);
+        let lines: Vec<String> = text.buffer.lines.iter().map(|line| line.text().to_string()).collect();
+        let glyphs: Vec<(f32, f32)> = text.buffer.layout_runs().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.x, glyph.w)).collect::<Vec<_>>()).collect();
+        (lines, glyphs, text.width, text.height)
+    };
+    let (lines, glyphs, width, height) = drawn("Uses <Chip>AGPL</Chip> here.\n");
+    assert!(lines.iter().all(|line| !line.contains(['\u{FFF9}', '\u{FFFA}', '\u{FFFB}', '\u{FFFC}'])), "{lines:?}");
+    let (_, plain_glyphs, plain_width, plain_height) = drawn("Uses AGPL here.\n");
+    assert_eq!((width, height), (plain_width, plain_height));
+    let positions = |glyphs: &[(f32, f32)]| glyphs.iter().filter(|(_, w)| *w > 0.0).copied().collect::<Vec<_>>();
+    assert_eq!(positions(&glyphs), positions(&plain_glyphs));
+    let (lines, ..) = drawn("a <Icon name=\"star\" /> b\n");
+    assert!(lines.iter().all(|line| !line.contains('\u{FFFC}')), "{lines:?}");
+}

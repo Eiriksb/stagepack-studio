@@ -17,6 +17,32 @@ pub struct Style {
     pub caps: bool,
     /// Letter spacing, in em.
     pub spacing: Option<f32>,
+    /// The component in a line that this text belongs to, if it does: its words, and the
+    /// markers around them, all carry it.
+    pub element: Option<Box<InlineHead>>,
+}
+
+/// Opens the words of a component in a line.
+pub const OPEN: char = '\u{FFF9}';
+/// Closes the words of a component in a line.
+pub const CLOSE: char = '\u{FFFB}';
+/// A component in a line that has no words, as `<Icon name="star" />`.
+pub const ALONE: char = '\u{FFFC}';
+
+/// The opening tag of a component that sits in a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineHead {
+    pub name: String,
+    /// The attributes as written, in order. A bare one has the value `true`.
+    pub attrs: Vec<(String, String)>,
+    /// The opening tag exactly as written, such as `<Chip kind="warn">`.
+    pub open: String,
+}
+
+impl InlineHead {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
 }
 
 /// The lightest and heaviest weight, and the least and most letter spacing in em, as the
@@ -175,6 +201,9 @@ pub struct Slide {
     /// The tags, other than `<Text>`, that sit in the middle of a line, where nothing is
     /// drawn for them. Each is named once.
     pub inline_tags: Vec<String>,
+    /// Each of those tags, in source order and at any depth, with its attributes, `range` and
+    /// `open_end`, and no children.
+    pub inline_elements: Vec<Tag>,
     /// Every block quote on the slide, at any depth. A quote has no block of its own: what's
     /// in it is among `blocks`, and these say which of it was quoted.
     pub quotes: Vec<Range<usize>>,

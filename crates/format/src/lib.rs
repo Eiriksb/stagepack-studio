@@ -21,7 +21,7 @@ pub use arrange_ops::{Order, Target, ValueEdit, can_reorder, lift, number_text, 
 pub use edit::{Change, SourceEdit, set_attr, set_setting};
 pub use element_ops::{NewTag, block_text, delete_block, find_tag, insert_block, insert_block_in_region, set_tag_attr, set_tag_body, tag_text};
 pub use layouts::{DEFAULT_LAYOUT, LAYOUT_NAMES, LayoutNames, layout_names};
-pub use model::{Attr, Block, CellSource, Notes, Slide, SlideError, Span, Style, Tag, Talk};
+pub use model::{ALONE, Attr, Block, CLOSE, CellSource, InlineHead, Notes, OPEN, Slide, SlideError, Span, Style, Tag, Talk};
 pub use parse::{MAX_BODY as MAX_SLIDE_BYTES, parse_talk, slides_parsed_on_this_thread};
 pub use reparse::reparse;
 pub use rich::{FlowPlace, MAX_LEVEL, Para, ParaKind, ParaSource, TextFlow, text_flows, text_flows_with, uneditable_reason, uneditable_reason_with};
