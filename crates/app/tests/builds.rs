@@ -66,7 +66,7 @@ fn building_writes_the_build_and_its_index() {
     let dir = talk(&[("score.rs", &score)]);
     let (compile, calls) = fake_compiler();
 
-    let BuildOutcome { built, problems } = build_components(dir.path(), &compile);
+    let BuildOutcome { built, problems, .. } = build_components(dir.path(), &compile);
 
     assert_eq!(built, ["Score"]);
     assert!(problems.is_empty(), "{problems:?}");

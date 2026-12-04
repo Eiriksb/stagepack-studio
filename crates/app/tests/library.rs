@@ -107,7 +107,11 @@ fn adding_respects_names_and_marks_imports() {
     assert!(library.entry("Chip").unwrap().imported);
     assert_eq!(library.entry("Chip").unwrap().comment.as_deref(), Some("Someone else's chip."));
 
-    library.mark_built_by_you("Chip").unwrap();
+    // Built from another source than it has, it stays marked.
+    assert!(!library.mark_built_by_you("Chip", &"0".repeat(64)).unwrap());
+    assert!(library.is_imported("Chip"));
+    let hash = library.entry("Chip").unwrap().source_hash;
+    assert!(library.mark_built_by_you("Chip", &hash).unwrap());
     assert!(!library.is_imported("Chip"));
     // What's marked is kept in library.json.
     assert!(!Library::open(root.path()).unwrap().is_imported("Chip"));
@@ -236,6 +240,73 @@ fn someone_elses_build_is_made_again_on_this_computer_when_asked() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_ne!(library.build("Badge").unwrap(), theirs);
     assert!(!library.is_imported("Badge"));
+}
+
+const OTHER_BADGE: &str = "use toolkit::prelude::*;\n\n/// Another badge.\n#[component]\nfn Badge(children: Children) -> Element {\n    Element::from(children)\n}\n";
+
+#[test]
+fn a_source_imported_while_its_last_was_built_stays_someone_elses() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let badge = |source: &str| LibraryFile { tag: "Badge".into(), file: "badge".into(), source: source.as_bytes().to_vec(), build: None };
+    assert!(library.add(badge(BADGE), false, true).unwrap());
+    // While the first Badge compiles, another replaces it, from someone else again.
+    let (fake, _) = fake_compiler();
+    let during = library.clone();
+    let compiled = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = compiled.clone();
+    let compile: stagepack_studio::builds::Compile = std::sync::Arc::new(move |file: &str, source: &str| {
+        seen.lock().unwrap().push(source.to_string());
+        if source == BADGE {
+            assert!(during.add(badge(OTHER_BADGE), true, true).unwrap());
+        }
+        fake(file, source)
+    });
+    let outcome = build_imported(&library, &compile, "Badge");
+    assert_eq!(outcome.built, ["Badge"]);
+    assert_eq!(outcome.built_from, [slides_components::source_hash(BADGE.as_bytes())]);
+    assert_eq!(library.source("Badge").unwrap(), OTHER_BADGE.as_bytes());
+    assert!(library.is_imported("Badge"), "the new source wasn't what was asked about");
+    assert!(library.entry("Badge").unwrap().imported);
+    // So building the library leaves it alone.
+    let outcome = build_library(&library, &compile);
+    assert!(!outcome.built.contains(&"Badge".to_string()), "{:?}", outcome.built);
+    assert!(!compiled.lock().unwrap().iter().any(|source| source == OTHER_BADGE));
+}
+
+#[test]
+fn marks_made_at_once_are_all_kept() {
+    // Without one lock over every change to library.json, a mark written between another
+    // change's read and write is lost, and that component then built unasked. The lock makes
+    // that interleaving impossible, so this runs many at once and counts what's kept.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let mine = library.entry("Chip").unwrap().source_hash;
+    let threads: Vec<_> = (0..16)
+        .map(|at| {
+            let library = library.clone();
+            let mine = mine.clone();
+            std::thread::spawn(move || {
+                if at % 2 == 0 {
+                    let tag = format!("Other{at}");
+                    let source = BADGE.replace("Badge", &tag);
+                    let file = LibraryFile { tag: tag.clone(), file: format!("other{at}"), source: source.into_bytes(), build: None };
+                    assert!(library.add(file, false, true).unwrap());
+                } else {
+                    for _ in 0..8 {
+                        library.mark_built_by_you("Chip", &mine).unwrap();
+                        library.remove("Nothing").unwrap();
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    for at in (0..16).step_by(2) {
+        assert!(library.is_imported(&format!("Other{at}")), "Other{at}");
+    }
 }
 
 #[test]

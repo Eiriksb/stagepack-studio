@@ -27,6 +27,8 @@ pub type Compile = Arc<dyn Fn(&str, &str) -> Result<Vec<u8>, Vec<Diagnostic>> + 
 pub struct BuildOutcome {
     /// The tags of the components that were built.
     pub built: Vec<String>,
+    /// The hash of the source each of `built` was built from, in the same order.
+    pub built_from: Vec<String>,
     /// What stopped the others.
     pub problems: Vec<Diagnostic>,
 }
@@ -107,8 +109,11 @@ pub(crate) fn build_where(
             continue;
         };
         match build_one(folder, &*files, &info, stem, compile, &may_compile) {
-            Ok(true) => outcome.built.push(info.tag),
-            Ok(false) => {}
+            Ok(Some(hash)) => {
+                outcome.built.push(info.tag);
+                outcome.built_from.push(hash);
+            }
+            Ok(None) => {}
             Err(problems) => outcome.problems.extend(problems),
         }
     }
@@ -127,7 +132,8 @@ fn source_too_large(file: &str) -> Vec<Diagnostic> {
     )
 }
 
-/// Builds the component `info`, from `components/<stem>.rs`. Returns whether it was built: a
+/// Builds the component `info`, from `components/<stem>.rs`. Returns the hash of the source it
+/// was built from, or `None` if it wasn't built: a
 /// source that changed into something else since the scan is left for the next one, as is one
 /// `may_compile` refuses.
 fn build_one(
@@ -137,7 +143,7 @@ fn build_one(
     stem: &str,
     compile: &Compile,
     may_compile: &dyn Fn(&str) -> bool,
-) -> Result<bool, Vec<Diagnostic>> {
+) -> Result<Option<String>, Vec<Diagnostic>> {
     let file = info.file.as_str();
     let too_large = || source_too_large(file);
     if files.len(file).is_some_and(|len| len > MAX_SOURCE_BYTES) {
@@ -156,14 +162,14 @@ fn build_one(
     // accepted: not a built-in's name, and not another source's.
     match component_tag(source) {
         Some(tag) if tag == info.tag => {}
-        Some(_) => return Ok(false),
+        Some(_) => return Ok(None),
         // The scan kept its last build's tag, and the check says what's wrong, and where.
         None => {
             return Err(check_source(file, source).err().unwrap_or_else(|| problem(file, "No component was found in it")));
         }
     }
     if !may_compile(&info.tag) {
-        return Ok(false);
+        return Ok(None);
     }
     let module = compile(file, source)?;
     if module.len() > MAX_MODULE_BYTES {
@@ -187,7 +193,7 @@ fn build_one(
             format!("It was built, but the build couldn't be saved: {error}"),
         )
     })?;
-    Ok(true)
+    Ok(Some(entry.source_hash))
 }
 
 /// Writes `module` as the build of `entry`, then enters it in the index in place of any

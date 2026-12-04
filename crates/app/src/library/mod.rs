@@ -27,6 +27,15 @@ const LIBRARY_FORMAT: u32 = 1;
 /// The most bytes `library.json` can have: far more than its lists of tags need.
 const MAX_LIBRARY_FILE_BYTES: u64 = 1024 * 1024;
 
+/// Every change to a `library.json` reads it, changes it and writes it back while holding
+/// this, as does each `add` throughout, so no change is lost to another made at the same time,
+/// and a mark is never cleared between an import's marking and the writing of its source.
+static RECORD_CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn record_lock() -> std::sync::MutexGuard<'static, ()> {
+    RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The components every library starts with, by tag, file name without `.rs`, and source.
 const STARTERS: [(&str, &str, &str); 4] = [
     ("Kicker", "kicker", include_str!("../../../../fixtures/components/components/kicker.rs")),
@@ -101,6 +110,7 @@ impl Library {
     /// and doesn't have written in. A starter is never written over a file.
     pub fn open(root: &Path) -> Result<Library, LibraryProblem> {
         std::fs::create_dir_all(root.join(COMPONENTS_FOLDER))?;
+        let _one_at_a_time = record_lock();
         let record_path = root.join(LIBRARY_FILE);
         let (mut record, mut changed) = match std::fs::symlink_metadata(&record_path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -200,6 +210,7 @@ impl Library {
         if component_tag(text).as_deref() != Some(file.tag.as_str()) {
             return Err(invalid(format!("its source isn't the component {}", file.tag)));
         }
+        let _one_at_a_time = record_lock();
         let entries = self.entries();
         let had = entries.iter().find(|entry| entry.tag == file.tag);
         if had.is_some() && !replace {
@@ -227,6 +238,7 @@ impl Library {
             write_build(&self.root, &entry, build)?;
         }
         if !imported && marked {
+            let mut record = self.record()?;
             record.imported.retain(|tag| *tag != file.tag);
             write_record(&self.root.join(LIBRARY_FILE), &record)?;
         }
@@ -236,6 +248,7 @@ impl Library {
     /// Takes `tag` out of the library, its source and its build. A starter taken out isn't
     /// given again.
     pub fn remove(&self, tag: &str) -> io::Result<()> {
+        let _one_at_a_time = record_lock();
         if let Some(entry) = self.entry(tag) {
             self.remove_files(&entry.file)?;
         }
@@ -252,14 +265,20 @@ impl Library {
         self.record().is_ok_and(|record| record.imported.iter().any(|imported| imported == tag))
     }
 
-    /// Notes that `tag` was built on this computer, so it no longer counts as from someone else.
-    pub fn mark_built_by_you(&self, tag: &str) -> io::Result<()> {
+    /// Notes that `tag` was built on this computer from the source with the hash `built_from`,
+    /// so it no longer counts as from someone else, but only if that's its source now: one
+    /// written since, by an import, is left marked. Gives whether it's unmarked.
+    pub fn mark_built_by_you(&self, tag: &str, built_from: &str) -> io::Result<bool> {
+        let _one_at_a_time = record_lock();
+        if self.entry(tag).is_none_or(|entry| entry.source_hash != built_from) {
+            return Ok(!self.record()?.imported.iter().any(|imported| imported == tag));
+        }
         let mut record = self.record()?;
         if record.imported.iter().any(|imported| imported == tag) {
             record.imported.retain(|imported| imported != tag);
             write_record(&self.root.join(LIBRARY_FILE), &record)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn source_path(&self, file: &str) -> PathBuf {
@@ -310,11 +329,13 @@ pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
 }
 
 /// Builds `tag` on this computer, as asked, even if it has a build, as that build may have
-/// come from someone else; and if it built, it no longer counts as someone else's.
+/// come from someone else; and if it built, it no longer counts as someone else's, unless its
+/// source was replaced while it built, as the new one wasn't what was asked about.
 pub fn build_imported(library: &Library, compile: &Compile, tag: &str) -> BuildOutcome {
     let mut outcome = build_where(&library.root, compile, |info| info.tag == tag, |_| true);
-    if outcome.built.iter().any(|built| built == tag)
-        && let Err(error) = library.mark_built_by_you(tag)
+    let built_from = outcome.built.iter().zip(&outcome.built_from).find(|(built, _)| *built == tag).map(|(_, hash)| hash.clone());
+    if let Some(built_from) = built_from
+        && let Err(error) = library.mark_built_by_you(tag, &built_from)
     {
         outcome.problems.push(Diagnostic::new(LIBRARY_FILE, 0, format!("It was built, but that couldn't be noted: {error}")));
     }
@@ -324,7 +345,7 @@ pub fn build_imported(library: &Library, compile: &Compile, tag: &str) -> BuildO
 /// What building says when `library.json` can't be read.
 fn unreadable_record(library: &Library) -> BuildOutcome {
     let problem = LibraryProblem::Unreadable(library.root.join(LIBRARY_FILE));
-    BuildOutcome { built: Vec::new(), problems: vec![Diagnostic::new(LIBRARY_FILE, 0, problem.to_string())] }
+    BuildOutcome { problems: vec![Diagnostic::new(LIBRARY_FILE, 0, problem.to_string())], ..BuildOutcome::default() }
 }
 
 /// Keeps the library's `components` folder watched until it's dropped.
