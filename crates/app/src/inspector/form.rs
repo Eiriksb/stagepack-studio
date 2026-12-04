@@ -23,7 +23,7 @@ impl Inspector {
             let heading = selection::name_of(talk, selected.slide, &selected.source)?;
             (selected, document.selection_pick(), block, heading)
         };
-        let mut shape = Shape { pick, tag: None, heading, message: None, specs: Vec::new() };
+        let mut shape = Shape { pick, tag: None, heading, message: None, specs: Vec::new(), library: LibraryActions::default() };
         let tag = match block {
             Block::Picture { src, .. } => {
                 shape.message = Some(file_name(&src).to_string());
@@ -70,6 +70,17 @@ impl Inspector {
                 if (tag.name == "Model" || tag.name == "Terminal") && shape.message.is_none() {
                     named_by_its_file(&mut shape, &tag);
                 }
+                // A talk's own component: what can be done with your library, said first.
+                if tag.name != "Text" {
+                    shape.library = document.read(cx).library_actions(&tag.name);
+                    if let Some(offer) = &shape.library.update {
+                        let said = offered(offer);
+                        shape.message = Some(match shape.message.take() {
+                            Some(message) => format!("{said} {message}"),
+                            None => said,
+                        });
+                    }
+                }
                 shape.tag = Some(tag.name.clone());
                 Some(tag)
             }
@@ -113,7 +124,7 @@ impl Inspector {
         };
         if selection.things.len() > 1 {
             let heading = format!("{} things selected", selection.things.len());
-            return Some((Shape { pick, tag: None, heading, message: None, specs: Vec::new() }, Subject::Several, Values::default()));
+            return Some((Shape { pick, tag: None, heading, message: None, specs: Vec::new(), library: LibraryActions::default() }, Subject::Several, Values::default()));
         }
         let name = selection.one_region()?.to_string();
         let slide = selection.slide;
@@ -125,7 +136,7 @@ impl Inspector {
             Values(specs.iter().filter_map(|spec| Some((spec.attr.clone(), region_value(settings, &name, &spec.attr)?.to_string()))).collect())
         };
         let heading = format!("{} area", selection::area_name(&name));
-        let shape = Shape { pick, tag: None, heading, message: None, specs };
+        let shape = Shape { pick, tag: None, heading, message: None, specs, library: LibraryActions::default() };
         Some((shape, Subject::Area { slide, name, moved }, values))
     }
 
@@ -306,6 +317,19 @@ impl Inspector {
             }
         }
     }
+}
+
+/// What the form says of an update from your library: that there's one, whether the talk's
+/// copy was changed, and whether the library's has to be built first.
+fn offered(offer: &UpdateOffer) -> String {
+    let mut said = vec![update::newer(&offer.tag)];
+    if offer.changed {
+        said.push(update::CHANGED_SINCE.to_string());
+    }
+    if !offer.ready {
+        said.push(crate::palette::BUILD_IT_FIRST.to_string());
+    }
+    said.join(" ")
 }
 
 /// What a 3D model's form calls how its box is turned on the slide, which other things' forms

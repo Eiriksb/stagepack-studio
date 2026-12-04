@@ -35,7 +35,8 @@ use slides_format::{Block, Span, find_tag, region_value};
 use toolkit::ComponentSchema;
 
 use crate::added_files::{FileKind, NotAdded};
-use crate::document::{Document, EditRefused, Selected};
+use crate::document::{Document, EditRefused, LibraryActions, Selected};
+use crate::library::update::{self, UpdateOffer};
 use crate::icon_picker::{IconPicked, IconPicker};
 use crate::selection;
 use crate::table_tools;
@@ -75,6 +76,23 @@ pub const INSPECTOR_ADD_VIEW_ID: &str = "inspector-add-view";
 pub const INSPECTOR_CLEAR_VIEWS_ID: &str = "inspector-clear-views";
 /// The button that puts an area selected back where its layout has it.
 pub const INSPECTOR_PUT_BACK_ID: &str = "inspector-put-back";
+
+/// The button that updates a talk's copy of a component to your library's newer one.
+pub const INSPECTOR_UPDATE_ID: &str = "inspector-update";
+/// The button that shows how your library's newer component differs from the talk's copy.
+pub const INSPECTOR_SHOW_CHANGES_ID: &str = "inspector-show-changes";
+/// The button that adds a talk's own component to your library.
+pub const INSPECTOR_ADD_TO_LIBRARY_ID: &str = "inspector-add-to-library";
+/// What a question about your library asks.
+pub const LIBRARY_QUESTION_ID: &str = "library-question";
+/// *Replace* and *Cancel*, asked before an update replaces a talk's changed copy.
+pub const REPLACE_CHANGES_ID: &str = "library-replace-changes";
+pub const UPDATE_CANCEL_ID: &str = "library-update-cancel";
+/// *Replace* and *Keep the library's*, asked before a component replaces your library's.
+pub const REPLACE_IN_LIBRARY_ID: &str = "library-replace";
+pub const KEEP_LIBRARYS_ID: &str = "library-keep";
+/// The lines *Show changes* lists, each marked `-` gone or `+` added.
+pub const LIBRARY_CHANGES_ID: &str = "library-changes";
 
 /// How wide the panel is.
 pub const INSPECTOR_WIDTH: Pixels = px(300.);
@@ -131,6 +149,8 @@ struct Shape {
     heading: String,
     message: Option<String>,
     specs: Vec<Spec>,
+    /// What can be done with your library, for a talk's own component.
+    library: LibraryActions,
 }
 
 /// What shows a field's value.
@@ -520,6 +540,23 @@ impl Inspector {
     /// being turned goes back to its still.
     fn clear_views(&mut self, cx: &mut Context<Self>) {
         self.write("views", None, cx).ok();
+        cx.notify();
+    }
+
+    /// Does what the button of the form's library row clicked does with your library, for the
+    /// component the form is for.
+    fn library_clicked(&mut self, clicked: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let tag = self.form_tag().to_string();
+        if tag.is_empty() {
+            return;
+        }
+        self.workspace
+            .update(cx, |workspace, cx| match clicked {
+                INSPECTOR_UPDATE_ID => workspace.update_from_library(&tag, window, cx),
+                INSPECTOR_SHOW_CHANGES_ID => workspace.show_library_changes(&tag, window, cx),
+                _ => workspace.add_to_library(&tag, window, cx),
+            })
+            .ok();
         cx.notify();
     }
 

@@ -2,7 +2,10 @@
 //! folder, by the first window that has one; built in the background whenever it's opened or a
 //! source in it changes, as a talk's components are; and each window told when that's done.
 
-use crate::library::{LIBRARY_FOLDER, Library, LibraryEntry, LibraryProblem, LibraryWatch, build_library};
+use crate::inspector::{KEEP_LIBRARYS_ID, LIBRARY_CHANGES_ID, LIBRARY_QUESTION_ID, REPLACE_CHANGES_ID, REPLACE_IN_LIBRARY_ID, UPDATE_CANCEL_ID};
+use crate::library::diff::{LineChange, line_changes};
+use crate::library::update::{TOO_LONG_TO_SHOW, name_taken, replace_changes};
+use crate::library::{LIBRARY_FOLDER, Library, LibraryCopy, LibraryEntry, LibraryFile, LibraryProblem, LibraryWatch, build_library};
 
 use super::*;
 
@@ -111,6 +114,158 @@ impl WorkspaceView {
         };
         // The edit's notice is what has the working copy keep the files added.
         self.edit(|document| document.insert_from_library(&copy), cx);
+    }
+}
+
+impl WorkspaceView {
+    /// Updates the talk's copy of `tag` to your library's newer one, as one edit, asking first
+    /// if the talk's copy was changed since it was copied. Nothing happens unless the form offers
+    /// it; one whose build isn't up to date is said to need building.
+    pub(crate) fn update_from_library(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let Some(offer) = document.read(cx).library_actions(tag).update else {
+            return;
+        };
+        let copy = document.read(cx).copied_from(tag).and_then(|origin| self.library(cx)?.copy(&origin.name));
+        let Some(copy) = copy.filter(|_| offer.ready) else {
+            return self.say(palette::BUILD_IT_FIRST.to_string(), cx);
+        };
+        if !offer.changed {
+            return self.update_now(copy, cx);
+        }
+        let asked = replace_changes(tag);
+        self.ask_about_library(asked, (REPLACE_CHANGES_ID, "Replace"), (UPDATE_CANCEL_ID, "Cancel"), window, cx, move |view, cx| {
+            view.update_now(copy, cx)
+        });
+    }
+
+    fn update_now(&mut self, copy: LibraryCopy, cx: &mut Context<Self>) {
+        // The edit's notice is what has the working copy hear of it.
+        self.edit(|document| document.update_from_library(&copy).map(|()| Vec::new()), cx);
+    }
+
+    /// Shows how your library's `tag` differs from the talk's copy, line by line: `-` for a line
+    /// only the talk's has, `+` for one only the library's has.
+    pub(crate) fn show_library_changes(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let (origin, talks) = {
+            let document = document.read(cx);
+            (document.copied_from(tag), document.component_source(tag))
+        };
+        let theirs = origin.and_then(|origin| self.library(cx)?.source(&origin.name));
+        let (Some(talks), Some(theirs)) = (talks, theirs) else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let changes = line_changes(&String::from_utf8_lossy(&talks), &String::from_utf8_lossy(&theirs));
+        let lines: Vec<String> = match &changes {
+            Some(changes) => changes
+                .iter()
+                .map(|change| match change {
+                    LineChange::Same(line) => format!("  {line}"),
+                    LineChange::Gone(line) => format!("- {line}"),
+                    LineChange::Added(line) => format!("+ {line}"),
+                })
+                .collect(),
+            None => vec![TOO_LONG_TO_SHOW.to_string()],
+        };
+        let said = SharedString::from(lines.join("\n"));
+        let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
+        let (mono, gone, added) = (cx.theme().mono_font_family.clone(), cx.theme().danger, cx.theme().success);
+        let title = format!("Your library's {tag}");
+        let long = changes.is_none();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let shown = lines.iter().map(|line| {
+                let color = if line.starts_with("- ") { Some(gone) } else if line.starts_with("+ ") { Some(added) } else { None };
+                div().whitespace_nowrap().when_some(color, |this, color| this.text_color(color)).child(line.clone())
+            });
+            dialog.title(title.clone()).w(px(720.)).child(
+                div()
+                    .id(LIBRARY_CHANGES_ID)
+                    .test_support()
+                    .aria_label(said.clone())
+                    .max_h(px(480.))
+                    .overflow_scroll()
+                    .text_xs()
+                    .when(!long, |this| this.font_family(mono.clone()))
+                    .children(shown),
+            )
+        });
+    }
+
+    /// Adds the talk's own component `tag` to your library, with its build if it's up to date,
+    /// asking first if the library has a component of that name. It counts as from someone else
+    /// unless the talk's folder is one whose components are always built.
+    pub(crate) fn add_to_library(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        if !document.read(cx).library_actions(tag).add {
+            return;
+        }
+        let Some(file) = document.read(cx).library_file(tag) else {
+            return;
+        };
+        let imported = !self.always_build;
+        if !self.library_entries(cx).iter().any(|entry| entry.tag == tag) {
+            return self.add_now(file, false, imported, cx);
+        }
+        let asked = name_taken(tag);
+        self.ask_about_library(asked, (REPLACE_IN_LIBRARY_ID, "Replace"), (KEEP_LIBRARYS_ID, "Keep the library's"), window, cx, move |view, cx| {
+            view.add_now(file, true, imported, cx)
+        });
+    }
+
+    fn add_now(&mut self, file: LibraryFile, replace: bool, imported: bool, cx: &mut Context<Self>) {
+        let Some(library) = self.library(cx) else {
+            return;
+        };
+        let tag = file.tag.clone();
+        if let Err(error) = library.add(file, replace, imported) {
+            self.say(format!("{tag} couldn't be added to your library: {error}."), cx);
+        }
+        library_changed_soon(cx);
+    }
+
+    /// Asks `asked`, with `no` and `yes` as its buttons, by id and label; `yes` does `answer`.
+    /// Escape, or a click beside it, is `no`. Nothing is asked while another question is up.
+    fn ask_about_library(
+        &mut self,
+        asked: String,
+        yes: (&'static str, &'static str),
+        no: (&'static str, &'static str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        answer: impl FnOnce(&mut WorkspaceView, &mut Context<WorkspaceView>) + 'static,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let view = cx.weak_entity();
+        let answer = Rc::new(RefCell::new(Some(answer)));
+        let asked = SharedString::from(asked);
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (view, answer) = (view.clone(), answer.clone());
+            dialog
+                .child(div().id(LIBRARY_QUESTION_ID).test_support().aria_label(asked.clone()).child(asked.clone()))
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new(no.0).ghost().label(no.1).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new(yes.0).primary().label(yes.1).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let Some(answer) = answer.borrow_mut().take() else { return };
+                            view.update(cx, |view, cx| answer(view, cx)).ok();
+                        })),
+                )
+        });
     }
 }
 

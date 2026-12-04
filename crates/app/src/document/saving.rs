@@ -85,6 +85,7 @@ impl Document {
             self.files_to_write(),
             self.index_for_save(),
         )
+        .replacing(self.replaced_to_write())
         .moving_large(self.moves_large())
         // A pack holding a large file is opened again whatever the save wrote, so nothing goes on
         // holding the one it replaced: that would keep its disk space, videos and all.
@@ -102,7 +103,17 @@ impl Document {
             self.files_to_write(),
             self.index_for_save(),
         )
+        .replacing(self.replaced_to_write())
         .moving_large(self.moves_large())
+    }
+
+    /// The talk's own files an update from your library replaced, and its index entries, that a
+    /// save writes over the talk's: all of them, whether its text uses them or not, but those a
+    /// save writes as files added already.
+    fn replaced_to_write(&self) -> crate::saving::Replaced {
+        let writing: BTreeSet<String> = self.files_to_write().into_iter().map(|(path, _)| path).collect();
+        let files = self.added.replaced().into_iter().filter(|(path, _)| !writing.contains(path)).collect();
+        (files, self.added.replaced_builds())
     }
 
     /// The builds entered in the talk's index with the files added to it, of builds its text
@@ -121,8 +132,9 @@ impl Document {
     /// every entry as it is, with an entry added for each component pasted whose source and build
     /// this save writes, as [`Self::builds_to_enter`] gives them, but for one the index has an
     /// entry for the same component or file: that's the talk's, and never replaced. An entry
-    /// whose files this save doesn't write stays to be entered. `None` for the index if the
-    /// talk's own can't be read, which a save leaves as it is.
+    /// whose files this save doesn't write stays to be entered. Each entry an update from your
+    /// library replaced is in place of the talk's. `None` for the index if the talk's own can't
+    /// be read, which a save leaves as it is.
     fn index_for_save(&self) -> (Vec<BuildEntry>, Option<Vec<u8>>) {
         let writing: BTreeSet<String> = self.files_to_write().into_iter().map(|(path, _)| path).collect();
         let own = &*self.own_files;
@@ -138,11 +150,15 @@ impl Document {
             .filter(|entry| writing.contains(&format!("build/{}.wasm", entry.file)) && writing.contains(&format!("components/{}.rs", entry.file)))
             .filter(|entry| index.as_ref().is_none_or(|index| !index.components.iter().any(|kept| kept.tag == entry.tag || kept.file == entry.file)))
             .collect();
-        if builds.is_empty() {
+        let replaced = self.added.replaced_builds();
+        if builds.is_empty() && replaced.is_empty() {
             return (builds, None);
         }
         let index = index.and_then(|mut index| {
             index.components.extend(builds.iter().cloned());
+            for entry in replaced {
+                index.enter(entry);
+            }
             index.format = index.format.max(1);
             serde_json::to_vec_pretty(&index).ok()
         });
@@ -196,7 +212,10 @@ impl Document {
         // to one there is seen as a change to any other is. One that isn't there to be read, as
         // in a pack that wasn't opened again, stays in memory.
         let written: Vec<String> = saved.files_written.iter().filter(|path| self.own_files.len(path).is_some()).cloned().collect();
-        if self.added.release(&written) {
+        let released = self.added.release(&written);
+        // What an update from your library replaced is read from where the talk is kept now.
+        let forgotten = self.added.forget_replaced(&saved.replaced_written, &saved.replaced_builds_written);
+        if released || forgotten {
             self.deck.files_added();
         }
         if self.source() == saved.written {

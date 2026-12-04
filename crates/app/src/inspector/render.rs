@@ -48,6 +48,28 @@ impl Inspector {
     }
 }
 
+impl Inspector {
+    /// What the form of a talk's own component offers to do with your library: *Update*, off
+    /// until the library's is built, and *Show changes*, while it has a newer one; *Add to my
+    /// library*, for one that isn't a copy of one of its.
+    fn library_row(&self, actions: &LibraryActions, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if actions.update.is_none() && !actions.add {
+            return None;
+        }
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id).small().label(label).on_click(cx.listener(move |this, _, window, cx| this.library_clicked(id, window, cx)))
+        };
+        let row = h_flex().gap_2().flex_wrap();
+        let row = match &actions.update {
+            Some(offer) => row
+                .child(button(INSPECTOR_UPDATE_ID, "Update").disabled(!offer.ready))
+                .child(button(INSPECTOR_SHOW_CHANGES_ID, "Show changes")),
+            None => row,
+        };
+        Some(row.when(actions.add, |row| row.child(button(INSPECTOR_ADD_TO_LIBRARY_ID, "Add to my library"))).into_any_element())
+    }
+}
+
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let subject = self.subject(cx);
@@ -113,6 +135,7 @@ impl Render for Inspector {
         };
         let heading = SharedString::from(form.shape.heading.clone());
         let message = form.shape.message.clone().map(SharedString::from);
+        let library_row = self.library_row(&form.shape.library.clone(), cx);
         // A table's rows and columns, while it's selected or the caret is in one of its cells.
         let table = self.document.as_ref().and_then(|document| {
             let document = document.read(cx);
@@ -158,6 +181,7 @@ impl Render for Inspector {
                         .child(message),
                 )
             })
+            .children(library_row)
             .when_some(facts.map(SharedString::from), |this, facts| {
                 this.child(
                     div()

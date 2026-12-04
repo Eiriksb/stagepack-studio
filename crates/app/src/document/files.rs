@@ -90,7 +90,8 @@ impl Document {
             .untitled_files
             .iter()
             .filter(|(path, _)| talk_uses(talk, &*self.files, path))
-            .map(|(path, bytes)| (path.clone(), AddedFile::Bytes(bytes.clone())))
+            // As an update from your library replaced it, if it did.
+            .map(|(path, bytes)| (path.clone(), self.added.file(path).unwrap_or_else(|| AddedFile::Bytes(bytes.clone()))))
             .collect();
         files.extend(
             self.pending

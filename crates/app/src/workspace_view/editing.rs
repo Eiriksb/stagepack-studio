@@ -665,7 +665,7 @@ pub(super) fn column_limits(room: Pixels, strip: Option<Pixels>, markdown: bool)
 /// What tells one state of the talk from another: its text, and where its history stands.
 fn talk_state(
     document: &Document,
-) -> (u64, bool, bool, Option<&'static str>, Option<&'static str>) {
+) -> (u64, bool, bool, Option<&'static str>, Option<&'static str>, u64) {
     let mut hasher = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(document.source(), &mut hasher);
     (
@@ -674,6 +674,8 @@ fn talk_state(
         document.can_redo(),
         document.undo_label(),
         document.redo_label(),
+        // An update from your library changes the talk's files, and none of its text.
+        document.files_added_stamp(),
     )
 }
 

@@ -237,7 +237,8 @@ impl Document {
             .history
             .undo(self.deck.source())
             .expect("there's a step to undo");
-        let changed = self.take_step(step.current, &step.change, talk);
+        let mut changed = self.take_step(step.current, &step.change, talk);
+        self.swap_files(&step.files, step.entry.as_ref().map(|(before, _)| before), false, &mut changed);
         self.resume_text(step.mark, true);
         self.select_marked(step.selects.map(|selects| selects.before));
         self.keep_selection_with_typing();
@@ -255,7 +256,8 @@ impl Document {
             .history
             .redo(self.deck.source())
             .expect("there's a step to redo");
-        let changed = self.take_step(step.current, &step.change, talk);
+        let mut changed = self.take_step(step.current, &step.change, talk);
+        self.swap_files(&step.files, step.entry.as_ref().map(|(_, after)| after), true, &mut changed);
         self.resume_text(step.mark, false);
         self.select_marked(step.selects.map(|selects| selects.after));
         self.keep_selection_with_typing();
@@ -276,6 +278,27 @@ impl Document {
         self.held_color = None;
         self.show(current, &mut changed);
         changed
+    }
+
+    /// Gives each of `files` its bytes `after` a step, or before it, and the talk's index `entry`,
+    /// as a step that replaced them is made again or undone, and adds the slides to show again
+    /// to `changed`.
+    fn swap_files(&mut self, files: &[crate::history::FileSwap], entry: Option<&BuildEntry>, after: bool, changed: &mut Vec<usize>) {
+        if files.is_empty() && entry.is_none() {
+            return;
+        }
+        for file in files {
+            self.added.replace(&file.path, if after { file.after.clone() } else { file.before.clone() });
+        }
+        if let Some(entry) = entry {
+            self.added.replace_build(entry.clone());
+        }
+        for slide in self.deck.files_added() {
+            if !changed.contains(&slide) {
+                changed.push(slide);
+            }
+        }
+        self.components_looked_at();
     }
 
     pub fn can_undo(&self) -> bool {

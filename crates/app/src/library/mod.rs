@@ -3,6 +3,8 @@
 //! components came from someone else, and which starters it was given.
 
 pub mod comment;
+pub mod diff;
+pub mod update;
 
 use std::fmt;
 use std::io::{self, Write as _};

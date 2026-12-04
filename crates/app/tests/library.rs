@@ -500,3 +500,64 @@ fn a_library_given_for_a_test_is_built_with_the_windows_compiler(cx: &mut TestAp
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     assert!(entries_shown(&typing, cx).iter().all(|(_, state)| *state == ComponentState::UpToDate));
 }
+
+// A talk's copy, and an update to it
+
+#[test]
+fn the_update_offer_follows_the_rule() {
+    use slides_components::{BuildEntry, Origin, source_hash};
+    use stagepack_studio::library::update::{UpdateOffer, offer};
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let (compile, _) = fake_compiler();
+    build_library(&library, &compile);
+    let copied = library.source("Kicker").unwrap();
+    let copied_hash = source_hash(&copied);
+    let entry = |library_id: Option<&str>| BuildEntry {
+        tag: "Kicker".into(),
+        file: "kicker".into(),
+        source_hash: copied_hash.clone(),
+        origin: library_id.map(|id| Origin { library: id.into(), name: "Kicker".into(), source_hash: copied_hash.clone() }),
+    };
+    // Copied from nowhere, or from another library, or as the library has it now: nothing.
+    assert_eq!(offer(&library, &entry(None), &copied), None);
+    assert_eq!(offer(&library, &entry(Some("0123456789abcdef0123456789abcdef")), &copied), None);
+    assert_eq!(offer(&library, &entry(Some(library.id())), &copied), None);
+
+    // The library's changes, and is built again.
+    let newer = String::from_utf8(copied.clone()).unwrap().replace(".size(24.0)", ".size(30.0)");
+    std::fs::write(root.path().join("components/kicker.rs"), &newer).unwrap();
+    build_library(&library, &compile);
+    let ours = entry(Some(library.id()));
+    assert_eq!(offer(&library, &ours, &copied), Some(UpdateOffer { tag: "Kicker".into(), changed: false, ready: true }));
+    // The talk's copy was changed too.
+    let edited = [&copied[..], b"// edited\n"].concat();
+    assert_eq!(offer(&library, &ours, &edited), Some(UpdateOffer { tag: "Kicker".into(), changed: true, ready: true }));
+    // The library's isn't built from its source as it is.
+    std::fs::write(root.path().join("components/kicker.rs"), newer.replace(".size(30.0)", ".size(32.0)")).unwrap();
+    assert_eq!(offer(&library, &ours, &copied), Some(UpdateOffer { tag: "Kicker".into(), changed: false, ready: false }));
+    // Nor is anything offered for one the library no longer has.
+    library.remove("Kicker").unwrap();
+    assert_eq!(offer(&library, &ours, &copied), None);
+}
+
+#[test]
+fn line_changes_marks_what_went_and_came() {
+    use stagepack_studio::library::diff::{LineChange, line_changes};
+    let same = |line: &str| LineChange::Same(line.into());
+    assert_eq!(
+        line_changes("a\nb\nc", "a\nx\nc"),
+        Some(vec![same("a"), LineChange::Gone("b".into()), LineChange::Added("x".into()), same("c")])
+    );
+    assert_eq!(line_changes("a\nb", "a\nb"), Some(vec![same("a"), same("b")]));
+    assert_eq!(line_changes("", "a"), Some(vec![LineChange::Added("a".into())]));
+    assert_eq!(
+        line_changes("a\nb\nc\nd", "b\nd\ne"),
+        Some(vec![LineChange::Gone("a".into()), same("b"), LineChange::Gone("c".into()), same("d"), LineChange::Added("e".into())])
+    );
+    let long: String = (0..4001).map(|at| format!("line {at}\n")).collect();
+    let most: String = (0..4000).map(|at| format!("line {at}\n")).collect();
+    assert_eq!(line_changes(&long, "a"), None);
+    assert_eq!(line_changes("a", &long), None);
+    assert!(line_changes(&most, &most.replace("line 2000\n", "changed\n")).is_some());
+}

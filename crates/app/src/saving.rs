@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use slides_engine::{
     AddedFile, FileSource, FolderFiles, MemoryFiles, NewFileFrom, PackError, TalkFiles, copy_talk_folder_from, lies_within,
-    open_packed, pack_folder_with_slides_from, pack_new_from, read_talk_text, repack_with_slides_from, unpack_with_slides_from,
+    open_packed, pack_folder_with_slides_from, pack_new_from, read_talk_text, repack_replacing_from, unpack_with_slides_from,
     write_atomically, write_new_atomically, write_new_folder_from,
 };
 
@@ -46,6 +46,10 @@ pub struct SaveJob {
     /// The talk's build index with `builds` entered in it, for a save to anywhere but its own
     /// folder, which takes it in place of the talk's; `None` if the talk's own can't be read.
     index: Option<Vec<u8>>,
+    /// The talk's own files an update from your library replaced, written over the talk's.
+    replaced: Vec<(String, Arc<[u8]>)>,
+    /// The talk's own index entries an update replaced, which take the place of the talk's.
+    replaced_builds: Vec<BuildEntry>,
     /// Whether it moves a large file, which can take a while.
     moves_large: bool,
     /// Whether a save in place of a pack opens it again even if it wrote no file, as a reader of
@@ -94,6 +98,9 @@ const DISK_FILLED: &str = "the disk filled up while it was written, and nothing 
 /// What a save says when the pack it saved in place in couldn't be opened again afterwards.
 pub const NOT_READ_BACK: &str = "The talk was saved, but couldn't be read back. Close it and open it again to be sure of it.";
 
+/// The talk's own files an update from your library replaced, by path, and its index entries.
+pub(crate) type Replaced = (Vec<(String, Arc<[u8]>)>, Vec<BuildEntry>);
+
 /// The talk's files, as a job hands them over from its own thread.
 pub(crate) type SharedFiles = Arc<dyn TalkFiles + Send + Sync>;
 
@@ -108,6 +115,10 @@ pub struct Saved {
     /// The builds entered in the index of the place the talk is read from from now on, which
     /// no longer need entering.
     pub(crate) builds_written: Vec<BuildEntry>,
+    /// The files an update from your library replaced that were written where the talk is read
+    /// from from now on, and its index entries.
+    pub(crate) replaced_written: Vec<(String, Arc<[u8]>)>,
+    pub(crate) replaced_builds_written: Vec<BuildEntry>,
     /// The pack the talk was saved in place in, opened again, to read the talk from now on.
     pub(crate) reopened: Option<SharedFiles>,
     /// The build index written into the pack the talk was saved in place in, when the pack
@@ -145,10 +156,20 @@ impl SaveJob {
             added,
             builds,
             index,
+            replaced: Vec::new(),
+            replaced_builds: Vec::new(),
             moves_large: false,
             read_back: false,
             waits_for: None,
         }
+    }
+
+    /// The job, writing `files` and entering `builds` over the talk's own, as an update from your
+    /// library replaced them.
+    pub(crate) fn replacing(mut self, (files, builds): Replaced) -> SaveJob {
+        self.replaced = files;
+        self.replaced_builds = builds;
+        self
     }
 
     /// The job, opening a pack saved in place in again even if it writes no file, if `read_back`.
@@ -228,6 +249,8 @@ impl SaveJob {
             added,
             builds,
             index,
+            replaced,
+            replaced_builds,
             moves_large: _,
             read_back: read_back_anyway,
             waits_for,
@@ -248,9 +271,17 @@ impl SaveJob {
         let files_written: Vec<String> = added.iter().map(|(path, _)| path.clone()).collect();
         let index_kept = |place: &Path| failed(&place.join(INDEX_FILE), "it can't be read, so a pasted component needs building.");
         // The merged index goes with the files, in place of the talk's own.
-        let index_written = !builds.is_empty() && index.is_some();
+        let entering = !builds.is_empty() || !replaced_builds.is_empty();
+        let index_written = entering && index.is_some();
+        let mut replaced_written = Vec::new();
+        let mut replaced_builds_written = Vec::new();
+        // What an update replaced, in a pack: the entries of those names aren't kept.
+        let replaced_names: Vec<&str> = replaced.iter().map(|(path, _)| path.as_str()).collect();
+        let replaced_extra = || -> Vec<NewFileFrom> {
+            replaced.iter().map(|(path, bytes)| (path.clone(), FileSource::Bytes(bytes.to_vec()))).collect()
+        };
         let extra = || -> Vec<NewFileFrom> {
-            let index = index.iter().filter(|_| !builds.is_empty()).map(|index| (INDEX_FILE.to_string(), FileSource::Bytes(index.clone())));
+            let index = index.iter().filter(|_| entering).map(|index| (INDEX_FILE.to_string(), FileSource::Bytes(index.clone())));
             let added = added.iter().map(|(path, file)| {
                 let source = match file {
                     AddedFile::Bytes(bytes) => FileSource::Bytes(bytes.to_vec()),
@@ -293,7 +324,15 @@ impl SaveJob {
                     done += file.len();
                     progress(done, total);
                 }
+                for (path, bytes) in &replaced {
+                    write_replaced(folder, path, bytes)?;
+                }
                 let entered = builds::merge_into_index(folder, &builds, Unreadable::Keep).map_err(|e| failed(&folder.join(INDEX_FILE), e))?;
+                // An update's entries are true of the files just written, so they take the place
+                // of the talk's.
+                builds::merge_into_index(folder, &replaced_builds, Unreadable::Replace).map_err(|e| failed(&folder.join(INDEX_FILE), e))?;
+                replaced_written = replaced.clone();
+                replaced_builds_written = replaced_builds.clone();
                 let notices = entered.is_none().then(|| index_kept(folder)).into_iter().collect();
                 builds_written = entered.unwrap_or_default();
                 write_slides(folder, &text)?;
@@ -304,16 +343,21 @@ impl SaveJob {
                 if let Ok(found) = open_packed(file).and_then(|packed| packed.slides()) {
                     changed_outside(found, &on_disk, &text)?;
                 }
-                repack_with_slides_from(file, file, &text, APP_VERSION, &extra(), progress, stop).map_err(|e| failed(file, e))?;
+                let extra: Vec<NewFileFrom> = extra().into_iter().chain(replaced_extra()).collect();
+                repack_replacing_from(file, file, &text, APP_VERSION, &replaced_names, &extra, progress, stop).map_err(|e| failed(file, e))?;
                 // The talk is read from the pack as it's written from now on, so what it holds,
                 // files and entries, is the talk's, as after a save in a folder. So it is after a
                 // reader of it was let go of, so that nothing goes on holding the pack it replaced.
                 // If it can't be read back, the save has still been made: that's said, the talk
                 // goes on being read as it was, and the next save starts from the index written.
                 let mut notices: Vec<String> = index_notice(file).into_iter().collect();
-                if index_written || !files_written.is_empty() || read_back_anyway {
+                if index_written || !files_written.is_empty() || !replaced.is_empty() || read_back_anyway {
                     match read_back(file) {
-                        Ok(files) => reopened = Some(files),
+                        Ok(files) => {
+                            reopened = Some(files);
+                            replaced_written = replaced.clone();
+                            replaced_builds_written = replaced_builds.clone().into_iter().filter(|_| index_written).collect();
+                        }
                         Err(_) => {
                             notices.push(NOT_READ_BACK.to_string());
                             index_kept_in_pack = index.clone().filter(|_| index_written);
@@ -324,6 +368,9 @@ impl SaveJob {
             }
             (TalkPlace::Folder(folder), Some(SaveTarget::Folder(to))) => {
                 let report = copy_talk_folder_from(folder, &to, &text, &extra(), progress, stop).map_err(|e| failed(&to, e))?;
+                for (path, bytes) in &replaced {
+                    write_replaced(&to, path, bytes)?;
+                }
                 let left_out = report.skipped.into_iter().map(|name| format!("{name} was left out"));
                 let outside = report
                     .outside_pictures
@@ -335,6 +382,10 @@ impl SaveJob {
             (TalkPlace::Folder(folder), Some(SaveTarget::Packed(out))) => {
                 let report = pack_folder_with_slides_from(folder, &out, &text, APP_VERSION, &extra(), progress, stop)
                     .map_err(|e| failed(&out, e))?;
+                if !replaced.is_empty() {
+                    repack_replacing_from(&out, &out, &text, APP_VERSION, &replaced_names, &replaced_extra(), progress, stop)
+                        .map_err(|e| failed(&out, e))?;
+                }
                 let left_out = report.skipped.into_iter().map(|name| format!("{name} was left out"));
                 let outside = report
                     .outside_pictures
@@ -348,12 +399,16 @@ impl SaveJob {
                 (Some(in_pack(out)?), notices)
             }
             (TalkPlace::Packed(file), Some(SaveTarget::Packed(out))) => {
-                repack_with_slides_from(file, &out, &text, APP_VERSION, &extra(), progress, stop).map_err(|e| failed(&out, e))?;
+                let extra: Vec<NewFileFrom> = extra().into_iter().chain(replaced_extra()).collect();
+                repack_replacing_from(file, &out, &text, APP_VERSION, &replaced_names, &extra, progress, stop).map_err(|e| failed(&out, e))?;
                 let kept = index_notice(&out).into_iter().collect();
                 (Some(in_pack(out)?), kept)
             }
             (TalkPlace::Packed(file), Some(SaveTarget::Folder(to))) => {
                 unpack_with_slides_from(file, &to, &text, &extra(), progress, stop).map_err(|e| failed(&to, e))?;
+                for (path, bytes) in &replaced {
+                    write_replaced(&to, path, bytes)?;
+                }
                 let kept = index_notice(&to).into_iter().collect();
                 (Some(in_folder(to)), kept)
             }
@@ -395,11 +450,18 @@ impl SaveJob {
         if (moved_to.is_some() || reopened.is_some()) && index_written {
             builds_written = builds;
         }
+        // Saved somewhere new, from a talk with a place, it has them all as written there.
+        if moved_to.is_some() && !matches!(from, TalkPlace::Untitled(_)) {
+            replaced_written = replaced;
+            replaced_builds_written = replaced_builds.into_iter().filter(|_| index_written).collect();
+        }
         Ok(Saved {
             written: text,
             moved_to,
             files_written,
             builds_written,
+            replaced_written,
+            replaced_builds_written,
             reopened,
             index_kept_in_pack,
             notices,
@@ -464,6 +526,36 @@ fn write_added(folder: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
         },
         Err(error) => Err(failed(&target, error)),
     }
+}
+
+/// Writes `bytes` over the talk's own file at `path` in its `folder`, as an update from your
+/// library replaced it, by way of a file beside it, so that a save cut short leaves the old file
+/// whole. Only a component's source or build is ever replaced; nothing is written through a link,
+/// and a file that holds those bytes already isn't touched.
+fn write_replaced(folder: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let replaceable = path.split_once('/').is_some_and(|(place, name)| {
+        let stem = match place {
+            "components" => name.strip_suffix(".rs"),
+            "build" => name.strip_suffix(".wasm"),
+            _ => None,
+        };
+        stem.is_some_and(slides_components::safe_stem)
+    });
+    let Some((place, _)) = path.split_once('/').filter(|_| replaceable) else {
+        return Err(failed(folder, NotAdded::NameTaken));
+    };
+    let place = folder.join(place);
+    match std::fs::symlink_metadata(&place) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(failed(&place, "something that isn't a folder is where its files go.")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&place).map_err(|e| failed(&place, e))?,
+        Err(error) => return Err(failed(&place, error)),
+    }
+    let target = folder.join(path);
+    if matches!(holds(&target, bytes), Ok(true)) {
+        return Ok(());
+    }
+    write_atomically(&target, |out| out.write_all(bytes)).map_err(|e| failed(&target, e))
 }
 
 /// Writes the large file lying at `at`, added to the talk, at `path` in its `folder`, as

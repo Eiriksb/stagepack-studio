@@ -63,6 +63,7 @@ pub use animating::{ANIMATE, AnimateHere, StepBadge, TRANSITION};
 pub use arranging::{ALIGN, ArrangeHere, DISTRIBUTE, MOVE, MOVE_OUT, NUDGE, ORDER, RESIZE, TURN};
 pub use clipboard::Brought;
 pub use self::core::EditRun;
+pub use components::LibraryActions;
 use self::core::{Holds, Join, others_alike};
 pub use large::{CopiedIn, FactsRead, FactsToRead, LargeCopy, LargeKeep, LargeOpen, VideoFacts, map_views_of};
 pub use errors::{AREA_STAYS, BUILT_IN_COMPONENT, DRAG_OUT_FIRST, EditRefused, InsertFailed, LAYOUT_FAILED, OpenProblem, panic_in_next_change, panic_in_next_layout};
@@ -178,6 +179,9 @@ pub struct Document {
     /// Your library, as the window last offered it, whose components the palette lists after
     /// the talk's own.
     library: Option<components::OfferedLibrary>,
+    /// What the form of a component offers to do with your library, for the component, the state
+    /// of the talk's files and the library offered it was worked out for.
+    library_actions: RefCell<Option<(components::ActionsKey, components::LibraryActions)>>,
     /// Where the talk's large files are copied to, and what it knows of them.
     large: large::LargeHome,
     /// Whether its background maps may be fetched, as this window has been told: the window's,

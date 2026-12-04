@@ -1,8 +1,11 @@
 //! The edits made to an open talk, so they can be undone and done again. Each step is a
-//! [`Change`] to the talk's text, and is kept as the change that takes it back.
+//! [`Change`] to the talk's text, and is kept as the change that takes it back; an update from
+//! your library is a step that replaces some of the talk's files instead, kept as before and after.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
+use slides_components::BuildEntry;
 use slides_format::{Change, SourceEdit};
 
 use crate::selection::SelectMark;
@@ -13,6 +16,14 @@ const MAX_STEPS: usize = 1_000;
 /// The most bytes of edit text kept, over all the steps.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// A file of the talk's a step replaces: its path in the talk, and its bytes before and after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileSwap {
+    pub path: String,
+    pub before: Arc<[u8]>,
+    pub after: Arc<[u8]>,
+}
+
 /// What undoing or redoing a step does: the change to make to the talk's text as it is now,
 /// and the slide to show afterwards.
 pub struct Step {
@@ -22,6 +33,11 @@ pub struct Step {
     pub mark: Option<TextMark>,
     /// What the step selects, if it's about a thing on a slide.
     pub selects: Option<SelectMark>,
+    /// The talk's files the step replaces: undone, each is given its `before`; made again, its
+    /// `after`.
+    pub files: Vec<FileSwap>,
+    /// The talk's index entry the step replaces, before and after.
+    pub entry: Option<(BuildEntry, BuildEntry)>,
 }
 
 struct Entry {
@@ -36,11 +52,32 @@ struct Entry {
     mark: Option<TextMark>,
     /// What it selects once undone or made again, if it's about a thing on a slide.
     selects: Option<SelectMark>,
+    /// The talk's files it replaces.
+    files: Vec<FileSwap>,
+    /// The talk's index entry it replaces.
+    entry: Option<(BuildEntry, BuildEntry)>,
 }
 
 impl Entry {
     fn bytes(&self) -> usize {
-        size_of(&self.change)
+        size_of(&self.change) + self.files.iter().map(|file| file.before.len() + file.after.len()).sum::<usize>()
+    }
+
+    /// Whether it replaces any of the talk's files or its index entries, which no edit of the
+    /// text can join.
+    fn swaps(&self) -> bool {
+        !self.files.is_empty() || self.entry.is_some()
+    }
+
+    fn step(&self, change: Change, current: usize) -> Step {
+        Step {
+            change,
+            current,
+            mark: self.mark.clone(),
+            selects: self.selects.clone(),
+            files: self.files.clone(),
+            entry: self.entry.clone(),
+        }
     }
 }
 
@@ -111,6 +148,39 @@ impl History {
         if undo.is_empty() {
             return None;
         }
+        self.push(Entry {
+            label,
+            change: undo,
+            before,
+            after,
+            mark: None,
+            selects: None,
+            files: Vec::new(),
+            entry: None,
+        });
+        if !open_run || self.undo.is_empty() {
+            return None;
+        }
+        let run = RunId(self.next_run);
+        self.next_run += 1;
+        self.run = Some(run);
+        Some(run)
+    }
+
+    /// Records a step named `label` that leaves the text as it is and replaces the talk's files
+    /// `files` and its index entry `entry`, made on slide `at`. Whatever could be redone can't be
+    /// any more, and any run that was open ends. A step that replaces nothing records nothing.
+    pub fn record_files(&mut self, label: &'static str, at: usize, files: Vec<FileSwap>, entry: Option<(BuildEntry, BuildEntry)>) {
+        self.run = None;
+        if files.is_empty() && entry.is_none() {
+            return;
+        }
+        let change = Change { edits: Vec::new() };
+        self.push(Entry { label, change, before: at, after: at, mark: None, selects: None, files, entry });
+    }
+
+    /// Takes `entry` in as the newest step, letting go of whatever could be redone.
+    fn push(&mut self, entry: Entry) {
         if !self.redo.is_empty() {
             for entry in self.redo.drain(..) {
                 self.bytes -= entry.bytes();
@@ -119,24 +189,9 @@ impl History {
                 self.saved = None;
             }
         }
-        let entry = Entry {
-            label,
-            change: undo,
-            before,
-            after,
-            mark: None,
-            selects: None,
-        };
         self.bytes += entry.bytes();
         self.undo.push_back(entry);
         self.trim();
-        if !open_run || self.undo.is_empty() {
-            return None;
-        }
-        let run = RunId(self.next_run);
-        self.next_run += 1;
-        self.run = Some(run);
-        Some(run)
     }
 
     /// Takes an edit that turned the text `before` into `after` into the step of `run`, so
@@ -172,6 +227,10 @@ impl History {
         let Some(last) = self.undo.back_mut() else {
             return false;
         };
+        // A step replacing files is one of its own.
+        if last.swaps() {
+            return false;
+        }
         let start = last.change.apply(before);
         let joined = one_edit(after, &start);
         self.bytes -= last.bytes();
@@ -242,30 +301,28 @@ impl History {
     pub fn undo(&mut self, source: &str) -> Option<Step> {
         self.run = None;
         let mut entry = self.undo.pop_back()?;
+        self.bytes -= entry.bytes();
         let change = std::mem::replace(&mut entry.change, Change { edits: Vec::new() });
-        self.bytes -= size_of(&change);
         entry.change = change.inverse(source);
         self.bytes += entry.bytes();
-        let current = entry.before;
-        let (mark, selects) = (entry.mark.clone(), entry.selects.clone());
+        let step = entry.step(change, entry.before);
         self.redo.push(entry);
         self.trim();
-        Some(Step { change, current, mark, selects })
+        Some(step)
     }
 
     /// Makes the last step undone again. `source` is the talk's text now.
     pub fn redo(&mut self, source: &str) -> Option<Step> {
         self.run = None;
         let mut entry = self.redo.pop()?;
+        self.bytes -= entry.bytes();
         let change = std::mem::replace(&mut entry.change, Change { edits: Vec::new() });
-        self.bytes -= size_of(&change);
         entry.change = change.inverse(source);
         self.bytes += entry.bytes();
-        let current = entry.after;
-        let (mark, selects) = (entry.mark.clone(), entry.selects.clone());
+        let step = entry.step(change, entry.after);
         self.undo.push_back(entry);
         self.trim();
-        Some(Step { change, current, mark, selects })
+        Some(step)
     }
 
     pub fn can_undo(&self) -> bool {

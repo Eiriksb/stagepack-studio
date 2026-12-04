@@ -7,12 +7,45 @@ use slides_engine::TalkComponents;
 
 use super::*;
 use super::clipboard::ComponentBrought;
-use crate::library::{Library, LibraryCopy, LibraryEntry};
+use crate::history::FileSwap;
+use crate::library::update::{UpdateOffer, offer_from};
+use crate::library::{Library, LibraryCopy, LibraryEntry, LibraryFile};
+
+/// What the form of one of the talk's components offers to do with your library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryActions {
+    /// An update of the talk's copy to your library's newer one.
+    pub update: Option<UpdateOffer>,
+    /// Whether it can be added to your library: it isn't a copy of one of its components.
+    pub add: bool,
+}
+
+/// What [`LibraryActions`] are worked out for: the component, the state of the talk's files as
+/// the deck and the files added say, and the library offered.
+pub(crate) type ActionsKey = (String, u64, u64, u64);
+
+/// What Undo shows for an update of `tag` from your library. Each is made once and kept, as
+/// Undo's names live as long as the app, and a talk has only so many components.
+fn update_label(tag: &str) -> &'static str {
+    static LABELS: std::sync::Mutex<BTreeSet<&'static str>> = std::sync::Mutex::new(BTreeSet::new());
+    let label = format!("Update {tag}");
+    let mut labels = LABELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = labels.get(label.as_str()) {
+        return known;
+    }
+    let made: &'static str = Box::leak(label.into_boxed_str());
+    labels.insert(made);
+    made
+}
 
 /// Your library as the window offers it to the talk's palette.
 pub(crate) struct OfferedLibrary {
     root: PathBuf,
+    /// Its id, which a talk's copy of one of its components records.
+    id: String,
     entries: Vec<LibraryEntry>,
+    /// Changes each time another library, or other entries of it, are offered.
+    version: u64,
     /// Its builds, looked at once the first of their schemas is wanted.
     components: Option<TalkComponents>,
     /// What each of its components loaded takes: `None` if its build doesn't work.
@@ -78,15 +111,18 @@ impl Document {
     pub fn offer_library(&mut self, library: Option<&Library>, entries: &[LibraryEntry]) {
         let same = match (&self.library, library) {
             (None, None) => true,
-            (Some(offered), Some(library)) => offered.root == library.root() && offered.entries == entries,
+            (Some(offered), Some(library)) => offered.root == library.root() && offered.id == library.id() && offered.entries == entries,
             _ => false,
         };
         if same {
             return;
         }
+        let version = self.library.as_ref().map_or(0, |offered| offered.version) + 1;
         self.library = library.map(|library| OfferedLibrary {
             root: library.root().to_path_buf(),
+            id: library.id().to_string(),
             entries: entries.to_vec(),
+            version,
             components: None,
             schemas: HashMap::new(),
         });
@@ -242,5 +278,120 @@ impl Document {
             return Err(EditRefused::ComponentNotLoaded);
         }
         Ok(changed)
+    }
+
+    /// What the form of the talk's component `tag` offers to do with your library, as offered: to
+    /// update it, when the library has a newer one of the one it was copied from, as
+    /// [`crate::library::update::offer`] says, and to add it, when it isn't a copy of one of the
+    /// library's. Nothing for a tag that's none of the talk's own components with a source, or
+    /// with no library. Worked out again only once the talk's files or the library offered
+    /// change, as it's asked each time the form is drawn.
+    pub fn library_actions(&self, tag: &str) -> LibraryActions {
+        let Some(library) = &self.library else {
+            return LibraryActions::default();
+        };
+        let key = (tag.to_string(), self.deck.files_generation(), self.added.stamp(), library.version);
+        if let Some((known, actions)) = &*self.library_actions.borrow()
+            && *known == key
+        {
+            return actions.clone();
+        }
+        let actions = self.work_out_library_actions(tag, library);
+        *self.library_actions.borrow_mut() = Some((key, actions.clone()));
+        actions
+    }
+
+    fn work_out_library_actions(&self, tag: &str, library: &OfferedLibrary) -> LibraryActions {
+        let Some(source_path) = self.own_source(tag) else {
+            return LibraryActions::default();
+        };
+        let entry = self.index_entry(tag);
+        let ours = entry.as_ref().and_then(|entry| entry.origin.as_ref()).is_some_and(|origin| origin.library == library.id);
+        let update = entry
+            .filter(|_| ours)
+            .and_then(|entry| offer_from(&library.id, &library.entries, &entry, &self.files.read(&source_path)?));
+        LibraryActions { update, add: !ours }
+    }
+
+    /// Where the source of the talk's own component `tag` is, if it has one.
+    fn own_source(&self, tag: &str) -> Option<String> {
+        let info = self.deck.components().iter().find(|info| info.tag == tag)?;
+        let stem = info.file.strip_prefix("components/")?.strip_suffix(".rs")?;
+        slides_components::safe_stem(stem).then(|| info.file.clone())
+    }
+
+    /// The talk's index entry for `tag`, as its files give it, with any entered or replaced.
+    fn index_entry(&self, tag: &str) -> Option<BuildEntry> {
+        added_files::build_index(&*self.files)?.components.into_iter().find(|entry| entry.tag == tag)
+    }
+
+    /// Where the talk's copy of its component `tag` was copied from, if it says.
+    pub fn copied_from(&self, tag: &str) -> Option<Origin> {
+        self.index_entry(tag)?.origin
+    }
+
+    /// The source of the talk's own component `tag`, as the talk reads it now.
+    pub fn component_source(&self, tag: &str) -> Option<Vec<u8>> {
+        self.files.read(&self.own_source(tag)?)
+    }
+
+    /// The talk's own component `tag`, to add to your library: its source, and its build if the
+    /// talk's index says it was built from that source as it is.
+    pub fn library_file(&self, tag: &str) -> Option<LibraryFile> {
+        let source_path = self.own_source(tag)?;
+        let source = self.files.read(&source_path)?;
+        let stem = source_path.strip_prefix("components/")?.strip_suffix(".rs")?.to_string();
+        let hash = source_hash(&source);
+        let build = self
+            .index_entry(tag)
+            .filter(|entry| entry.source_hash == hash && slides_components::safe_stem(&entry.file))
+            .and_then(|entry| self.files.read(&format!("build/{}.wasm", entry.file)));
+        Some(LibraryFile { tag: tag.to_string(), file: stem, source, build })
+    }
+
+    /// Replaces the talk's copy of a component of your library with `copy`, the library's as it
+    /// is now: its source and build, in the files the talk's copy has, and its entry in the
+    /// talk's index, which says it was copied from `copy`. One step, named "Update <Tag>", which
+    /// changes nothing of the talk's text; undone, the talk's copy is back as it was. Nothing is
+    /// written until a save. Refused, with nothing changed, unless the talk has a copy of the
+    /// component `copy` is, from the same library, with a source and a build to replace, and
+    /// `copy`'s source is the component the talk's copy is.
+    pub fn update_from_library(&mut self, copy: &LibraryCopy) -> Result<(), EditRefused> {
+        self.finish_before_edit()?;
+        let index = added_files::build_index(&*self.files).ok_or(EditRefused::CouldNotBeMade)?;
+        let entry = index
+            .components
+            .into_iter()
+            .find(|entry| entry.origin.as_ref().is_some_and(|origin| origin.library == copy.origin.library && origin.name == copy.origin.name))
+            .ok_or(EditRefused::CouldNotBeMade)?;
+        let named = std::str::from_utf8(&copy.source).ok().and_then(slides_components::component_tag);
+        if named.as_deref() != Some(entry.tag.as_str()) || !slides_components::safe_stem(&entry.file) {
+            return Err(EditRefused::ComponentNotLoaded);
+        }
+        let source_path = format!("components/{}.rs", entry.file);
+        let build_path = format!("build/{}.wasm", entry.file);
+        let before_source: Arc<[u8]> = self.files.read(&source_path).ok_or(EditRefused::CouldNotBeMade)?.into();
+        let before_build: Arc<[u8]> = self.files.read(&build_path).ok_or(EditRefused::CouldNotBeMade)?.into();
+        let after = BuildEntry { source_hash: source_hash(&copy.source), origin: Some(copy.origin.clone()), ..entry.clone() };
+        let files: Vec<FileSwap> = [
+            FileSwap { path: source_path, before: before_source, after: copy.source.clone() },
+            FileSwap { path: build_path, before: before_build, after: copy.build.clone() },
+        ]
+        .into_iter()
+        .filter(|swap| swap.before != swap.after)
+        .collect();
+        if files.is_empty() && after == entry {
+            return Ok(());
+        }
+        for file in &files {
+            self.added.replace(&file.path, file.after.clone());
+        }
+        self.added.replace_build(after.clone());
+        self.deck.files_added();
+        self.components_looked_at();
+        let at = self.current;
+        self.history.record_files(update_label(&entry.tag), at, files, Some((entry, after)));
+        self.typing_notes = None;
+        Ok(())
     }
 }

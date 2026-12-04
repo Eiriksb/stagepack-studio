@@ -337,6 +337,10 @@ impl TalkFiles for MemoryFiles {
 /// for a component pasted with its build: the index the talk's files give is the talk's own
 /// with these added to it, each but one for a component or file the talk's own has an entry
 /// for, which is never replaced.
+///
+/// Only an update from your library replaces what's the talk's own: a file replaced is read
+/// over the talk's, and an entry replaced wins over the talk's for its component, until a save
+/// writes them where the talk is read from.
 #[derive(Default)]
 pub struct AddedSet {
     files: Mutex<BTreeMap<String, AddedFile>>,
@@ -346,6 +350,20 @@ pub struct AddedSet {
     builds: Mutex<Vec<BuildEntry>>,
     /// Changes each time the builds entered change, so the index they give is read again.
     builds_changed: AtomicU64,
+    /// The talk's own files replaced, by their path in it, that no save has written yet.
+    replaced: Mutex<BTreeMap<String, Arc<[u8]>>>,
+    /// The talk's own index entries replaced, that no save has written yet.
+    replaced_builds: Mutex<Vec<BuildEntry>>,
+    /// The number of the last replacing of each file replaced, which its stamp carries, so that
+    /// bytes of the same length are told apart from those they replaced.
+    versions: Mutex<BTreeMap<String, u64>>,
+    /// The number the next replacing gets.
+    next_version: AtomicU64,
+}
+
+/// A map or list that's whole even if a thread panicked holding it.
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A file added to a talk: its bytes, held, or the file on disk it lies in, with its length.
@@ -427,7 +445,10 @@ impl AddedSet {
         let mut files = self.files();
         let mut released = false;
         for path in paths.iter().filter_map(|path| crate::packed::normalise(path)) {
-            released |= files.remove(&path).is_some();
+            if files.remove(&path).is_some() {
+                released = true;
+                locked(&self.versions).remove(&path);
+            }
         }
         if released {
             self.added.fetch_add(1, Ordering::SeqCst);
@@ -435,7 +456,8 @@ impl AddedSet {
         released
     }
 
-    /// The bytes added as `path`, if they're held. A file that lies on disk has none here.
+    /// The bytes added as `path`, or replacing it, if they're held. A file that lies on disk has
+    /// none here.
     pub fn get(&self, path: &str) -> Option<Arc<[u8]>> {
         match self.file(path)? {
             AddedFile::Bytes(bytes) => Some(bytes),
@@ -443,9 +465,114 @@ impl AddedSet {
         }
     }
 
-    /// The file added as `path`, held or on disk.
+    /// The file added as `path`, held or on disk, or the bytes replacing the talk's own there.
     pub fn file(&self, path: &str) -> Option<AddedFile> {
-        self.files().get(&crate::packed::normalise(path)?).cloned()
+        let path = crate::packed::normalise(path)?;
+        if let Some(bytes) = locked(&self.replaced).get(&path) {
+            return Some(AddedFile::Bytes(bytes.clone()));
+        }
+        self.files().get(&path).cloned()
+    }
+
+    /// Has the file at `path` be `bytes` from now on, over the talk's own, until a save writes
+    /// it there and [`Self::forget_replaced`] lets go of it. A file added and not yet saved is
+    /// replaced where it's held, and stays one added.
+    pub fn replace(&self, path: &str, bytes: Arc<[u8]>) {
+        let Some(path) = crate::packed::normalise(path) else {
+            return;
+        };
+        {
+            let mut files = self.files();
+            match files.get_mut(&path) {
+                Some(added) => *added = AddedFile::Bytes(bytes),
+                None => {
+                    locked(&self.replaced).insert(path.clone(), bytes);
+                }
+            }
+        }
+        let version = self.next_version.fetch_add(1, Ordering::SeqCst) + 1;
+        locked(&self.versions).insert(path, version);
+        self.added.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Has `entry` win over the talk's own index entry for its component, or for its file, from
+    /// now on, until a save writes it there and [`Self::forget_replaced`] lets go of it. One
+    /// entered and not yet saved is replaced where it's entered, and stays one entered.
+    pub fn replace_build(&self, entry: BuildEntry) {
+        {
+            let mut builds = self.builds();
+            if builds.iter().any(|kept| kept.tag == entry.tag) {
+                builds.retain(|kept| kept.tag != entry.tag && kept.file != entry.file);
+                builds.push(entry);
+            } else {
+                let mut replaced = locked(&self.replaced_builds);
+                replaced.retain(|kept| kept.tag != entry.tag && kept.file != entry.file);
+                replaced.push(entry);
+            }
+        }
+        self.builds_changed.fetch_add(1, Ordering::SeqCst);
+        self.added.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The talk's own files replaced that no save has written, by path, in path order.
+    pub fn replaced(&self) -> Vec<(String, Arc<[u8]>)> {
+        locked(&self.replaced).iter().map(|(path, bytes)| (path.clone(), bytes.clone())).collect()
+    }
+
+    /// The talk's own index entries replaced that no save has written, in the order they were.
+    pub fn replaced_builds(&self) -> Vec<BuildEntry> {
+        locked(&self.replaced_builds).clone()
+    }
+
+    /// Lets go of the files and entries a save wrote where the talk is read from, `files` and
+    /// `builds`, as far as they're still what's replaced: one replaced again since stays. Whether
+    /// any was let go of.
+    pub fn forget_replaced(&self, files: &[(String, Arc<[u8]>)], builds: &[BuildEntry]) -> bool {
+        let mut forgot = false;
+        {
+            let mut replaced = locked(&self.replaced);
+            let mut versions = locked(&self.versions);
+            for (path, bytes) in files {
+                if replaced.get(path).is_some_and(|held| **held == **bytes) {
+                    replaced.remove(path);
+                    versions.remove(path);
+                    forgot = true;
+                }
+            }
+        }
+        let builds_forgotten = {
+            let mut replaced = locked(&self.replaced_builds);
+            let before = replaced.len();
+            replaced.retain(|kept| !builds.contains(kept));
+            replaced.len() != before
+        };
+        if builds_forgotten {
+            self.builds_changed.fetch_add(1, Ordering::SeqCst);
+        }
+        if forgot || builds_forgotten {
+            self.added.fetch_add(1, Ordering::SeqCst);
+        }
+        forgot || builds_forgotten
+    }
+
+    /// When the file at `path` was last replaced, as a time that tells each replacing apart:
+    /// the start of time for one never replaced.
+    fn replaced_at(&self, path: &str) -> SystemTime {
+        let version = crate::packed::normalise(path).and_then(|path| locked(&self.versions).get(&path).copied()).unwrap_or(0);
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(version)
+    }
+
+    /// The paths of the files replaced directly in `folder`.
+    fn replaced_in(&self, folder: &str) -> Vec<String> {
+        let Some(folder) = crate::packed::normalise(folder) else {
+            return Vec::new();
+        };
+        let prefix = format!("{folder}/");
+        locked(&self.replaced)
+            .keys()
+            .filter(|name| name.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('/')))
+            .cloned()
+            .collect()
     }
 
     /// Where on disk the file added as `path` lies, if it lies anywhere.
@@ -520,7 +647,8 @@ impl AddedSet {
     /// if its own can't be read as an index, which is then read as it is.
     fn index_over(&self, under: &dyn TalkFiles) -> Option<Vec<u8>> {
         let builds = self.builds_entered();
-        if builds.is_empty() {
+        let replaced = self.replaced_builds();
+        if builds.is_empty() && replaced.is_empty() {
             return None;
         }
         let mut index = match under.len(INDEX_FILE) {
@@ -536,6 +664,10 @@ impl AddedSet {
             if !index.components.iter().any(|kept| kept.tag == entry.tag || kept.file == entry.file) {
                 index.components.push(entry);
             }
+        }
+        // But those replaced, which are in place of the talk's own.
+        for entry in replaced {
+            index.enter(entry);
         }
         index.format = index.format.max(1);
         serde_json::to_vec_pretty(&index).ok()
@@ -613,7 +745,8 @@ impl TalkFiles for WithAdded {
         }
     }
 
-    /// An added file never changes while it's held, so its length is its stamp; so is a file of a talk that
+    /// An added file never changes while it's held, so its length is its stamp, with the number
+    /// of its last replacing, if it was replaced; so is a file of a talk that
     /// never changes, such as a pack, as nothing under this can say that any more. The build
     /// index, with builds entered in it, changes with them as with its own file.
     fn stamp(&self, path: &str) -> Option<(u64, SystemTime)> {
@@ -624,7 +757,7 @@ impl TalkFiles for WithAdded {
             return Some((index.len() as u64, at));
         }
         if let Some(file) = self.added.file(path) {
-            return Some((file.len(), SystemTime::UNIX_EPOCH));
+            return Some((file.len(), self.added.replaced_at(path)));
         }
         if self.under.never_changes() {
             return self.under.len(path).map(|len| (len, SystemTime::UNIX_EPOCH));
@@ -645,7 +778,9 @@ impl TalkFiles for WithAdded {
     fn names_in(&self, folder: &str) -> Vec<String> {
         let mut names = self.under.names_in(folder);
         names.extend(self.added.names_in(folder));
-        if crate::packed::normalise(folder).as_deref() == Some("build") && !self.added.builds_entered().is_empty() {
+        names.extend(self.added.replaced_in(folder));
+        let entered = !self.added.builds_entered().is_empty() || !self.added.replaced_builds().is_empty();
+        if crate::packed::normalise(folder).as_deref() == Some("build") && entered {
             names.push(INDEX_FILE.to_string());
         }
         names.sort();

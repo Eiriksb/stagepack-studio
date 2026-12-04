@@ -387,3 +387,92 @@ fn a_named_pipe_put_in_after_the_look_is_refused_without_waiting() {
     std::io::Read::read_to_end(&mut open_plain_file(&file).unwrap(), &mut read).unwrap();
     assert_eq!(read, b"pictures");
 }
+
+#[test]
+fn a_replaced_file_is_read_over_the_talks_own() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("components")).unwrap();
+    std::fs::write(dir.path().join("components/kicker.rs"), b"size 24").unwrap();
+    let (files, added) = with_added(dir.path());
+    let stamp = files.stamp("components/kicker.rs");
+    let added_stamp = added.stamp();
+
+    added.replace("components/kicker.rs", b"size 30".to_vec().into());
+    assert_eq!(files.read("components/kicker.rs"), Some(b"size 30".to_vec()));
+    assert_eq!(files.read_prefix("components/kicker.rs", 4), Some(b"size".to_vec()));
+    assert_eq!(files.len("components/kicker.rs"), Some(7));
+    assert_eq!(files.lies_at("components/kicker.rs"), None, "held in memory");
+    assert_eq!(files.names_in("components"), ["components/kicker.rs"]);
+    assert_ne!(added.stamp(), added_stamp);
+    let replaced_stamp = files.stamp("components/kicker.rs");
+    assert_ne!(replaced_stamp, stamp, "what reads it knows to read it again, though it's as long");
+    assert_eq!(added.replaced(), [("components/kicker.rs".to_string(), std::sync::Arc::<[u8]>::from(&b"size 30"[..]))]);
+    // The disk isn't touched.
+    assert_eq!(std::fs::read(dir.path().join("components/kicker.rs")).unwrap(), b"size 24");
+
+    // Replaced again, with what it was: still read from memory, and told apart again.
+    added.replace("components/kicker.rs", b"size 24".to_vec().into());
+    assert_eq!(files.read("components/kicker.rs"), Some(b"size 24".to_vec()));
+    assert_ne!(files.stamp("components/kicker.rs"), replaced_stamp);
+
+    // Once a save has written it, it's read from the talk's own again.
+    let written = added.replaced();
+    std::fs::write(dir.path().join("components/kicker.rs"), b"size 24").unwrap();
+    assert!(added.forget_replaced(&written, &[]));
+    assert!(added.replaced().is_empty());
+    assert_eq!(files.stamp("components/kicker.rs"), FolderFiles::new(dir.path().into()).stamp("components/kicker.rs"));
+
+    // A file added and not yet saved is replaced where it's held.
+    assert!(added.add("components/chip.rs", b"chip one".to_vec().into()));
+    added.replace("components/chip.rs", b"chip two".to_vec().into());
+    assert_eq!(files.read("components/chip.rs"), Some(b"chip two".to_vec()));
+    assert_eq!(added.get("components/chip.rs").as_deref(), Some(&b"chip two"[..]));
+    assert!(added.replaced().is_empty(), "it's still a file added, written as one");
+}
+
+#[test]
+fn a_replaced_build_wins_over_the_talks_entry() {
+    use slides_components::{BuildEntry, BuildIndex, INDEX_FILE, Origin};
+    let entry = |tag: &str, file: &str, hash: &str, library: Option<&str>| BuildEntry {
+        tag: tag.into(),
+        file: file.into(),
+        source_hash: hash.into(),
+        origin: library.map(|library| Origin { library: library.into(), name: tag.into(), source_hash: hash.into() }),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("build")).unwrap();
+    let own = BuildIndex { format: 1, components: vec![entry("Kicker", "kicker", "old", Some("lib")), entry("Chip", "chip", "c", None)] };
+    std::fs::write(dir.path().join(INDEX_FILE), serde_json::to_vec(&own).unwrap()).unwrap();
+    let (files, added) = with_added(dir.path());
+    let stamp = files.stamp(INDEX_FILE);
+    let read = |files: &WithAdded| serde_json::from_slice::<BuildIndex>(&files.read(INDEX_FILE).unwrap()).unwrap().components;
+
+    // An entry entered is never in place of the talk's own; a replaced one is.
+    added.enter_build(entry("Kicker", "kicker", "entered", None));
+    assert_eq!(read(&files), own.components);
+    added.forget_builds(&[entry("Kicker", "kicker", "entered", None)]);
+    added.replace_build(entry("Kicker", "kicker", "new", Some("lib")));
+    let components = read(&files);
+    assert_eq!(components.len(), 2);
+    assert!(components.contains(&entry("Kicker", "kicker", "new", Some("lib"))), "{components:?}");
+    assert!(components.contains(&entry("Chip", "chip", "c", None)));
+    assert_ne!(files.stamp(INDEX_FILE), stamp, "what reads it knows to read it again");
+    assert_eq!(added.replaced_builds(), [entry("Kicker", "kicker", "new", Some("lib"))]);
+    // The disk isn't touched.
+    assert_eq!(serde_json::from_slice::<BuildIndex>(&std::fs::read(dir.path().join(INDEX_FILE)).unwrap()).unwrap(), own);
+
+    // Replaced again, the last is the one.
+    added.replace_build(entry("Kicker", "kicker", "old", Some("lib")));
+    assert_eq!(added.replaced_builds(), [entry("Kicker", "kicker", "old", Some("lib"))]);
+    assert!(read(&files).contains(&entry("Kicker", "kicker", "old", Some("lib"))));
+    let written = added.replaced_builds();
+    assert!(added.forget_replaced(&[], &written));
+    assert!(added.replaced_builds().is_empty());
+
+    // One entered and not yet saved is replaced where it's entered.
+    added.enter_build(entry("Card", "card", "one", Some("lib")));
+    added.replace_build(entry("Card", "card", "two", Some("lib")));
+    assert_eq!(added.builds_entered(), [entry("Card", "card", "two", Some("lib"))]);
+    assert!(added.replaced_builds().is_empty(), "it's still an entry entered, written as one");
+    assert!(read(&files).contains(&entry("Card", "card", "two", Some("lib"))));
+}
