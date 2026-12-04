@@ -135,6 +135,10 @@ pub(crate) struct InlineElement {
     para_range: Range<usize>,
     /// Its words as drawn, relative to its top-left corner, with offsets in its paragraph's text.
     words: Option<DrawnText>,
+    /// What it was laid out from, to lay it out again for its column, and the room it had.
+    tag: Tag,
+    look: InlineLook,
+    room: f32,
 }
 
 /// How far above the baseline a component's middle sits in a line, as a share of the text's size.
@@ -430,11 +434,11 @@ impl<'a, 'env> Flow<'a, 'env> {
         Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive }
     }
 
-    /// A flow for a component in a line of this one's text: as wide as this one, its text looking
+    /// A flow for a component in a line of this one's text, `width` wide, its text looking
     /// as `region` says and as the tags and elements around this one's text ask. The component is
     /// told it sits in text of `region`'s size, coloured `colour`.
-    pub(crate) fn for_a_line<'b>(&'b mut self, region: &'b RegionDef, colour: Color) -> Flow<'b, 'env> {
-        let mut flow = Flow::new(region, self.width, self.theme, &mut *self.env, &mut *self.notices);
+    pub(crate) fn for_a_line<'b>(&'b mut self, region: &'b RegionDef, colour: Color, width: f32) -> Flow<'b, 'env> {
+        let mut flow = Flow::new(region, width, self.theme, &mut *self.env, &mut *self.notices);
         flow.inline_text = Some((region.size, colour));
         flow.text_style = self.text_style.clone();
         flow.depth = self.depth;
@@ -459,7 +463,8 @@ impl<'a, 'env> Flow<'a, 'env> {
         };
         let root = self.node(row, &[hug]);
         self.compute(root, width);
-        let size = self.tree.layout(hug).expect("every node is in the tree").size;
+        // As big as what's drawn, which can be wider than the room if its own size says so.
+        let size = self.tree.layout(content.unwrap_or(hug)).expect("every node is in the tree").size;
         let mut items = Vec::new();
         self.draw(root, (0.0, 0.0), &mut items);
         let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive };
@@ -476,7 +481,16 @@ impl<'a, 'env> Flow<'a, 'env> {
         self.semantics.insert(node, semantic);
     }
 
+    /// Lays out the tree under `root`, `width` wide, with each component in a line held to its
+    /// paragraph's column, which is known only once it's laid out.
     fn compute(&mut self, root: NodeId, width: f32) {
+        self.compute_once(root, width);
+        if self.hold_to_columns() {
+            self.compute_once(root, width);
+        }
+    }
+
+    fn compute_once(&mut self, root: NodeId, width: f32) {
         let available = Size { width: AvailableSpace::Definite(width), height: AvailableSpace::MaxContent };
         let fonts = &mut *self.env.fonts;
         self.tree
@@ -1140,24 +1154,9 @@ impl Flow<'_, '_> {
             let tag = Tag { name: head.name.clone(), attrs, children: children.unwrap_or_default(), range: source.clone(), open_end };
             let size = limited_size(base.size);
             let look = InlineLook { size, colour: base.color, bold: base.weight >= 600 };
-            let Some(laid) = self.lay_out_inline_tag(&tag, look) else { continue };
-            let (w, h) = laid.size;
-            let mut line_height = (LINE_HEIGHT * size).max(INLINE_ROOM * h);
-            if laid.on_baseline {
-                // Room above the baseline for all of it, the baseline sitting a little below the line's middle.
-                line_height = line_height.max(2.0 * h - 0.7 * size);
-            }
-            let words = laid.drawing.text.texts.into_iter().next();
-            let element = InlineElement {
-                slot: InlineSlot { run: 0, line_height },
-                size: (w, h),
-                on_baseline: laid.on_baseline,
-                items: laid.drawing.items,
-                source,
-                para_range: component.range.clone(),
-                words,
-            };
-            let run = TextRun { text: "\u{2063}".to_string(), spacing: w / size, underline: false, caps: false, ..base };
+            // The column isn't known yet: the flow's width, until it's laid out.
+            let Some(element) = self.inline_element(tag, look, self.width, source, component.range.clone()) else { continue };
+            let run = TextRun { text: "\u{2063}".to_string(), spacing: element.size.0 / size, underline: false, caps: false, ..base };
             standing.push(Standing { range: component.range, run, element });
         }
         if standing.is_empty() {
@@ -1182,6 +1181,56 @@ impl Flow<'_, '_> {
         }
         cut_runs(&runs, at..len, &mut placed);
         (placed, elements)
+    }
+
+    /// `tag`, a component in a line of text that looks as `look` says, laid out with `room` for
+    /// its column, or `None`, with a notice, if it can't go in a line.
+    fn inline_element(&mut self, tag: Tag, look: InlineLook, room: f32, source: Range<usize>, para_range: Range<usize>) -> Option<InlineElement> {
+        let laid = self.lay_out_inline_tag(&tag, look, room)?;
+        let (w, h) = laid.size;
+        let mut line_height = (LINE_HEIGHT * look.size).max(INLINE_ROOM * h);
+        if laid.on_baseline {
+            // Room above the baseline for all of it, the baseline sitting a little below the line's middle.
+            line_height = line_height.max(2.0 * h - 0.7 * look.size);
+        }
+        let words = laid.drawing.text.texts.into_iter().next();
+        Some(InlineElement {
+            slot: InlineSlot { run: 0, line_height },
+            size: (w, h),
+            on_baseline: laid.on_baseline,
+            items: laid.drawing.items,
+            source,
+            para_range,
+            words,
+            tag,
+            look,
+            room,
+        })
+    }
+
+    /// Lays each component in a line out again for the column its paragraph turned out to have,
+    /// where that's narrower than the room it was laid out with. Whether any was.
+    fn hold_to_columns(&mut self) -> bool {
+        let nodes: Vec<NodeId> = self.paras.keys().copied().collect();
+        let mut changed = false;
+        for node in nodes {
+            let column = self.tree.layout(node).expect("every node is in the tree").content_box_width();
+            let Some(Content::Text(leaf)) = self.tree.get_node_context(node) else { continue };
+            let narrower: Vec<usize> = (0..leaf.inline.len()).filter(|&index| column + 0.01 < leaf.inline[index].room).collect();
+            for index in narrower {
+                let Some(Content::Text(leaf)) = self.tree.get_node_context(node) else { continue };
+                let old = &leaf.inline[index];
+                let (tag, look, source, para_range, run) = (old.tag.clone(), old.look, old.source.clone(), old.para_range.clone(), old.slot.run);
+                let Some(mut element) = self.inline_element(tag, look, column, source, para_range) else { continue };
+                let Some(Content::Text(leaf)) = self.tree.get_node_context_mut(node) else { continue };
+                element.slot.run = run;
+                leaf.runs[element.slot.run].spacing = element.size.0 / look.size;
+                leaf.inline[index] = element;
+                self.tree.mark_dirty(node).expect("every node is in the tree");
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Says of each component in a table's cell, `spans`, that it can't go there.

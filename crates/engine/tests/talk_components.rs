@@ -579,6 +579,12 @@ mod probes {
         toolkit::shape(toolkit::ShapeKind::Rect, 30.0, 30.0).fill(toolkit::Color::rgb(0, 0, 255)).on_baseline()
     }
 
+    /// The room it's told it has.
+    #[component]
+    pub fn Room(ctx: &Ctx) -> Element {
+        text(format!("room {}", ctx.width()))
+    }
+
     /// A bar 120 units tall.
     #[component]
     pub fn Tall() -> Element {
@@ -652,6 +658,7 @@ fn probe_registry() -> Registry {
     registry.add(probes::Sees_component());
     registry.add(probes::Low_component());
     registry.add(probes::Tall_component());
+    registry.add(probes::Room_component());
     registry.add(probes::Measured_component());
     registry.add(probes::Reader_component());
     registry.add(probes::Hoarder_component());
@@ -1406,4 +1413,19 @@ fn what_cant_go_inline_shows_its_words() {
         // one to type in either.
         assert_eq!(in_a_flow, case != "cell" && case != "nested", "{case}: the paragraph is a flow, except in a cell");
     }
+}
+
+#[test]
+fn a_chip_is_held_to_its_own_column() {
+    // A list item's column is the box's width less the indent: 300 − 48.
+    let mut deck = probe_deck("# T\n\n<Box x=\"100\" y=\"100\" w=\"300\" h=\"600\">\n\n- See <Chip>AGPL licence for every part</Chip>\n- It has <Room /> here\n\n</Box>\n");
+    let chip = deck.inline_elements(0)[0].rect;
+    assert!(chip.w <= 252.01 && chip.w >= 251.0, "{chip:?}");
+    assert!(chip.x + chip.w <= 400.01 && chip.y >= 100.0, "within the box: {chip:?}");
+    assert!(plain_texts(&mut deck, 0).contains(&"room 252".to_string()), "{:?}", plain_texts(&mut deck, 0));
+    // A component's content inside its padding: 300 − 2 × 20.
+    let mut deck = probe_deck("# T\n\n<Box x=\"100\" y=\"100\" w=\"300\" fill=\"#eeeeee\" padding=\"20\">\n\nSee <Chip>AGPL licence for every part</Chip>\n\nIt has <Room /> here\n\n</Box>\n");
+    let chip = deck.inline_elements(0)[0].rect;
+    assert!(chip.w <= 260.01 && chip.w >= 259.0, "{chip:?}");
+    assert!(plain_texts(&mut deck, 0).contains(&"room 260".to_string()), "{:?}", plain_texts(&mut deck, 0));
 }

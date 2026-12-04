@@ -276,10 +276,10 @@ fn sits_on_baseline(element: &Element) -> bool {
 
 impl Flow<'_, '_> {
     /// Lays out `tag`, a component in a line of text that looks as `look` says, as wide as it is,
-    /// up to the flow's width, which it's told is its room. `None`, with a notice, if it can't go
+    /// up to `width`, its column's width, which it's told is its room. `None`, with a notice, if it can't go
     /// in a line: an interactive one, one that isn't there or gives a problem, and those that are
     /// never drawn in text. Its words are shown in its place.
-    pub(crate) fn lay_out_inline_tag(&mut self, tag: &Tag, look: InlineLook) -> Option<InlineDrawing> {
+    pub(crate) fn lay_out_inline_tag(&mut self, tag: &Tag, look: InlineLook, width: f32) -> Option<InlineDrawing> {
         if let Some(said) = not_in_a_line(&tag.name) {
             if let Some(said) = said {
                 self.notice(said);
@@ -294,8 +294,7 @@ impl Flow<'_, '_> {
             return None;
         }
         let region = RegionDef { size: look.size, bold: look.bold, ..*self.region };
-        let width = self.width;
-        let mut flow = self.for_a_line(&region, look.colour);
+        let mut flow = self.for_a_line(&region, look.colour, width);
         let element = flow.render_tag(tag, (width, 0.0), false)?;
         // One not loaded before is known to be interactive once it's run, and has been said to be.
         if flow.env.components.is_interactive(&tag.name) {
