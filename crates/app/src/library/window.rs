@@ -79,7 +79,8 @@ pub fn not_opened(file: &str, path: &std::path::Path) -> String {
 #[derive(Clone)]
 enum Asking {
     Remove(String),
-    Build(String),
+    /// Someone else's component, by tag and the hash of the source shown when it was asked.
+    Build(String, String),
 }
 
 /// The window, kept while it's open. What it lists is the library's entries as the app last
@@ -115,13 +116,14 @@ impl LibraryWindow {
         cx.notify();
     }
 
-    /// Builds `entry`: one of yours at once, someone else's once asked.
+    /// Builds `entry`: someone else's once asked, and only the source asked about; yours by
+    /// building the library, which builds each of yours that isn't up to date, with its checks.
     fn build(&mut self, entry: &LibraryEntry, cx: &mut Context<Self>) {
         self.said = None;
         if entry.imported {
-            self.asking = Some(Asking::Build(entry.tag.clone()));
+            self.asking = Some(Asking::Build(entry.tag.clone(), entry.source_hash.clone()));
         } else {
-            workspace_view::build_in_library(entry.tag.clone(), cx);
+            workspace_view::look_at_library_now(cx);
         }
         cx.notify();
     }
@@ -139,7 +141,7 @@ impl LibraryWindow {
             return;
         }
         match asking {
-            Asking::Build(tag) => workspace_view::build_in_library(tag, cx),
+            Asking::Build(tag, asked_about) => workspace_view::build_imported_in_library(tag, asked_about, cx),
             Asking::Remove(tag) => self.remove(tag, cx),
         }
     }
@@ -248,7 +250,7 @@ impl Render for LibraryWindow {
             .when_some(asking, |this, asking| {
                 let (asked, yes) = match &asking {
                     Asking::Remove(tag) => (remove_question(tag), "Remove"),
-                    Asking::Build(tag) => (build_question(tag), "Build"),
+                    Asking::Build(tag, _) => (build_question(tag), "Build"),
                 };
                 this.child(
                     v_flex().gap_2().child(said(LIBRARY_ASKED_ID, asked)).child(

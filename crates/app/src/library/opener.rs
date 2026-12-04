@@ -20,10 +20,20 @@ pub fn system_opener() -> Opener {
     })
 }
 
+/// `cmd /C start "" "<path>"`. The line is passed as it is, not escaped the way a program's
+/// arguments are, as cmd reads its own: the path in double quotes, so that `& ^ | < >` in a
+/// folder's name are taken as they are. Two limits remain: `%` within the quotes can still be
+/// expanded by cmd, and `start` usually ends with success even when no program opens the file.
+/// A path can't hold `"` on Windows, so the quotes can't be closed early.
 #[cfg(target_os = "windows")]
 fn opening(path: &Path) -> Command {
+    use std::os::windows::process::CommandExt as _;
     let mut command = Command::new("cmd");
-    command.arg("/C").arg("start").arg("").arg(path);
+    // One piece: each `raw_arg` is put after the last with a space between.
+    let mut line = std::ffi::OsString::from("/C start \"\" \"");
+    line.push(path.as_os_str());
+    line.push("\"");
+    command.raw_arg(line);
     command
 }
 

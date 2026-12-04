@@ -24,9 +24,9 @@ struct SharedLibrary {
     compile: Option<Compile>,
     building: bool,
     build_again: bool,
-    /// Components asked to be built from the Components… window, by tag, built with the next
-    /// build of the library, as asked, before the rest.
-    asked: Vec<String>,
+    /// Someone else's components asked to be built from the Components… window, by tag and the
+    /// hash of the source asked about, built with the next build of the library, before the rest.
+    asked: Vec<(String, String)>,
     /// Which library this is, so a build that ends after another was put in its place is
     /// ignored.
     generation: u64,
@@ -353,8 +353,8 @@ fn build_library_now(cx: &mut App) {
                 let outcome = compile
                     .map(|compile| {
                         let mut outcome = BuildOutcome::default();
-                        for tag in &asked {
-                            let one = build_imported(&library, &compile, tag);
+                        for (tag, asked_about) in &asked {
+                            let one = build_imported(&library, &compile, tag, asked_about);
                             outcome.built.extend(one.built);
                             outcome.built_from.extend(one.built_from);
                             outcome.problems.extend(one.problems);
@@ -391,9 +391,10 @@ fn finish_library_build(generation: u64, outcome: BuildOutcome, entries: Vec<Lib
     cx.defer(tell_windows);
 }
 
-/// Builds `tag`, as asked in the Components… window, someone else's or not, with the library's
-/// next build, which starts now unless one is going on. With no compiler, nothing is built.
-pub(crate) fn build_in_library(tag: String, cx: &mut App) {
+/// Builds someone else's `tag`, as asked in the Components… window about its source of the hash
+/// `asked_about`, with the library's next build, which starts now unless one is going on. With
+/// no compiler, nothing is built.
+pub(crate) fn build_imported_in_library(tag: String, asked_about: String, cx: &mut App) {
     let Some(shared) = cx.try_global::<SharedLibrary>() else {
         return;
     };
@@ -401,8 +402,9 @@ pub(crate) fn build_in_library(tag: String, cx: &mut App) {
         return;
     }
     let shared = cx.global_mut::<SharedLibrary>();
-    if !shared.asked.contains(&tag) {
-        shared.asked.push(tag);
+    let asked = (tag, asked_about);
+    if !shared.asked.contains(&asked) {
+        shared.asked.push(asked);
     }
     build_library_now(cx);
 }

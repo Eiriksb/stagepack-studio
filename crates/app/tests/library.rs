@@ -218,7 +218,7 @@ fn the_library_builds_its_own_and_not_imports() {
     assert!(build_library(&library, &compile).built.is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 
-    let outcome = build_imported(&library, &compile, "Badge");
+    let outcome = build_imported(&library, &compile, "Badge", &slides_components::source_hash(BADGE.as_bytes()));
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     assert_eq!(outcome.built, ["Badge"]);
     let entry = library.entry("Badge").unwrap();
@@ -236,7 +236,7 @@ fn someone_elses_build_is_made_again_on_this_computer_when_asked() {
     assert!(library.add(badge, false, true).unwrap());
     assert_eq!(library.entry("Badge").unwrap().state, ComponentState::UpToDate);
     let (compile, calls) = fake_compiler();
-    assert_eq!(build_imported(&library, &compile, "Badge").built, ["Badge"]);
+    assert_eq!(build_imported(&library, &compile, "Badge", &slides_components::source_hash(BADGE.as_bytes())).built, ["Badge"]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_ne!(library.build("Badge").unwrap(), theirs);
     assert!(!library.is_imported("Badge"));
@@ -262,7 +262,7 @@ fn a_source_imported_while_its_last_was_built_stays_someone_elses() {
         }
         fake(file, source)
     });
-    let outcome = build_imported(&library, &compile, "Badge");
+    let outcome = build_imported(&library, &compile, "Badge", &slides_components::source_hash(BADGE.as_bytes()));
     assert_eq!(outcome.built, ["Badge"]);
     assert_eq!(outcome.built_from, [slides_components::source_hash(BADGE.as_bytes())]);
     assert_eq!(library.source("Badge").unwrap(), OTHER_BADGE.as_bytes());
@@ -272,6 +272,53 @@ fn a_source_imported_while_its_last_was_built_stays_someone_elses() {
     let outcome = build_library(&library, &compile);
     assert!(!outcome.built.contains(&"Badge".to_string()), "{:?}", outcome.built);
     assert!(!compiled.lock().unwrap().iter().any(|source| source == OTHER_BADGE));
+}
+
+#[test]
+fn someone_elses_component_is_built_only_from_the_source_asked_about() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let badge = |source: &str| LibraryFile { tag: "Badge".into(), file: "badge".into(), source: source.as_bytes().to_vec(), build: None };
+    assert!(library.add(badge(BADGE), false, true).unwrap());
+    let asked_about = slides_components::source_hash(BADGE.as_bytes());
+    let (fake, _) = fake_compiler();
+    let compiled = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = compiled.clone();
+    let compile: stagepack_studio::builds::Compile = std::sync::Arc::new(move |file: &str, source: &str| {
+        seen.lock().unwrap().push(source.to_string());
+        fake(file, source)
+    });
+
+    // Replaced after the question and before the build: the new one isn't built.
+    assert!(library.add(badge(OTHER_BADGE), true, true).unwrap());
+    let outcome = build_imported(&library, &compile, "Badge", &asked_about);
+    assert!(outcome.built.is_empty(), "{:?}", outcome.built);
+    assert!(compiled.lock().unwrap().is_empty(), "{:?}", compiled.lock().unwrap());
+    assert!(library.is_imported("Badge"));
+    assert_eq!(library.entry("Badge").unwrap().state, ComponentState::NeedsBuilding);
+
+    // Asked about the source there now, but replaced again once it was read: what was read
+    // isn't Badge's source any more, so it isn't compiled either.
+    let asked_about = slides_components::source_hash(OTHER_BADGE.as_bytes());
+    let during = library.clone();
+    let replaced = std::cell::Cell::new(false);
+    stagepack_studio::builds::after_reading_for_test(Some(Box::new(move |file: &str| {
+        if file == "components/badge.rs" && !replaced.replace(true) {
+            assert!(during.add(badge(BADGE), true, true).unwrap());
+        }
+    })));
+    let outcome = build_imported(&library, &compile, "Badge", &asked_about);
+    stagepack_studio::builds::after_reading_for_test(None);
+    assert!(outcome.built.is_empty(), "{:?}", outcome.built);
+    assert!(compiled.lock().unwrap().is_empty(), "{:?}", compiled.lock().unwrap());
+    assert!(library.is_imported("Badge"));
+
+    // Once yours, it isn't built as someone else's.
+    let source = library.source("Badge").unwrap();
+    let hash = slides_components::source_hash(&source);
+    assert!(library.add(badge(std::str::from_utf8(&source).unwrap()), true, false).unwrap());
+    assert!(build_imported(&library, &compile, "Badge", &hash).built.is_empty());
+    assert!(compiled.lock().unwrap().is_empty());
 }
 
 #[test]

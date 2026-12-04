@@ -269,6 +269,53 @@ fn an_imported_component_is_built_only_when_asked(cx: &mut TestAppContext) {
     assert!(!shows(&typing, cx, build_id("Badge")));
 }
 
+const THEIR_KICKER: &str = "use toolkit::prelude::*;\n\n/// Someone else's kicker.\n#[component]\nfn Kicker(children: Children) -> Element {\n    Element::from(children)\n}\n";
+
+#[gpui_kit::test]
+fn build_on_one_of_yours_builds_the_library_with_its_checks(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    // Chip and Kicker don't build, so they need building.
+    let chip = root.path().join("components/chip.rs");
+    let kicker = root.path().join("components/kicker.rs");
+    let chip_source = std::fs::read_to_string(&chip).unwrap();
+    for file in [&chip, &kicker] {
+        let source = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, format!("{source}// broken\n")).unwrap();
+    }
+    let typing = open(cx, "# One\n");
+    let (fake, _) = compiler::fake_compiler();
+    let compiled = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = compiled.clone();
+    let compile: Compile = Arc::new(move |file: &str, source: &str| {
+        seen.lock().unwrap().push(source.to_string());
+        fake(file, source)
+    });
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library.clone(), compile, opener, cx);
+    show_library(&typing, cx);
+    for tag in ["Chip", "Kicker"] {
+        assert!(labels_within(&typing, cx, row_id(tag)).iter().any(|label| label == "Needs building"), "{tag}");
+        assert!(shows(&typing, cx, build_id(tag)), "{tag}");
+    }
+
+    // Chip is mended; and, unknown to the window, someone else's Kicker takes the place of yours.
+    std::fs::write(&chip, &chip_source).unwrap();
+    let theirs = LibraryFile { tag: "Kicker".into(), file: "kicker".into(), source: THEIR_KICKER.as_bytes().to_vec(), build: None };
+    assert!(library.add(theirs, true, true).unwrap());
+    compiled.lock().unwrap().clear();
+
+    // Build on the row that still shows your Kicker builds what's yours, and not theirs.
+    click(&typing, cx, build_id("Kicker"));
+    assert!(!shows(&typing, cx, LIBRARY_ASKED_ID), "yours isn't asked about");
+    assert!(!compiled.lock().unwrap().iter().any(|source| source == THEIR_KICKER), "someone else's was built unasked");
+    assert!(library.is_imported("Kicker"));
+    assert!(labels_within(&typing, cx, row_id("Kicker")).iter().any(|label| label == "From someone else, not built"));
+    assert_eq!(*compiled.lock().unwrap(), [chip_source]);
+    assert!(labels_within(&typing, cx, row_id("Chip")).iter().any(|label| label == "Built"));
+    assert!(!shows(&typing, cx, build_id("Chip")));
+}
+
 #[gpui_kit::test]
 fn an_unreadable_library_says_so(cx: &mut TestAppContext) {
     let app = tempfile::tempdir().unwrap();

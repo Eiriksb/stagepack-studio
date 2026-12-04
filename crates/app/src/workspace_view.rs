@@ -80,7 +80,7 @@ mod starting;
 
 pub use inserting::{DIALOG_FAILED, ONLY_PICTURES, ONLY_THE_FIRST, READING_RECORDING, StopsFraming, hold_recording_checks_for_tests, recording_checks_running, stop_framing_after};
 pub use sharing_library::library_changed_soon;
-pub(crate) use sharing_library::{build_in_library, look_at_library_now};
+pub(crate) use sharing_library::{build_imported_in_library, look_at_library_now};
 pub use starting::{open_start_window, open_untitled_ids, refresh_start_screens};
 pub use demoing::{DEMO_BAR_ID, DEMO_BAR_SAYS_ID, DEMO_BUSY, NOTHING_TO_RESET, PACK_DEMO_ITEM_ID, PACKING_IN_PLACE, PREPARE_DEMO_ID, PREPARE_DEMO_ITEM_ID, RESET_DEMO_ITEM_ID};
 

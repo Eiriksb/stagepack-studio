@@ -377,11 +377,23 @@ pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
     )
 }
 
-/// Builds `tag` on this computer, as asked, even if it has a build, as that build may have
-/// come from someone else; and if it built, it no longer counts as someone else's, unless its
-/// source was replaced while it built, as the new one wasn't what was asked about.
-pub fn build_imported(library: &Library, compile: &Compile, tag: &str) -> BuildOutcome {
-    let mut outcome = build_where(&library.root, compile, |info| info.tag == tag, |_, _| true);
+/// Builds someone else's `tag` on this computer, as asked, even if it has a build, as that build
+/// may have come from someone else; and if it built, it no longer counts as someone else's,
+/// unless its source was replaced while it built, as the new one wasn't what was asked about.
+/// `asked_about` is the hash of the source the question was asked about: only that source is
+/// built, and only while it's still someone else's. One replaced since is left as it is.
+pub fn build_imported(library: &Library, compile: &Compile, tag: &str, asked_about: &str) -> BuildOutcome {
+    let mut outcome = build_where(
+        &library.root,
+        compile,
+        |info| info.tag == tag,
+        |tag, read| {
+            let _one_at_a_time = record_lock();
+            read == asked_about
+                && library.record().is_ok_and(|record| record.imported.iter().any(|imported| imported == tag))
+                && library.entry(tag).is_some_and(|entry| entry.source_hash == asked_about)
+        },
+    );
     let built_from = outcome.built.iter().zip(&outcome.built_from).find(|(built, _)| *built == tag).map(|(_, hash)| hash.clone());
     if let Some(built_from) = built_from
         && let Err(error) = library.mark_built_by_you(tag, &built_from)
