@@ -19,13 +19,18 @@ use slides_components::{BuildEntry, BuildIndex, component_tag};
 use slides_engine::Moment;
 use stagepack_studio::builds::Compile;
 use stagepack_studio::library::opener::Opener;
+use stagepack_studio::insert_tools::INSERT_COMPONENT_ID;
+use stagepack_studio::library::import::{IMPORT_ADD_ID, IMPORT_CANCEL_ID, IMPORT_DIALOG_ID, import_row_id, keep_id, replace_id};
+use stagepack_studio::library::share::{ShareError, read_share, write_share};
 use stagepack_studio::library::window::{
-    LIBRARY_ASKED_ID, LIBRARY_NO_ID, LIBRARY_PROBLEM_ID, LIBRARY_SAID_ID, LIBRARY_WINDOW_ID, LIBRARY_YES_ID, build_id, open_id, remove_id, row_id,
+    LIBRARY_ASKED_ID, LIBRARY_EXPORT_GO_ID, LIBRARY_EXPORT_ID, LIBRARY_IMPORT_ID, LIBRARY_NO_ID, LIBRARY_PROBLEM_ID, LIBRARY_SAID_ID, LIBRARY_WINDOW_ID,
+    LIBRARY_YES_ID, SHARE_FILE_NAME, build_id, open_id, remove_id, row_id, tick_id,
 };
 use stagepack_studio::library::{LIBRARY_FOLDER, Library, LibraryFile, LibraryProblem, build_library};
 use stagepack_studio::permissions::BuildPermissions;
 use stagepack_studio::recovery::Recovery;
-use stagepack_studio::workspace_view::{FILE_MENU_ID, ShowLibrary, WorkspaceView};
+use stagepack_studio::ribbon::{MORE_RIGHT_ID, TAB_INSERT_ID};
+use stagepack_studio::workspace_view::{FILE_MENU_ID, OpenPacked, ShowLibrary, WorkspaceView};
 
 use typing::*;
 
@@ -420,4 +425,253 @@ fn the_file_menu_opens_it(cx: &mut TestAppContext) {
     pick_components(&start, cx);
     assert!(shows(&start, cx, LIBRARY_WINDOW_ID));
     assert!(shows(&start, cx, row_id("Chip")), "the app's one library, in every window");
+}
+
+/// Opens the Insert tab's list of components, scrolling the tab along until its tool is in view.
+fn open_insert_list(typing: &Typing, cx: &mut TestAppContext) {
+    click_on(typing, cx, TAB_INSERT_ID);
+    for _ in 0..10 {
+        let in_view = typing.with_window(cx, |window, cx| {
+            window.render_frame(cx);
+            let tool = window.try_find(INSERT_COMPONENT_ID).map(|found| found.bounds());
+            tool.is_some_and(|bounds| bounds.origin.x + bounds.size.width <= px(1280.))
+        });
+        if in_view {
+            break;
+        }
+        click_on(typing, cx, MORE_RIGHT_ID);
+    }
+    click_on(typing, cx, INSERT_COMPONENT_ID);
+}
+
+/// Answers the Open dialog showing with `chosen`, a file.
+fn answer_open(typing: &Typing, cx: &mut TestAppContext, chosen: PathBuf) {
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "an Open dialog is showing");
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![chosen])
+    });
+    settle_work(typing, cx);
+}
+
+fn close_dialogs(typing: &Typing, cx: &mut TestAppContext) {
+    for _ in 0..3 {
+        typing.with_window(cx, gpui_kit::component::WindowExt::close_dialog);
+        typing.settle(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn export_then_open_in_another_library(cx: &mut TestAppContext) {
+    // Library 1: the starter set, Kicker not building.
+    let first = tempfile::tempdir().unwrap();
+    let library = Library::open(first.path()).unwrap();
+    let kicker = first.path().join("components/kicker.rs");
+    let source = std::fs::read_to_string(&kicker).unwrap();
+    std::fs::write(&kicker, format!("{source}// broken\n")).unwrap();
+    let typing = open(cx, "# One\n");
+    let (compile, calls) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library.clone(), compile.clone(), opener.clone(), cx);
+    show_library(&typing, cx);
+
+    // Export… ticks every row; Steps is unticked, and the rest written where the Save dialog says.
+    for tag in ["Card", "Chip", "Kicker", "Steps"] {
+        assert!(!shows(&typing, cx, tick_id(tag)), "{tag}");
+    }
+    click(&typing, cx, LIBRARY_EXPORT_ID);
+    for tag in ["Card", "Chip", "Kicker", "Steps"] {
+        assert!(shows(&typing, cx, tick_id(tag)), "{tag}");
+    }
+    click(&typing, cx, tick_id("Steps"));
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("shared.spcomponents");
+    assert_eq!(SHARE_FILE_NAME, "components.spcomponents");
+    click(&typing, cx, LIBRARY_EXPORT_GO_ID);
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "a Save dialog is showing");
+    let chosen = out.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    settle_work(&typing, cx);
+    let share = read_share(&out).expect("written");
+    assert_eq!(share.app_version, env!("CARGO_PKG_VERSION"));
+    let written: Vec<(&str, bool)> = share.components.iter().map(|shared| (shared.file.tag.as_str(), shared.built)).collect();
+    assert_eq!(written, [("Card", true), ("Chip", true), ("Kicker", false)]);
+    assert_eq!(label_of(&typing, cx, LIBRARY_SAID_ID).as_deref(), Some("Exported shared.spcomponents."));
+    assert!(!shows(&typing, cx, tick_id("Card")), "the ticks go once it's written");
+    close_dialogs(&typing, cx);
+
+    // Library 2 has none of them.
+    let second = tempfile::tempdir().unwrap();
+    let theirs = Library::open(second.path()).unwrap();
+    for tag in ["Card", "Chip", "Kicker", "Steps"] {
+        theirs.remove(tag).unwrap();
+    }
+    with_library(&typing, theirs.clone(), compile, opener, cx);
+    let built_before = calls.load(Ordering::SeqCst);
+    show_library(&typing, cx);
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, out.clone());
+    assert!(shows(&typing, cx, IMPORT_DIALOG_ID));
+    for (tag, built) in [("Card", "Built by version 0.1.0"), ("Chip", "Built by version 0.1.0"), ("Kicker", "Not built")] {
+        let row = labels_within(&typing, cx, import_row_id(tag));
+        let comment = library.entry(tag).unwrap().comment.unwrap();
+        assert!(row.iter().any(|label| label == tag), "{tag}: {row:?}");
+        assert!(row.contains(&comment), "{tag}: {row:?}");
+        assert!(row.iter().any(|label| label == built), "{tag}: {row:?}");
+        assert!(!shows(&typing, cx, replace_id(tag)) && !shows(&typing, cx, keep_id(tag)), "{tag} isn't in the library");
+    }
+    assert!(!shows(&typing, cx, import_row_id("Steps")));
+
+    // Cancel adds nothing.
+    click(&typing, cx, IMPORT_CANCEL_ID);
+    assert!(!shows(&typing, cx, IMPORT_DIALOG_ID));
+    assert!(shows(&typing, cx, LIBRARY_WINDOW_ID), "back in Components…");
+    assert!(theirs.entries().is_empty());
+
+    // Add to my library adds them, as someone else's, and builds nothing.
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, out);
+    click(&typing, cx, IMPORT_ADD_ID);
+    assert!(!shows(&typing, cx, IMPORT_DIALOG_ID));
+    let added: Vec<(String, bool)> = theirs.entries().into_iter().map(|entry| (entry.tag, entry.imported)).collect();
+    assert_eq!(added, [("Card".to_string(), true), ("Chip".to_string(), true), ("Kicker".to_string(), true)]);
+    assert_eq!(calls.load(Ordering::SeqCst), built_before, "nothing is built");
+    for tag in ["Card", "Chip", "Kicker"] {
+        assert!(shows(&typing, cx, row_id(tag)), "{tag}");
+        assert!(labels_within(&typing, cx, row_id(tag)).iter().any(|label| label == "From someone else, not built"), "{tag}");
+    }
+    close_dialogs(&typing, cx);
+
+    // The talk's Insert tab lists them: those that came built can go on a slide.
+    open_insert_list(&typing, cx);
+    settle_work(&typing, cx);
+    let palette = typing.document(cx).update(cx, |document, _| document.palette());
+    let listed: Vec<(&str, bool)> = palette.iter().filter(|entry| entry.library).map(|entry| (entry.tag.as_str(), entry.can_insert())).collect();
+    assert_eq!(listed, [("Card", true), ("Chip", true), ("Kicker", false)]);
+}
+
+#[gpui_kit::test]
+fn a_name_the_library_has_is_kept_unless_replaced(cx: &mut TestAppContext) {
+    let first = tempfile::tempdir().unwrap();
+    let mine = Library::open(first.path()).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let theirs = Library::open(other.path()).unwrap();
+    let kicker = LibraryFile { tag: "Kicker".into(), file: "kicker".into(), source: THEIR_KICKER.as_bytes().to_vec(), build: None };
+    assert!(theirs.add(kicker, true, false).unwrap());
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert!(theirs.add(badge, false, false).unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let out = scratch.path().join("theirs.spcomponents");
+    write_share(&theirs, &["Badge".to_string(), "Kicker".to_string()], &out, "0.0.9").unwrap();
+
+    let typing = open(cx, "# One\n");
+    let (compile, _) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, mine.clone(), compile, opener, cx);
+    let yours = mine.source("Kicker").unwrap();
+    show_library(&typing, cx);
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, out.clone());
+    assert!(labels_within(&typing, cx, import_row_id("Badge")).iter().any(|label| label == "Not built"));
+    assert!(!shows(&typing, cx, replace_id("Badge")));
+    assert!(shows(&typing, cx, replace_id("Kicker")) && shows(&typing, cx, keep_id("Kicker")));
+
+    // Keep mine, as it starts.
+    click(&typing, cx, IMPORT_ADD_ID);
+    assert_eq!(mine.source("Kicker").unwrap(), yours);
+    assert!(!mine.is_imported("Kicker"));
+    assert!(mine.is_imported("Badge"));
+
+    // Replace.
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, out);
+    click(&typing, cx, replace_id("Kicker"));
+    click(&typing, cx, IMPORT_ADD_ID);
+    assert_eq!(mine.source("Kicker").unwrap(), THEIR_KICKER.as_bytes());
+    assert!(mine.is_imported("Kicker"));
+}
+
+#[gpui_kit::test]
+fn a_damaged_share_file_is_refused_in_one_sentence(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let typing = open(cx, "# One\n");
+    let (compile, _) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&typing, library.clone(), compile, opener, cx);
+    let before = library.entries();
+    let scratch = tempfile::tempdir().unwrap();
+    let text = scratch.path().join("words.spcomponents");
+    std::fs::write(&text, "Just some words.\n").unwrap();
+    show_library(&typing, cx);
+    click(&typing, cx, LIBRARY_IMPORT_ID);
+    answer_open(&typing, cx, text);
+    assert!(!shows(&typing, cx, IMPORT_DIALOG_ID));
+    assert_eq!(label_of(&typing, cx, LIBRARY_SAID_ID), Some(ShareError::NotAShare.to_string()));
+    assert_eq!(library.entries(), before);
+}
+
+/// A share file of someone else's Badge, in `folder`.
+fn badge_share(folder: &Path) -> PathBuf {
+    let other = tempfile::tempdir().unwrap();
+    let theirs = Library::open(other.path()).unwrap();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert!(theirs.add(badge, false, false).unwrap());
+    let out = folder.join("badge.spcomponents");
+    write_share(&theirs, &["Badge".to_string()], &out, "0.1.0").unwrap();
+    out
+}
+
+fn ask_to_open(typing: &Typing, cx: &mut TestAppContext) {
+    typing.with_window(cx, |window, cx| window.dispatch_action(Box::new(OpenPacked), cx));
+    typing.settle(cx);
+}
+
+#[gpui_kit::test]
+fn opening_a_share_file_from_the_open_dialog_imports(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let share = badge_share(scratch.path());
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+
+    // From the start screen: the import dialog, over the start screen, and no talk.
+    let places = tempfile::tempdir().unwrap();
+    let start = open_start(cx, places.path());
+    let (compile, calls) = compiler::fake_compiler();
+    let (opener, _, _) = recording_opener();
+    with_library(&start, library.clone(), compile.clone(), opener.clone(), cx);
+    let windows = cx.update(|cx| cx.windows().len());
+    let built = calls.load(Ordering::SeqCst);
+    ask_to_open(&start, cx);
+    answer_open(&start, cx, share.clone());
+    assert!(shows(&start, cx, IMPORT_DIALOG_ID));
+    assert!(cx.read(|cx| start.view.read(cx).document().is_none()), "no talk is opened");
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows);
+    click(&start, cx, IMPORT_ADD_ID);
+    assert!(library.is_imported("Badge"));
+    assert_eq!(calls.load(Ordering::SeqCst), built, "nothing is built");
+    library.remove("Badge").unwrap();
+
+    // From a talk's window: in that window, which keeps its talk.
+    let typing = open(cx, "# One\n");
+    with_library(&typing, library.clone(), compile, opener, cx);
+    let windows = cx.update(|cx| cx.windows().len());
+    ask_to_open(&typing, cx);
+    answer_open(&typing, cx, share);
+    assert!(shows(&typing, cx, IMPORT_DIALOG_ID));
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows);
+    assert_eq!(typing.source(cx), "# One\n");
+    click(&typing, cx, IMPORT_ADD_ID);
+    assert!(library.is_imported("Badge"));
+
+    // One that isn't a share file says so.
+    let text = scratch.path().join("words.spcomponents");
+    std::fs::write(&text, "Just some words.\n").unwrap();
+    ask_to_open(&typing, cx);
+    answer_open(&typing, cx, text);
+    assert!(!shows(&typing, cx, IMPORT_DIALOG_ID));
+    assert_eq!(typing.status(cx), Some(ShareError::NotAShare.to_string()));
+    assert_eq!(typing.source(cx), "# One\n");
 }

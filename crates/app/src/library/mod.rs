@@ -4,7 +4,9 @@
 
 pub mod comment;
 pub mod diff;
+pub mod import;
 pub mod opener;
+pub mod share;
 pub mod update;
 pub mod window;
 

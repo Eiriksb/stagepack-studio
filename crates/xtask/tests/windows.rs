@@ -148,6 +148,24 @@ fn the_file_type_keeps_stagepack() {
 }
 
 #[test]
+fn a_file_of_components_opens_in_the_app() {
+    let text = iss();
+    let lines = section(&text, "Registry");
+    let find = |subkey: &str| lines.iter().find(|l| l.contains(&format!("Subkey: \"{subkey}\";"))).unwrap_or_else(|| panic!("no registry line for {subkey}")).clone();
+    let default = find("Software\\Classes\\.spcomponents");
+    assert!(default.contains("ValueName: \"\"") && default.contains("ValueData: \"StagepackStudio.Components\"") && default.contains("Flags: uninsdeletevalue"), "{default}");
+    let with = find("Software\\Classes\\.spcomponents\\OpenWithProgids");
+    assert!(with.contains("ValueName: \"StagepackStudio.Components\"; ValueData: \"\"") && with.contains("Flags: uninsdeletevalue"), "{with}");
+    let command = find("Software\\Classes\\StagepackStudio.Components\\shell\\open\\command");
+    assert!(command.contains(r#"ValueData: """{app}\stagepack-studio.exe"" ""%1""""#) && command.contains("Flags: uninsdeletekey"), "{command}");
+    assert!(find("Software\\Classes\\StagepackStudio.Components\\DefaultIcon").contains("Flags: uninsdeletekey"));
+    // The extension's own key is never deleted whole.
+    for line in lines.iter().filter(|l| l.contains("Software\\Classes\\.spcomponents")) {
+        assert!(!line.contains("uninsdeletekey"), "{line}");
+    }
+}
+
+#[test]
 fn the_installer_ships_the_helper_and_the_bundle() {
     let text = iss();
     let files = section(&text, "Files");

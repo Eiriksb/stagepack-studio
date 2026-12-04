@@ -236,6 +236,8 @@ pub(super) fn read_after(talk: &Talk, source: String) -> Result<Talk, EditRefuse
 pub enum OpenProblem {
     /// One of Stagepack's Slidev talks, which this app can't show yet.
     SlidevTalk,
+    /// A file of components to share, which isn't a talk: it's offered to your library.
+    ComponentsFile,
     Other(String),
 }
 

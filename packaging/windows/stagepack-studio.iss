@@ -74,6 +74,13 @@ Root: HKCU; Subkey: "Software\Classes\.sptx\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Talk"; ValueType: string; ValueName: ""; ValueData: "Stagepack Studio talk"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Talk\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\icons\stagepack-studio.ico"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Talk\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\stagepack-studio.exe"" ""%1"""; Flags: uninsdeletekey
+; A file of components to share (.spcomponents) opens with Stagepack Studio too. No other program has a use for
+; the extension, so there is no earlier default to keep; ours goes when uninstalling.
+Root: HKCU; Subkey: "Software\Classes\.spcomponents"; ValueType: string; ValueName: ""; ValueData: "StagepackStudio.Components"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.spcomponents\OpenWithProgids"; ValueType: string; ValueName: "StagepackStudio.Components"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Components"; ValueType: string; ValueName: ""; ValueData: "Stagepack Studio components"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Components\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\icons\stagepack-studio.ico"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\StagepackStudio.Components\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\stagepack-studio.exe"" ""%1"""; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\stagepack-studio.exe"; Description: "{cm:LaunchProgram,Stagepack Studio}"; Flags: postinstall nowait skipifsilent

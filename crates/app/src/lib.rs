@@ -67,8 +67,9 @@ pub fn run_main() {
         crate::model_view::wait_closed();
         std::process::exit(status);
     }
-    // `stagepack-studio <folder or .sptx file>` opens that talk; with no argument, the start
-    // screen.
+    // `stagepack-studio <folder or .sptx file>` opens that talk; `stagepack-studio <file>.spcomponents`
+    // offers that file's components to your library, over the start screen; with no argument,
+    // the start screen.
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let recovery = recovery::Recovery::default_root().map(recovery::Recovery::new);
     if let Some(recovery) = recovery.clone() {

@@ -302,6 +302,10 @@ pub fn open_talk_window(path: PathBuf, recovery: Option<Recovery>, cx: &mut App)
 /// [`open_talk_window`], with add-ons and your library looked for in `app_folder`.
 fn open_talk_window_with(path: PathBuf, recovery: Option<Recovery>, app_folder: Option<PathBuf>, cx: &mut App) -> Result<()> {
     let path = std::path::absolute(&path).unwrap_or(path);
+    // A file of components isn't a talk: its components are offered over the start screen.
+    if crate::library::share::is_share_file(&path) && !path.is_dir() {
+        return starting::open_start_window_offering(path, recovery, app_folder, cx);
+    }
     let options = WorkspaceView::window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
@@ -639,6 +643,13 @@ impl WorkspaceView {
                     view.stagepack_offer = None;
                     view.import_slidev_talk(path, window, cx);
                 }
+                view
+            }
+            Err(OpenProblem::ComponentsFile) => {
+                // Offered once the window is up, over an empty one.
+                let mut view = Self::build(None, None, window, cx);
+                view.app_folder = app_folder;
+                cx.defer_in(window, move |view, window, cx| view.open_share_file(path, window, cx));
                 view
             }
             Err(OpenProblem::Other(_)) => {
@@ -1787,7 +1798,11 @@ impl WorkspaceView {
                 _ => return,
             };
             this.update_in(cx, |this, window, cx| {
-                if this.shows_start_screen() {
+                // A file of components is offered to your library in this window, with its talk
+                // or start screen left as they are.
+                if crate::library::share::is_share_file(&path) && !path.is_dir() {
+                    this.open_share_file(path, window, cx);
+                } else if this.shows_start_screen() {
                     this.open_here(path, window, cx);
                 } else if let Err(error) = open_talk_window_with(path, this.recovery.clone(), this.app_folder.clone(), cx) {
                     this.say(format!("Could not open a window for that talk: {error}"), cx);
@@ -1932,6 +1947,31 @@ impl WorkspaceView {
         crate::library::window::open(&view, self.opener.clone(), window, cx);
     }
 
+    /// The folder a share file of components is first suggested in: the Documents folder.
+    pub(crate) fn share_folder(&self) -> PathBuf {
+        self.documents
+            .clone()
+            .or_else(|| dirs::document_dir().filter(|folder| folder.is_dir()))
+            .or_else(|| dirs::home_dir().filter(|folder| folder.is_dir()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// Reads the file of components at `path` off the window's thread, and offers what's in it to
+    /// your library, opening the library first if it isn't; or says, in one sentence, why not.
+    pub(crate) fn open_share_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_library(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx.background_spawn(async move { crate::library::share::read_share(&path) }).await;
+            this.update_in(cx, |this, window, cx| match read {
+                Ok(share) => crate::library::import::open(&cx.entity(), share, window, cx),
+                Err(refused) if this.shows_start_screen() => this.say_on_start(refused.to_string(), false, cx),
+                Err(refused) => this.say(refused.to_string(), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Exports the talk to Slidev through the Slidev add-on, as a file Stagepack opens. Without
     /// the add-on, it says where to install it.
     fn export_slidev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1975,8 +2015,12 @@ impl WorkspaceView {
     }
 }
 
-/// Reads the talk at `path`, a folder or a packed file.
+/// Reads the talk at `path`, a folder or a packed file. A file of components to share isn't
+/// read as one: it's said to be what it is, for its components to be offered to your library.
 fn read_talk(path: &Path, fonts: Fonts) -> Result<Document, OpenProblem> {
+    if crate::library::share::is_share_file(path) && !path.is_dir() {
+        return Err(OpenProblem::ComponentsFile);
+    }
     if path.is_dir() {
         Document::open(path, fonts).map_err(OpenProblem::Other)
     } else {

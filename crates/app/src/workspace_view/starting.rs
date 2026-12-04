@@ -6,6 +6,24 @@ use slides_engine::PackError;
 
 use super::*;
 
+/// Opens a start window, with your library from `app_folder`, and offers the components in the
+/// share file at `share` to it.
+pub(super) fn open_start_window_offering(share: PathBuf, recovery: Option<Recovery>, app_folder: Option<PathBuf>, cx: &mut App) -> Result<()> {
+    let options = WorkspaceView::window_options(cx);
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = WorkspaceView::for_start(recovery, window, cx);
+            view.set_app_folder(app_folder, cx);
+            view.open_library(cx);
+            // Once the window is up, as the dialog opens over it.
+            cx.defer_in(window, move |view, window, cx| view.open_share_file(share, window, cx));
+            view
+        })
+    })?;
+    cx.activate(true);
+    Ok(())
+}
+
 /// Opens a window with no talk, showing the start screen. It lists the new presentations kept in
 /// `recovery` that weren't saved last time, if there's one, and keeps the working copies of
 /// whatever is made or opened from it there.
@@ -234,6 +252,7 @@ impl WorkspaceView {
                     self.say(SLIDEV_TALK, cx);
                 }
             }
+            Err(OpenProblem::ComponentsFile) => self.open_share_file(path, window, cx),
             Err(OpenProblem::Other(_)) => self.say_on_start(start_problem(&path), false, cx),
         }
     }

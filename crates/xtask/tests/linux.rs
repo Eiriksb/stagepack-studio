@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 use xtask::stage::repo_root;
 
 const TYPE: &str = "application/vnd.stagepack.talk";
+/// The type of a file of components to share.
+const COMPONENTS_TYPE: &str = "application/vnd.stagepack.components";
 
 fn staged() -> &'static Path {
     static STAGED: OnceLock<PathBuf> = OnceLock::new();
@@ -164,7 +166,7 @@ fn install_in(s: Scratch, spaced: bool) {
     let exec = app.join("stagepack-studio");
     let expected = if spaced { format!("Exec=\"{}\" %f\n", exec.display()) } else { format!("Exec={} %f\n", exec.display()) };
     assert!(entry.contains(&expected), "{entry}");
-    for line in ["MimeType=application/vnd.stagepack.talk;application/x-stagepack;", "Icon=stagepack-studio", "Categories=Office;Presentation;", "Terminal=false"] {
+    for line in ["MimeType=application/vnd.stagepack.talk;application/x-stagepack;application/vnd.stagepack.components;", "Icon=stagepack-studio", "Categories=Office;Presentation;", "Terminal=false"] {
         assert!(entry.lines().any(|l| l == line), "{line} is missing from\n{entry}");
     }
     let valid = Command::new("desktop-file-validate").arg(&desktop).output().unwrap();
@@ -184,6 +186,11 @@ fn install_in(s: Scratch, spaced: bool) {
         let talk = s.root.join("a talk.sptx");
         std::fs::write(&talk, b"PK\x03\x04 not really a zip").unwrap();
         assert_eq!(s.xdg_mime(&["query", "filetype", talk.to_str().unwrap()]), TYPE);
+        // A file of components opens in the app too.
+        assert_eq!(s.xdg_mime(&["query", "default", COMPONENTS_TYPE]), "stagepack-studio.desktop");
+        let shared = s.root.join("some components.spcomponents");
+        std::fs::write(&shared, b"PK\x03\x04 not really a zip").unwrap();
+        assert_eq!(s.xdg_mime(&["query", "filetype", shared.to_str().unwrap()]), COMPONENTS_TYPE);
     }
 
     // The link runs the program, with no Rust around and nothing but the scratch home.

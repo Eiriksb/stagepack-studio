@@ -7,8 +7,9 @@ NL='
 '
 TYPE=application/vnd.stagepack.talk
 # The types a .sptx can be taken for: ours, and the one Stagepack (the neighbour app) registers for the
-# same files. Our entry opens both and becomes the default for both.
-TYPES="$TYPE application/x-stagepack"
+# same files; and the type of a file of components (.spcomponents). Our entry opens all three and
+# becomes the default for each.
+TYPES="$TYPE application/x-stagepack application/vnd.stagepack.components"
 ENTRY=stagepack-studio.desktop
 MARK=X-Stagepack-Studio=1
 

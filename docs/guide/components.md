@@ -528,6 +528,56 @@ The function goes on to draw the number and the plus, shown under [Placing thing
 
 Every component this app builds is marked interface version 3, interactive or not, as it can use the text styles and named colours above. An older app shows *built by a newer version of this app* for it, until it is built again there. Components built by older apps keep working here.
 
+## Your library
+
+Components you want in more than one talk can live in your library. It is a folder in the app's data folder, `library`: on Linux `~/.local/share/stagepack-studio/library`, and on Windows `%APPDATA%\stagepack-studio\library`. It is laid out as a talk is, with each source in `components` and what's built of it in `build`, and beside them `library.json`, which says which library it is and which of its components came from someone else. The first time the app opens it, it puts the starter set in it: `Kicker`, `Chip`, `Card` and `Steps`. One you remove doesn't come back, and a starter is never written over a file of yours.
+
+**File ▸ Components…** lists your library: each component's tag, the first `///` line above its `#[component]`, and whether it's *Built*, *Needs building*, *Out of date* or *From someone else, not built*. Each row has:
+
+- **Open file**, which opens its source in the program your computer opens `.rs` files with. If the system says no program opened it, the window says *No program opened chip.rs. It's at* and where it is, so you can open it yourself.
+- **Build**, while it isn't built from its source as it is.
+- **Remove**, which asks *Remove Chip from your library? Talks that use it keep their own copy.*
+
+### Building in the library
+
+The app builds your library's components itself, unlike a talk's: when it opens the library, and again a moment after you save a change to one of its files. Those are your own code. A component that came from someone else, from a share file or added from a talk that isn't set to *Always build this folder*, is never built on its own. Its *Build* asks first, *Badge came from someone else. Build its code on this computer?*, and once it's built here it counts as yours. If this copy of the app has no compiler, nothing is built, and each component shows as needing building.
+
+### Putting one on a slide
+
+The Insert tab's list of components shows your library under *Your library*, after the talk's own. A component of your library whose name the talk has already isn't listed there: the talk's own is the one used. One that isn't built from its source as it is says *Build it in Components… first.*, and can't be put on a slide until it is.
+
+Putting one on a slide gives the talk its own copy: its source in the talk's `components` folder and its build in `build`, saved with the talk. The talk's build index notes which library it came from, its name there, and which source was copied. The talk keeps that copy, so it draws the same on any computer, with or without your library, and changing the library never changes the talk by itself.
+
+### Update
+
+When the component in your library has changed since the talk's copy was made, the copy's form says *Your library has a newer Kicker.*, with two buttons:
+
+- **Show changes** shows the two sources line by line, `-` before a line only the talk's copy has and `+` before one only your library's has.
+- **Update** puts your library's in place of the talk's copy, as one edit that Undo takes back. If the talk's copy was changed since it was copied, the form says *This talk's copy was changed since it was copied.*, and Update first asks *Replace this talk's changes to Kicker with your library's?*. While your library's isn't built from its source as it is, the form says *Build it in Components… first.*, and Update is off.
+
+This is only offered for a copy made from your own library. A talk made on someone else's computer never offers it, even when your library has a component of the same name.
+
+### Add to my library
+
+The form of a component of the talk's own, one not copied from your library, has **Add to my library**. If your library has a component of that name, it asks *Your library already has a Chip.*, with *Replace* and *Keep the library's*. The component is added as your own, and built, if the talk is a folder with *Always build this folder* on. Otherwise it counts as someone else's until you build it in Components….
+
+### Sharing components
+
+**Export…** in Components… puts a tick on every row. Take the tick off any you don't want to share, then choose **Export**, and the app asks where to save the file, suggesting `components.spcomponents`. The file holds each component's source, its build if it's built from that source, and which version of the app wrote it.
+
+To add someone's components to your library, open their file: with **Open share file…** in Components…, with *Open talk file…* (Ctrl+O), or from your file manager, as installing the app sets `.spcomponents` files to open in it. The app shows each component in the file with its comment and *Built by version 0.1.0* or *Not built*. For each name your library has already, you choose *Replace* or *Keep mine*, and *Keep mine* is chosen to start with. Nothing is added until you choose **Add to my library**, and *Cancel* adds nothing.
+
+Everything added from a file counts as someone else's, so none of it is built on its own. A build that came in the file runs in the sandbox as any build does, so a component that came built can be put on a slide at once. It shows as *From someone else, not built* until you build it on this computer.
+
+A file of components comes from someone else, so the app checks it before reading anything from it. It is refused, in one sentence, if:
+
+- it isn't a zip holding a list of components: *This file isn't a file of components.*;
+- it holds anything but those components' sources, their builds and an index of the builds, a name that isn't plain, a source that isn't the component it's listed as, or a part that can't be read: *This file of components is damaged.*;
+- it's over 64 MiB, holds more than 64 components, a source over 1 MiB, a build over 4 MiB, or more than 128 MiB unpacked: *This file of components is too large.*;
+- a later version of the app wrote it in a newer format: *This file of components was made by a newer version of the app.*
+
+A build in the file that wasn't made from the source beside it is left out, and that component needs building.
+
 ## What a component can't do, and why
 
 A talk is shared like any other file, so a component is held to some limits. They keep a talk you open from reaching anything else on your computer.

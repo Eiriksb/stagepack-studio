@@ -1,14 +1,20 @@
 //! *Components…*: your library, one row per component with its comment and its state, and on
-//! each a way to open its file, to build it and to take it out of the library.
+//! each a way to open its file, to build it and to take it out of the library; and below them,
+//! *Export…* to write those ticked into one share file, and *Open share file…* to add another's.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use slides_engine::{COMPONENTS_FOLDER, ComponentState};
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
 use super::LibraryEntry;
 use super::opener::Opener;
+use super::share::{read_share, write_share};
 use crate::workspace_view::{self, WorkspaceView};
 
 pub const LIBRARY_WINDOW_ID: &str = "library-window";
@@ -22,6 +28,25 @@ pub const LIBRARY_ASKED_ID: &str = "library-asked";
 pub const LIBRARY_YES_ID: &str = "library-yes";
 /// The question's *Cancel*.
 pub const LIBRARY_NO_ID: &str = "library-no";
+/// *Export…*, which ticks every row.
+pub const LIBRARY_EXPORT_ID: &str = "library-export";
+/// *Export*, which asks where to write the rows ticked.
+pub const LIBRARY_EXPORT_GO_ID: &str = "library-export-go";
+/// *Cancel*, which takes the ticks away.
+pub const LIBRARY_EXPORT_CANCEL_ID: &str = "library-export-cancel";
+/// *Open share file…*.
+pub const LIBRARY_IMPORT_ID: &str = "library-import";
+/// The name the Save dialog suggests for a share file.
+pub const SHARE_FILE_NAME: &str = "components.spcomponents";
+/// What *Export* says with nothing ticked.
+pub const NOTHING_TICKED: &str = "Tick the components to export.";
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The id of the tick on the row of the component `tag`, while exporting.
+pub fn tick_id(tag: &str) -> SharedString {
+    format!("library-tick-{tag}").into()
+}
 
 /// The id of the row of the component `tag`.
 pub fn row_id(tag: &str) -> SharedString {
@@ -90,6 +115,10 @@ pub struct LibraryWindow {
     opener: Opener,
     asking: Option<Asking>,
     said: Option<SharedString>,
+    /// Whether what's said is that something went as asked, rather than a problem.
+    said_well: bool,
+    /// While exporting, the tags ticked.
+    ticked: Option<BTreeSet<String>>,
     _observing: Option<Subscription>,
 }
 
@@ -169,6 +198,103 @@ impl LibraryWindow {
 
     fn say(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.said = Some(said.into());
+        self.said_well = false;
+        cx.notify();
+    }
+
+    /// Says that something went as asked.
+    fn tell(&mut self, said: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.said = Some(said.into());
+        self.said_well = true;
+        cx.notify();
+    }
+
+    /// Ticks every row, for *Export*.
+    fn start_export(&mut self, cx: &mut Context<Self>) {
+        let entries = self.view.upgrade().map(|view| view.read(cx).library_entries(cx).to_vec()).unwrap_or_default();
+        self.said = None;
+        self.ticked = Some(entries.into_iter().map(|entry| entry.tag).collect());
+        cx.notify();
+    }
+
+    fn tick(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if let Some(ticked) = &mut self.ticked
+            && !ticked.remove(tag)
+        {
+            ticked.insert(tag.to_string());
+        }
+        cx.notify();
+    }
+
+    fn stop_export(&mut self, cx: &mut Context<Self>) {
+        self.ticked = None;
+        cx.notify();
+    }
+
+    /// Asks where to write the components ticked, then writes them there off the window's
+    /// thread, as one share file.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ticked), Some(view), Some(library)) = (self.ticked.clone(), self.view.upgrade(), self.library(cx)) else {
+            return;
+        };
+        // In the order they're listed.
+        let tags: Vec<String> = view.read(cx).library_entries(cx).iter().map(|entry| entry.tag.clone()).filter(|tag| ticked.contains(tag)).collect();
+        if tags.is_empty() {
+            return self.say(NOTHING_TICKED, cx);
+        }
+        self.said = None;
+        let folder = view.read(cx).share_folder();
+        let library = super::Library::clone(&library);
+        let chosen = cx.prompt_for_new_path(&folder, Some(SHARE_FILE_NAME));
+        cx.spawn_in(window, async move |this, cx| {
+            let out: PathBuf = match chosen.await {
+                Ok(Ok(Some(out))) => out,
+                Ok(Err(error)) => {
+                    let problem = format!("Could not show the Save dialog: {error}");
+                    this.update(cx, |this, cx| this.say(problem, cx)).ok();
+                    return;
+                }
+                _ => return,
+            };
+            let name = out.file_name().map_or_else(|| out.display().to_string(), |name| name.to_string_lossy().into_owned());
+            let written = cx.background_spawn(async move { write_share(&library, &tags, &out, APP_VERSION) }).await;
+            this.update(cx, |this, cx| match written {
+                Ok(()) => {
+                    this.ticked = None;
+                    this.tell(format!("Exported {name}."), cx);
+                }
+                Err(error) => this.say(format!("{name} couldn't be written: {error}."), cx),
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Asks which share file to open, reads it off the window's thread, and offers what's in it.
+    fn ask_for_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.said = None;
+        let view = self.view.clone();
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match chosen.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                Ok(Err(error)) => {
+                    let problem = format!("Could not show the Open dialog: {error}");
+                    this.update(cx, |this, cx| this.say(problem, cx)).ok();
+                    return;
+                }
+                _ => return,
+            };
+            let read = cx.background_spawn(async move { read_share(&path) }).await;
+            this.update_in(cx, |this, window, cx| match (read, view.upgrade()) {
+                (Ok(share), Some(view)) => super::import::open(&view, share, window, cx),
+                (Err(refused), _) => this.say(refused.to_string(), cx),
+                (Ok(_), None) => {}
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -186,10 +312,17 @@ impl Render for LibraryWindow {
         let danger = cx.theme().danger;
         let border = cx.theme().border;
         let asking = self.asking.clone();
+        let ticked = self.ticked.clone();
         let rows = entries.into_iter().map(|entry| {
             let tag = entry.tag.clone();
             let up_to_date = entry.state == ComponentState::UpToDate && !entry.imported;
-            let (opened, built, removed) = (entry.clone(), entry.clone(), entry.clone());
+            let (opened, built, removed, ticking) = (entry.clone(), entry.clone(), entry.clone(), tag.clone());
+            let tick = ticked.as_ref().map(|ticked| {
+                Checkbox::new(tick_id(&tag))
+                    .checked(ticked.contains(&tag))
+                    .accessibility_label(SharedString::from(format!("Export {tag}")))
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| this.tick(&ticking, cx)))
+            });
             h_flex()
                 .id(row_id(&tag))
                 .test_support()
@@ -201,9 +334,11 @@ impl Render for LibraryWindow {
                 .justify_between()
                 .child(
                     v_flex()
+                        .flex_1()
                         .gap_1()
                         .min_w_0()
-                        .child(said(format!("library-tag-{tag}"), tag.clone()))
+                        // The tick beside the name, at the top of the row, while exporting.
+                        .child(h_flex().gap_2().when_some(tick, |this, tick| this.child(tick)).child(said(format!("library-tag-{tag}"), tag.clone())))
                         .when_some(entry.comment.clone(), |this, comment| {
                             this.child(div().text_sm().text_color(muted).child(said(format!("library-comment-{tag}"), comment)))
                         })
@@ -238,6 +373,20 @@ impl Render for LibraryWindow {
                 )
         });
         let listed = div().id("library-rows").max_h(px(420.)).overflow_y_scroll().child(v_flex().children(rows));
+        let sharing = if ticked.is_some() {
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(Button::new(LIBRARY_EXPORT_CANCEL_ID).small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.stop_export(cx))))
+                .child(Button::new(LIBRARY_EXPORT_GO_ID).small().primary().label("Export").on_click(cx.listener(|this, _, window, cx| this.export(window, cx))))
+        } else {
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(Button::new(LIBRARY_IMPORT_ID).small().ghost().label("Open share file…").on_click(cx.listener(|this, _, window, cx| this.ask_for_share(window, cx))))
+                .child(Button::new(LIBRARY_EXPORT_ID).small().label("Export…").on_click(cx.listener(|this, _, _, cx| this.start_export(cx))))
+        };
+        let said_color = if self.said_well { muted } else { danger };
         v_flex()
             .id(LIBRARY_WINDOW_ID)
             .test_support()
@@ -245,7 +394,7 @@ impl Render for LibraryWindow {
             .map(|this| match problem {
                 // Nothing in a library that can't be read is offered.
                 Some(problem) => this.child(div().text_color(danger).child(said(LIBRARY_PROBLEM_ID, problem))),
-                None => this.child(listed),
+                None => this.child(listed).child(sharing),
             })
             .when_some(asking, |this, asking| {
                 let (asked, yes) = match &asking {
@@ -262,7 +411,7 @@ impl Render for LibraryWindow {
                     ),
                 )
             })
-            .when_some(self.said.clone(), |this, said_now| this.child(div().text_sm().text_color(danger).child(said(LIBRARY_SAID_ID, said_now))))
+            .when_some(self.said.clone(), |this, said_now| this.child(div().text_sm().text_color(said_color).child(said(LIBRARY_SAID_ID, said_now))))
     }
 }
 
@@ -285,6 +434,8 @@ pub fn open(view: &Entity<WorkspaceView>, opener: Opener, window: &mut Window, c
         opener,
         asking: None,
         said: None,
+        said_well: false,
+        ticked: None,
         // What it lists is drawn again whenever the window's view hears the library changed.
         _observing: Some(cx.observe(&watched, |_, _, cx| cx.notify())),
     });

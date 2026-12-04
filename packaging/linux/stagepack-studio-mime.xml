@@ -8,4 +8,10 @@
     <icon name="application-vnd.stagepack.talk"/>
     <generic-icon name="x-office-presentation"/>
   </mime-type>
+  <mime-type type="application/vnd.stagepack.components">
+    <comment>Stagepack Studio components</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.spcomponents"/>
+    <generic-icon name="package-x-generic"/>
+  </mime-type>
 </mime-info>
