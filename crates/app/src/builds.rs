@@ -69,13 +69,36 @@ fn scan(folder: &Path) -> (Rc<dyn TalkFiles>, Vec<ComponentInfo>) {
 /// Each one that compiles is written to `build/<file>.wasm`, then entered in the index, which
 /// keeps its other entries.
 pub fn build_components(folder: &Path, compile: &Compile) -> BuildOutcome {
+    build_where(folder, compile, |info| info.state != ComponentState::UpToDate, |_| true)
+}
+
+/// [`build_components`], for only the components whose tags are in `tags`.
+pub fn build_these(folder: &Path, compile: &Compile, tags: &[String]) -> BuildOutcome {
+    build_where(
+        folder,
+        compile,
+        |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
+        |_| true,
+    )
+}
+
+/// Builds each component in `folder` that `wanted`, up to date or not. Each one's source is
+/// read, then `may_compile` asked with its tag, and only then is it compiled: so a source
+/// written after a check made before the read is never compiled unasked.
+pub(crate) fn build_where(
+    folder: &Path,
+    compile: &Compile,
+    wanted: impl Fn(&ComponentInfo) -> bool,
+    may_compile: impl Fn(&str) -> bool,
+) -> BuildOutcome {
     let (files, infos) = scan(folder);
     let mut outcome = BuildOutcome::default();
     for info in infos {
-        if info.state == ComponentState::UpToDate {
+        if !wanted(&info) {
             continue;
         }
-        // Only sources come with a state other than up to date.
+        // Only sources come with a state other than up to date, and a build alone has no
+        // source to build from.
         let Some(stem) = info
             .file
             .strip_prefix(&format!("{COMPONENTS_FOLDER}/"))
@@ -83,7 +106,7 @@ pub fn build_components(folder: &Path, compile: &Compile) -> BuildOutcome {
         else {
             continue;
         };
-        match build_one(folder, &*files, &info, stem, compile) {
+        match build_one(folder, &*files, &info, stem, compile, &may_compile) {
             Ok(true) => outcome.built.push(info.tag),
             Ok(false) => {}
             Err(problems) => outcome.problems.extend(problems),
@@ -105,13 +128,15 @@ fn source_too_large(file: &str) -> Vec<Diagnostic> {
 }
 
 /// Builds the component `info`, from `components/<stem>.rs`. Returns whether it was built: a
-/// source that changed into something else since the scan is left for the next one.
+/// source that changed into something else since the scan is left for the next one, as is one
+/// `may_compile` refuses.
 fn build_one(
     folder: &Path,
     files: &dyn TalkFiles,
     info: &ComponentInfo,
     stem: &str,
     compile: &Compile,
+    may_compile: &dyn Fn(&str) -> bool,
 ) -> Result<bool, Vec<Diagnostic>> {
     let file = info.file.as_str();
     let too_large = || source_too_large(file);
@@ -136,6 +161,9 @@ fn build_one(
         None => {
             return Err(check_source(file, source).err().unwrap_or_else(|| problem(file, "No component was found in it")));
         }
+    }
+    if !may_compile(&info.tag) {
+        return Ok(false);
     }
     let module = compile(file, source)?;
     if module.len() > MAX_MODULE_BYTES {

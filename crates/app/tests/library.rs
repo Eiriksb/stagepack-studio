@@ -1,9 +1,23 @@
 //! Your library of components: its folder, its id, the starter set, and what's added to it.
 
-use std::path::Path;
+#[path = "support/compiler.rs"]
+mod compiler;
+#[path = "support/typing.rs"]
+mod typing;
 
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use gpui_kit::TestAppContext;
 use slides_engine::ComponentState;
-use stagepack_studio::library::{component_comment, Library, LibraryFile, LibraryProblem};
+use stagepack_studio::library::{
+    LIBRARY_FOLDER, Library, LibraryFile, LibraryProblem, LibraryWatch, build_imported, build_library, component_comment,
+};
+use stagepack_studio::workspace_view::{self, WorkspaceView};
+
+use compiler::fake_compiler;
 
 const BADGE: &str = "use toolkit::prelude::*;\n\n/// A badge.\n#[component]\nfn Badge(children: Children) -> Element {\n    Element::from(children)\n}\n";
 const OTHER_CHIP: &str = "use toolkit::prelude::*;\n\n/// Someone else's chip.\n#[component]\nfn Chip(children: Children) -> Element {\n    Element::from(children)\n}\n";
@@ -175,4 +189,243 @@ fn someone_elses_component_stays_marked_when_its_build_cant_be_written() {
     assert!(library.entry("Badge").is_some(), "its source was written before the build failed");
     assert!(library.is_imported("Badge"));
     assert!(library.entry("Badge").unwrap().imported);
+}
+
+fn sorted(mut tags: Vec<String>) -> Vec<String> {
+    tags.sort();
+    tags
+}
+
+#[test]
+fn the_library_builds_its_own_and_not_imports() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert!(library.add(badge, false, true).unwrap());
+    let (compile, calls) = fake_compiler();
+
+    let outcome = build_library(&library, &compile);
+    assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+    assert_eq!(sorted(outcome.built), ["Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(library.entry("Badge").unwrap().state, ComponentState::NeedsBuilding);
+    assert!(library.entry("Badge").unwrap().imported);
+    // Built, they aren't built again, and Badge still waits to be asked.
+    assert!(build_library(&library, &compile).built.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+    let outcome = build_imported(&library, &compile, "Badge");
+    assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+    assert_eq!(outcome.built, ["Badge"]);
+    let entry = library.entry("Badge").unwrap();
+    assert_eq!(entry.state, ComponentState::UpToDate);
+    assert!(!entry.imported);
+    assert!(!library.is_imported("Badge"));
+}
+
+#[test]
+fn someone_elses_build_is_made_again_on_this_computer_when_asked() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let theirs = b"\0asm from someone else".to_vec();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: Some(theirs.clone()) };
+    assert!(library.add(badge, false, true).unwrap());
+    assert_eq!(library.entry("Badge").unwrap().state, ComponentState::UpToDate);
+    let (compile, calls) = fake_compiler();
+    assert_eq!(build_imported(&library, &compile, "Badge").built, ["Badge"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_ne!(library.build("Badge").unwrap(), theirs);
+    assert!(!library.is_imported("Badge"));
+}
+
+#[test]
+fn a_failed_build_is_a_problem_and_the_rest_build() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let kicker = root.path().join("components/kicker.rs");
+    let mut source = std::fs::read_to_string(&kicker).unwrap();
+    source.push_str("// broken\n");
+    std::fs::write(&kicker, source).unwrap();
+    let (compile, _) = fake_compiler();
+    let outcome = build_library(&library, &compile);
+    assert_eq!(sorted(outcome.built), ["Card", "Chip", "Steps"]);
+    assert_eq!(outcome.problems.len(), 1, "{:?}", outcome.problems);
+    assert_eq!(outcome.problems[0].file, "components/kicker.rs");
+    assert_eq!(library.entry("Kicker").unwrap().state, ComponentState::NeedsBuilding);
+}
+
+#[test]
+fn a_library_json_unreadable_after_opening_builds_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert!(library.add(badge, false, true).unwrap());
+    let path = root.path().join("library.json");
+    std::fs::write(&path, "{").unwrap();
+    let (compile, calls) = fake_compiler();
+    let outcome = build_library(&library, &compile);
+    assert!(outcome.built.is_empty(), "{:?}", outcome.built);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.problems.len(), 1, "{:?}", outcome.problems);
+    assert_eq!(outcome.problems[0].message, LibraryProblem::Unreadable(path.clone()).to_string());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+}
+
+#[test]
+#[ignore = "needs the compiler bundle"]
+fn a_change_in_the_library_builds_it_again() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Rc::new(Library::open(root.path()).unwrap());
+    let compile = stagepack_studio::builds::bundled_compiler().expect("STUDIO_BUNDLE names a bundle");
+    let outcome = build_library(&library, &compile);
+    assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+    assert!(library.entries().iter().all(|entry| entry.state == ComponentState::UpToDate));
+
+    let (changed, changes) = std::sync::mpsc::channel();
+    let _watch = LibraryWatch::start(library.clone(), move || {
+        changed.send(()).ok();
+    })
+    .expect("the library is watched");
+    let kicker = root.path().join("components/kicker.rs");
+    let source = std::fs::read_to_string(&kicker).unwrap().replacen("///", "/// A new first line.\n///", 1);
+    std::fs::write(&kicker, &source).unwrap();
+    let hash = slides_components::source_hash(source.as_bytes());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    changes.recv_timeout(Duration::from_secs(10)).expect("the change is seen");
+    loop {
+        std::thread::sleep(workspace_view::RELOAD_DELAY);
+        while changes.try_recv().is_ok() {}
+        build_library(&library, &compile);
+        let entry = library.entry("Kicker").unwrap();
+        if entry.state == ComponentState::UpToDate && entry.source_hash == hash {
+            assert_eq!(entry.comment.as_deref(), Some("A new first line."));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{entry:?}");
+    }
+}
+
+/// A window on a talk, made for a test: not watching anything, and with the app folder `app`.
+fn window(cx: &mut TestAppContext, app: &Path) -> typing::Typing {
+    let typing = typing::open(cx, "# One\n");
+    let app = app.to_path_buf();
+    cx.update(|cx| {
+        typing.view.update(cx, |view, cx| {
+            view.set_no_watching_for_test();
+            view.set_app_folder_for_test(app, cx);
+        })
+    });
+    typing
+}
+
+fn entries_shown(typing: &typing::Typing, cx: &TestAppContext) -> Vec<(String, ComponentState)> {
+    cx.read(|cx| typing.view.read(cx).library_entries(cx).iter().map(|entry| (entry.tag.clone(), entry.state)).collect())
+}
+
+#[gpui_kit::test]
+fn with_no_compiler_the_starters_wait(cx: &mut TestAppContext) {
+    let app = tempfile::tempdir().unwrap();
+    let typing = window(cx, app.path());
+    cx.update(|cx| {
+        typing.view.update(cx, |view, cx| {
+            view.set_no_compiler_for_test();
+            view.open_library(cx);
+        })
+    });
+    typing.settle(cx);
+    let root = cx.read(|cx| typing.view.read(cx).library(cx).expect("a library").root().to_path_buf());
+    assert_eq!(root, app.path().join(LIBRARY_FOLDER));
+    let shown = entries_shown(&typing, cx);
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert!(shown.iter().all(|(_, state)| *state == ComponentState::NeedsBuilding), "{shown:?}");
+    cx.read(|cx| {
+        let view = typing.view.read(cx);
+        assert!(view.library_build_problems(cx).is_empty());
+        assert_eq!(view.library_problem(cx), None);
+    });
+}
+
+#[gpui_kit::test]
+fn every_window_shares_the_library_and_sees_it_built(cx: &mut TestAppContext) {
+    let app = tempfile::tempdir().unwrap();
+    let first = window(cx, app.path());
+    let (compile, calls) = fake_compiler();
+    cx.update(|cx| {
+        first.view.update(cx, |view, cx| {
+            view.set_compile_for_test(compile.clone());
+            view.open_library(cx);
+        })
+    });
+    first.settle(cx);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert!(entries_shown(&first, cx).iter().all(|(_, state)| *state == ComponentState::UpToDate));
+
+    // A second window opens none of its own.
+    let second = window(cx, &app.path().join("elsewhere"));
+    cx.update(|cx| second.view.update(cx, |view, cx| view.open_library(cx)));
+    second.settle(cx);
+    cx.read(|cx| {
+        let one = first.view.read(cx).library(cx).unwrap();
+        let other = second.view.read(cx).library(cx).unwrap();
+        assert!(Rc::ptr_eq(&one, &other));
+    });
+    assert!(!app.path().join("elsewhere").exists());
+
+    // A change in it, once quiet, is built, and both windows see it.
+    let kicker = app.path().join(LIBRARY_FOLDER).join("components/kicker.rs");
+    let source = std::fs::read_to_string(&kicker).unwrap().replacen("///", "/// Changed.\n///", 1);
+    std::fs::write(&kicker, &source).unwrap();
+    cx.update(workspace_view::library_changed_soon);
+    cx.executor().advance_clock(workspace_view::RELOAD_DELAY);
+    first.settle(cx);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    for typing in [&first, &second] {
+        let entry = cx.read(|cx| typing.view.read(cx).library_entries(cx).iter().find(|entry| entry.tag == "Kicker").cloned().unwrap());
+        assert_eq!(entry.state, ComponentState::UpToDate);
+        assert_eq!(entry.source_hash, slides_components::source_hash(source.as_bytes()));
+        assert_eq!(entry.comment.as_deref(), Some("Changed."));
+    }
+}
+
+#[gpui_kit::test]
+fn a_library_that_cant_be_read_is_not_opened_and_says_why(cx: &mut TestAppContext) {
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join(LIBRARY_FOLDER).join("library.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    let typing = window(cx, app.path());
+    let (compile, calls) = fake_compiler();
+    cx.update(|cx| {
+        typing.view.update(cx, |view, cx| {
+            view.set_compile_for_test(compile);
+            view.open_library(cx);
+        })
+    });
+    typing.settle(cx);
+    cx.read(|cx| {
+        let view = typing.view.read(cx);
+        assert!(view.library(cx).is_none());
+        assert!(view.library_entries(cx).is_empty());
+        assert_eq!(view.library_problem(cx), Some(LibraryProblem::Unreadable(path.clone()).to_string()));
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+}
+
+#[gpui_kit::test]
+fn a_library_given_for_a_test_is_built_with_the_windows_compiler(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let typing = typing::open(cx, "# One\n");
+    let (compile, calls) = fake_compiler();
+    cx.update(|cx| {
+        typing.view.update(cx, |view: &mut WorkspaceView, cx| {
+            view.set_no_watching_for_test();
+            view.set_compile_for_test(compile);
+            view.set_library_for_test(Library::open(root.path()).unwrap(), cx);
+        })
+    });
+    typing.settle(cx);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert!(entries_shown(&typing, cx).iter().all(|(_, state)| *state == ComponentState::UpToDate));
 }

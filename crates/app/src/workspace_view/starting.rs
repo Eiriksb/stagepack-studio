@@ -15,6 +15,7 @@ pub fn open_start_window(recovery: Option<Recovery>, cx: &mut App) -> Result<()>
         cx.new(|cx| {
             let mut view = WorkspaceView::for_start(recovery, window, cx);
             view.set_app_folder(BuildPermissions::app_folder(), cx);
+            view.open_library(cx);
             view
         })
     })?;

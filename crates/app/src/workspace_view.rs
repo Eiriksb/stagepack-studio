@@ -75,9 +75,11 @@ mod editing;
 mod inserting;
 mod running;
 mod saving;
+mod sharing_library;
 mod starting;
 
 pub use inserting::{DIALOG_FAILED, ONLY_PICTURES, ONLY_THE_FIRST, READING_RECORDING, StopsFraming, hold_recording_checks_for_tests, recording_checks_running, stop_framing_after};
+pub use sharing_library::library_changed_soon;
 pub use starting::{open_start_window, open_untitled_ids, refresh_start_screens};
 pub use demoing::{DEMO_BAR_ID, DEMO_BAR_SAYS_ID, DEMO_BUSY, NOTHING_TO_RESET, PACK_DEMO_ITEM_ID, PACKING_IN_PLACE, PREPARE_DEMO_ID, PREPARE_DEMO_ITEM_ID, RESET_DEMO_ITEM_ID};
 
@@ -132,7 +134,7 @@ const INPUT_CONTEXT: &str = "Input";
 pub(crate) const APP_ID: &str = "stagepack-studio";
 
 /// How long the file has to stay quiet before it's read, as one save can be several writes.
-const RELOAD_DELAY: Duration = Duration::from_millis(100);
+pub const RELOAD_DELAY: Duration = Duration::from_millis(100);
 
 /// How long "Saved" stays on the status line.
 const STATUS_FADE: Duration = Duration::from_secs(5);
@@ -295,13 +297,14 @@ pub fn open_talk_window(path: PathBuf, recovery: Option<Recovery>, cx: &mut App)
     open_talk_window_with(path, recovery, BuildPermissions::app_folder(), cx)
 }
 
-/// [`open_talk_window`], with add-ons looked for in `app_folder`.
+/// [`open_talk_window`], with add-ons and your library looked for in `app_folder`.
 fn open_talk_window_with(path: PathBuf, recovery: Option<Recovery>, app_folder: Option<PathBuf>, cx: &mut App) -> Result<()> {
     let path = std::path::absolute(&path).unwrap_or(path);
     let options = WorkspaceView::window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let mut view = WorkspaceView::open_with_addons(path, app_folder, window, cx);
+            view.open_library(cx);
             if let Some(recovery) = recovery {
                 view.use_recovery(recovery, cx);
             }

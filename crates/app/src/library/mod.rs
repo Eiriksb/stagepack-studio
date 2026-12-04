@@ -10,12 +10,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
-use slides_components::{BuildEntry, INDEX_FILE, MAX_MODULE_BYTES, component_tag, safe_stem, source_hash};
+use slides_components::{BuildEntry, Diagnostic, INDEX_FILE, MAX_MODULE_BYTES, component_tag, safe_stem, source_hash};
 use slides_engine::{COMPONENTS_FOLDER, ComponentState, FolderFiles, MAX_SOURCE_BYTES, TalkComponents, TalkFiles, write_atomically};
 
 pub use comment::component_comment;
 
-use crate::builds::{read_index, write_build};
+use crate::builds::{BuildOutcome, Compile, build_where, read_index, write_build};
+use crate::watcher::{self, TalkWatcher};
+
+/// The library's folder within the app's data folder.
+pub const LIBRARY_FOLDER: &str = "library";
 
 /// What says which library a folder is.
 const LIBRARY_FILE: &str = "library.json";
@@ -86,6 +90,7 @@ pub struct LibraryFile {
     pub build: Option<Vec<u8>>,
 }
 
+#[derive(Clone)]
 pub struct Library {
     root: PathBuf,
     id: String,
@@ -276,6 +281,63 @@ impl Library {
     fn record(&self) -> io::Result<LibraryRecord> {
         let path = self.root.join(LIBRARY_FILE);
         read_record(&path).ok_or_else(|| invalid(format!("{} can't be read", path.display())))
+    }
+}
+
+/// Builds the library's components that aren't up to date, but none that came from someone
+/// else: those wait to be asked for, with [`build_imported`]. If `library.json` can't be read,
+/// so which came from someone else isn't known, nothing is built, and that's the problem.
+pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
+    let Ok(record) = library.record() else {
+        return unreadable_record(library);
+    };
+    let tags: Vec<String> = library
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.state != ComponentState::UpToDate && !record.imported.contains(&entry.tag))
+        .map(|entry| entry.tag)
+        .collect();
+    if tags.is_empty() {
+        return BuildOutcome::default();
+    }
+    // Asked again of each as it's built: one marked as someone else's since is left alone.
+    build_where(
+        &library.root,
+        compile,
+        |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
+        |tag| library.record().is_ok_and(|record| !record.imported.iter().any(|imported| imported == tag)),
+    )
+}
+
+/// Builds `tag` on this computer, as asked, even if it has a build, as that build may have
+/// come from someone else; and if it built, it no longer counts as someone else's.
+pub fn build_imported(library: &Library, compile: &Compile, tag: &str) -> BuildOutcome {
+    let mut outcome = build_where(&library.root, compile, |info| info.tag == tag, |_| true);
+    if outcome.built.iter().any(|built| built == tag)
+        && let Err(error) = library.mark_built_by_you(tag)
+    {
+        outcome.problems.push(Diagnostic::new(LIBRARY_FILE, 0, format!("It was built, but that couldn't be noted: {error}")));
+    }
+    outcome
+}
+
+/// What building says when `library.json` can't be read.
+fn unreadable_record(library: &Library) -> BuildOutcome {
+    let problem = LibraryProblem::Unreadable(library.root.join(LIBRARY_FILE));
+    BuildOutcome { built: Vec::new(), problems: vec![Diagnostic::new(LIBRARY_FILE, 0, problem.to_string())] }
+}
+
+/// Keeps the library's `components` folder watched until it's dropped.
+pub struct LibraryWatch {
+    _watcher: TalkWatcher,
+}
+
+impl LibraryWatch {
+    /// Calls `on_change`, on a watcher's own thread, whenever a source in the library changes,
+    /// until the returned watch is dropped. `None` if the library's folder can't be watched.
+    pub fn start(library: Rc<Library>, on_change: impl Fn() + Send + 'static) -> Option<LibraryWatch> {
+        let watcher = watcher::watch(&library.root, move |_| on_change()).ok()?;
+        Some(LibraryWatch { _watcher: watcher })
     }
 }
 

@@ -1,16 +1,20 @@
+#[path = "support/compiler.rs"]
+mod compiler;
+
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
-use slides_components::{BuildIndex, Bundle, Diagnostic, INDEX_FILE, component_tag, source_hash};
+use slides_components::{BuildIndex, Bundle, Diagnostic, INDEX_FILE, source_hash};
 use slides_engine::{ComponentState, FolderFiles, Fonts, TalkComponents};
-use stagepack_studio::builds::{BuildOutcome, Compile, behind, build_components};
+use stagepack_studio::builds::{BuildOutcome, behind, build_components, build_these};
 use stagepack_studio::cargo_file::write_cargo_file;
 use stagepack_studio::document::Document;
 use stagepack_studio::saving::SaveTarget;
 use stagepack_studio::permissions::BuildPermissions;
 use tempfile::TempDir;
+
+use compiler::{fake_compiler, module};
 
 /// The source of a component called `tag`.
 fn source(tag: &str) -> String {
@@ -22,56 +26,6 @@ fn source(tag: &str) -> String {
 /// A source the fake compiler refuses, at line 12.
 fn broken(tag: &str) -> String {
     format!("{}// broken\n", source(tag))
-}
-
-/// A module that calls itself `tag`, and renders a line of text.
-fn module(tag: &str) -> Vec<u8> {
-    let schema = format!(r#"{{"name":"{tag}","props":[],"children":false}}"#);
-    let answer = r#"{"element":{"Text":{"text":"built","size":null,"bold":false,"color":null}},"animated":false}"#;
-    let packed = |at: u64, text: &str| ((at << 32) | text.len() as u64) as i64;
-    let data = |at: u32, text: &str| {
-        let escaped: String = text.bytes().map(|byte| format!("\\{byte:02x}")).collect();
-        format!(r#"(data (i32.const {at}) "{escaped}")"#)
-    };
-    let text = format!(
-        r#"(module
-  (memory (export "memory") 8)
-  (global $heap (mut i32) (i32.const 262144))
-  {}
-  {}
-  (func (export "abi_version") (result i32) (i32.const 1))
-  (func (export "alloc") (param $len i32) (result i32)
-    (local $at i32)
-    (local.set $at (global.get $heap))
-    (global.set $heap (i32.add (global.get $heap) (local.get $len)))
-    (local.get $at))
-  (func (export "schema") (result i64) (i64.const {}))
-  (func (export "render") (param $ptr i32) (param $len i32) (result i64) (i64.const {})))"#,
-        data(1024, &schema),
-        data(8192, answer),
-        packed(1024, &schema),
-        packed(8192, answer),
-    );
-    wat::parse_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"))
-}
-
-/// A compiler that counts its calls, refuses a source marked broken, and otherwise gives a
-/// module named for the source's component.
-fn fake_compiler() -> (Compile, Arc<AtomicUsize>) {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = calls.clone();
-    let compile: Compile = Arc::new(move |file: &str, source: &str| {
-        counted.fetch_add(1, Ordering::SeqCst);
-        if source.contains("// broken") {
-            return Err(vec![Diagnostic {
-                file: file.to_string(),
-                line: 12,
-                message: "expected `;`".to_string(),
-            }]);
-        }
-        Ok(module(&component_tag(source).expect("a component")))
-    });
-    (compile, calls)
 }
 
 /// A talk folder holding `sources`, as file names in `components` and their text.
@@ -132,6 +86,31 @@ fn building_writes_the_build_and_its_index() {
         states(dir.path()),
         [("Score".to_string(), ComponentState::UpToDate)]
     );
+}
+
+#[test]
+fn build_these_builds_only_the_tags_given() {
+    let dir = talk(&[("a.rs", &source("Alpha")), ("b.rs", &source("Beta")), ("c.rs", &source("Gamma"))]);
+    let (compile, calls) = fake_compiler();
+    let outcome = build_these(dir.path(), &compile, &["Alpha".to_string(), "Gamma".to_string(), "Nobody".to_string()]);
+    let mut built = outcome.built.clone();
+    built.sort();
+    assert_eq!(built, ["Alpha", "Gamma"]);
+    assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let mut states = states(dir.path());
+    states.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        states,
+        [
+            ("Alpha".to_string(), ComponentState::UpToDate),
+            ("Beta".to_string(), ComponentState::NeedsBuilding),
+            ("Gamma".to_string(), ComponentState::UpToDate),
+        ]
+    );
+    // Up to date already, it isn't built again.
+    assert!(build_these(dir.path(), &compile, &["Alpha".to_string()]).built.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
