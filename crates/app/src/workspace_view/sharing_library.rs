@@ -90,7 +90,7 @@ impl WorkspaceView {
     }
 
     /// Has the talk's palette list the library's components as last looked at.
-    fn offer_library(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn offer_library(&mut self, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;
         };

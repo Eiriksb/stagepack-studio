@@ -131,6 +131,8 @@ impl WorkspaceView {
         let setup = self.setup();
         let old = std::mem::replace(self, view);
         self.set_up(setup, cx);
+        // Whatever the talk came from, its Insert tab lists your library.
+        self.offer_library(cx);
         if old.start_screen.is_some() {
             for picture in start_screen::tile_pictures(cx) {
                 window.drop_image(picture).ok();

@@ -946,6 +946,8 @@ impl WorkspaceView {
         view.make_stills_aside(cx);
         view.refresh_demo(cx);
         view.watch_tiles(cx);
+        // The library may be open already, from another window or the start screen.
+        view.offer_library(cx);
         view
     }
 

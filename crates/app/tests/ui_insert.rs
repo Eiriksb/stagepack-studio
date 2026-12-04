@@ -1569,6 +1569,11 @@ fn insert_component(typing: &Typing, cx: &mut TestAppContext, tag: &str) {
         }
         click_on(typing, cx, MORE_RIGHT_ID);
     }
+    let in_view = typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find(INSERT_COMPONENT_ID).is_some_and(|found| found.bounds().origin.x + found.bounds().size.width <= px(1280.))
+    });
+    assert!(in_view, "the Component tool is in view");
     click_on(typing, cx, INSERT_COMPONENT_ID);
     typing.settle(cx);
     click_on(typing, cx, entry_id(tag));
@@ -1609,6 +1614,7 @@ fn inserting_from_the_library_copies_it_into_the_talk(cx: &mut TestAppContext) {
     cx.run_until_parked();
     typing.settle(cx);
     assert!(!folder.join("components/kicker.rs").exists() && !folder.join("build/kicker.wasm").exists(), "unused, so not saved");
+    assert_eq!(index_entry(&folder, "Kicker"), None, "nor entered in the index");
 
     typing.press(cx, "ctrl-shift-z");
     assert_eq!(typing.source(cx), with_inserted(&inserted));

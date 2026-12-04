@@ -1340,3 +1340,44 @@ fn the_keys_open_from_wherever_the_keyboard_is(cx: &mut TestAppContext) {
     new_and_open(&typing, cx, "in a form field");
     assert_eq!(typing.source(cx), source, "nothing typed");
 }
+
+/// The tags of the library's components `typing`'s talk offers on its Insert tab.
+fn library_offered(typing: &Typing, cx: &mut TestAppContext) -> Vec<String> {
+    let palette = typing.document(cx).update(cx, |document, _| document.palette());
+    palette.into_iter().filter(|entry| entry.library).map(|entry| entry.tag).collect()
+}
+
+#[gpui_kit::test]
+fn a_talk_made_opened_or_brought_back_from_the_start_screen_is_offered_your_library(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let id = keep_untitled(root.path(), "Untitled presentation", "# From before\n");
+    let made = open_start_under(cx, root.path());
+    let opened = open_start_under(cx, root.path());
+    let brought = open_start_under(cx, root.path());
+    let library = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        made.view.update(cx, |view, cx| {
+            view.set_no_compiler_for_test();
+            view.set_library_for_test(stagepack_studio::library::Library::open(library.path()).unwrap(), cx);
+        })
+    });
+    made.settle(cx);
+    let starters = ["Card", "Chip", "Kicker", "Steps"];
+
+    pick(&made, cx, "light");
+    assert!(has_talk(&made, cx));
+    assert_eq!(library_offered(&made, cx), starters, "made");
+
+    let talk = tempfile::tempdir().unwrap();
+    std::fs::write(talk.path().join("slides.md"), "# From a folder\n").unwrap();
+    click_on(&opened, cx, START_OPEN_FOLDER_ID);
+    answer_open(&opened, cx, true, Some(talk.path().to_path_buf()));
+    assert!(has_talk(&opened, cx));
+    assert_eq!(library_offered(&opened, cx), starters, "opened");
+
+    click_on(&brought, cx, unsaved_open_id(id));
+    cx.run_until_parked();
+    brought.settle(cx);
+    assert!(has_talk(&brought, cx));
+    assert_eq!(library_offered(&brought, cx), starters, "brought back");
+}
