@@ -386,6 +386,27 @@ impl Document {
         copied
     }
 
+    /// The files of the talk's that the components in the lines of `paras` use, as
+    /// [`Self::files_for_copy`] gives them for those components' tags, for a copy of text to carry.
+    pub fn files_for_text(&self, paras: &[Para]) -> Vec<CopiedFile> {
+        let uses = inline_uses(paras);
+        if uses.is_empty() { Vec::new() } else { self.files_for_copy(&uses) }
+    }
+
+    /// Puts `paras` in place of the selection of the text being typed, as one step named "Paste",
+    /// once the files of the components in their lines, among `files`, are brought into the talk,
+    /// as [`Self::bring_files`] brings a pasted thing's. What there is to say of them is given.
+    pub fn paste_text_with_files(&mut self, paras: &[Para], files: PastedFiles) -> Result<(Vec<usize>, Brought), EditRefused> {
+        let uses = inline_uses(paras);
+        let brought = if uses.is_empty() || (files.files.is_empty() && !files.too_large) {
+            Brought::default()
+        } else {
+            self.bring_files(&uses, files).1
+        };
+        let changed = self.paste_text(|edit| edit.paste(paras))?;
+        Ok((changed, brought))
+    }
+
     /// The text of the things selected, as a copy of them gives it, in the order they're written
     /// with a blank line between, and the files they use, as [`Self::files_for_copy`] gives them.
     /// Refused with nothing selected, or only a layout's areas.
@@ -502,4 +523,24 @@ impl Document {
             })
             .collect()
     }
+}
+
+/// The components in the lines of `paras`, each written as a tag of its own, a blank line between
+/// them, once each: what the files a copy of the text carries are found from.
+fn inline_uses(paras: &[Para]) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    for span in paras.iter().flat_map(|para| &para.spans) {
+        let Some(head) = &span.style.element else { continue };
+        let tag = if span.text.contains(slides_format::ALONE) {
+            head.open.clone()
+        } else if span.text.contains(slides_format::OPEN) {
+            format!("{}</{}>", head.open, head.name)
+        } else {
+            continue;
+        };
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags.join("\n\n")
 }

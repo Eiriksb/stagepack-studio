@@ -8,6 +8,22 @@ impl Inspector {
     /// table the caret is in a cell of: the form's shape, what it's for, and what that has.
     pub(super) fn subject(&mut self, cx: &mut Context<Self>) -> Option<(Shape, Subject, Values)> {
         let document = self.document.clone()?;
+        // A component in a line of the text being typed, before anything selected.
+        let inline = {
+            let document = document.read(cx);
+            document.text().filter(|editing| editing.slide == document.current()).and_then(|editing| {
+                let source = document.inline_element_at_caret()?;
+                let tag = find_tag(document.talk(), editing.slide, &source)?.clone();
+                let resume = document.text_flow().map(|flow| (flow, editing.edit.selection));
+                Some((Selected { slide: editing.slide, source }, tag, resume, document.selection_pick()))
+            })
+        };
+        let inline = inline.or_else(|| self.kept_inline(&document, cx));
+        if let Some((thing, tag, resume, pick)) = inline {
+            let heading = selection::spaced(&tag.name);
+            let (shape, values) = self.tag_shape(&document, pick, heading, tag, cx);
+            return Some((shape, Subject::Inline { thing, resume }, values));
+        }
         if let Some(subject) = self.several_or_area(&document, cx) {
             return Some(subject);
         }
@@ -34,54 +50,8 @@ impl Inspector {
                 None
             }
             Block::Tag(tag) => {
-                // Text boxes are the format's own, with no component.
-                if tag.name != "Text" {
-                    match self.schema(&document, pick, &tag.name, cx) {
-                        Some(schema) => {
-                            let ordered = labels::ordered(&tag.name, &schema.props);
-                            shape.specs.extend(ordered.iter().map(|(prop, label)| Spec::of(&tag.name, prop, label.clone())));
-                        }
-                        None => {
-                            let own = document.read(cx).components().iter().any(|info| info.tag == tag.name);
-                            shape.message = Some(if own { NEEDS_BUILD } else { NO_SUCH_COMPONENT }.to_string());
-                        }
-                    }
-                }
-                if shape.message.is_none() && is_positioned(&tag) {
-                    shape.specs.extend(Spec::place());
-                    // A model is turned by hand and turns on its own, so how its box is turned on
-                    // the slide is called something else.
-                    if tag.name == "Model"
-                        && let Some(spec) = shape.specs.iter_mut().find(|spec| spec.place && spec.attr == "rotate")
-                    {
-                        spec.label = ROTATION.to_string();
-                    }
-                }
-                if tag.name == "Video" && shape.message.is_none() {
-                    let pictures = self.talk_pictures(&document, pick, cx);
-                    video_form(&mut shape, &tag, pictures);
-                }
-                // What a button's `run` and `step` do happens only in the show.
-                if tag.name == "Button" {
-                    for spec in shape.specs.iter_mut().filter(|spec| spec.attr == "run" || spec.attr == "step") {
-                        spec.note = Some(RUNS_IN_SHOW.to_string());
-                    }
-                }
-                if (tag.name == "Model" || tag.name == "Terminal") && shape.message.is_none() {
-                    named_by_its_file(&mut shape, &tag);
-                }
-                // A talk's own component: what can be done with your library, said first.
-                if tag.name != "Text" {
-                    shape.library = document.read(cx).library_actions(&tag.name);
-                    if let Some(offer) = &shape.library.update {
-                        let said = offered(offer);
-                        shape.message = Some(match shape.message.take() {
-                            Some(message) => format!("{said} {message}"),
-                            None => said,
-                        });
-                    }
-                }
-                shape.tag = Some(tag.name.clone());
+                let (tagged, _) = self.tag_shape(&document, pick, shape.heading.clone(), tag.clone(), cx);
+                shape = tagged;
                 Some(tag)
             }
             _ => return None,
@@ -90,6 +60,74 @@ impl Inspector {
             Values(shape.specs.iter().filter_map(|spec| Some((spec.attr.clone(), tag.attr(&spec.attr)?.to_string()))).collect())
         });
         Some((shape, Subject::Thing(selected), values))
+    }
+
+    /// The form's shape for `tag`, a tag picked `pick` called `heading`, and what it has as each
+    /// of its fields' attributes.
+    fn tag_shape(&mut self, document: &Entity<Document>, pick: u64, heading: String, tag: slides_format::Tag, cx: &mut Context<Self>) -> (Shape, Values) {
+        let mut shape = Shape { pick, tag: None, heading, message: None, specs: Vec::new(), library: LibraryActions::default() };
+        // Text boxes are the format's own, with no component.
+        if tag.name != "Text" {
+            match self.schema(document, pick, &tag.name, cx) {
+                Some(schema) => {
+                    let ordered = labels::ordered(&tag.name, &schema.props);
+                    shape.specs.extend(ordered.iter().map(|(prop, label)| Spec::of(&tag.name, prop, label.clone())));
+                }
+                None => {
+                    let own = document.read(cx).components().iter().any(|info| info.tag == tag.name);
+                    shape.message = Some(if own { NEEDS_BUILD } else { NO_SUCH_COMPONENT }.to_string());
+                }
+            }
+        }
+        if shape.message.is_none() && is_positioned(&tag) {
+            shape.specs.extend(Spec::place());
+            // A model is turned by hand and turns on its own, so how its box is turned on
+            // the slide is called something else.
+            if tag.name == "Model"
+                && let Some(spec) = shape.specs.iter_mut().find(|spec| spec.place && spec.attr == "rotate")
+            {
+                spec.label = ROTATION.to_string();
+            }
+        }
+        if tag.name == "Video" && shape.message.is_none() {
+            let pictures = self.talk_pictures(document, pick, cx);
+            video_form(&mut shape, &tag, pictures);
+        }
+        // What a button's `run` and `step` do happens only in the show.
+        if tag.name == "Button" {
+            for spec in shape.specs.iter_mut().filter(|spec| spec.attr == "run" || spec.attr == "step") {
+                spec.note = Some(RUNS_IN_SHOW.to_string());
+            }
+        }
+        if (tag.name == "Model" || tag.name == "Terminal") && shape.message.is_none() {
+            named_by_its_file(&mut shape, &tag);
+        }
+        // A talk's own component: what can be done with your library, said first.
+        if tag.name != "Text" {
+            shape.library = document.read(cx).library_actions(&tag.name);
+            if let Some(offer) = &shape.library.update {
+                let said = offered(offer);
+                shape.message = Some(match shape.message.take() {
+                    Some(message) => format!("{said} {message}"),
+                    None => said,
+                });
+            }
+        }
+        shape.tag = Some(tag.name.clone());
+        let values = Values(shape.specs.iter().filter_map(|spec| Some((spec.attr.clone(), tag.attr(&spec.attr)?.to_string()))).collect());
+        (shape, values)
+    }
+
+    /// The component in a line the form is for, kept while one of its fields has the keyboard
+    /// though typing has ended, as by the click that gave it the keyboard, if it's still there.
+    fn kept_inline(&self, document: &Entity<Document>, cx: &App) -> Option<(Selected, slides_format::Tag, Option<(usize, Selection)>, u64)> {
+        let form = self.form.as_ref().filter(|_| self.form_has_keyboard)?;
+        let Subject::Inline { thing, resume } = &form.target else {
+            return None;
+        };
+        let document = document.read(cx);
+        let tag = find_tag(document.talk(), thing.slide, &thing.source)?.clone();
+        (document.text().is_none() && thing.slide == document.current()).then(|| (thing.clone(), tag, *resume, form.shape.pick))
     }
 
     /// The talk's pictures, for a video's still, as last read: they're read again off the
@@ -151,7 +189,7 @@ impl Inspector {
         {
             return looked_up.schema.clone();
         }
-        let schema = document.update(cx, |document, _| document.schema_of_selected());
+        let schema = document.update(cx, |document, _| document.schema_of(tag));
         self.looked_up = Some(LookedUp { pick, tag: tag.to_string(), components, schema: schema.clone() });
         schema
     }

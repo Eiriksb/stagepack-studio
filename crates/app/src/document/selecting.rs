@@ -148,8 +148,14 @@ impl Document {
     /// thing isn't a tag, the talk has no such component, or it has no working build.
     pub fn schema_of_selected(&mut self) -> Option<ComponentSchema> {
         let name = self.selected_tag()?.name.clone();
+        self.schema_of(&name)
+    }
+
+    /// What the component `name` takes: `None` when the talk has no such component, or it has
+    /// no working build.
+    pub fn schema_of(&mut self, name: &str) -> Option<ComponentSchema> {
         let deck = &mut self.deck;
-        guarded(|| deck.component_schema(&name)).ok().flatten()
+        guarded(|| deck.component_schema(name)).ok().flatten()
     }
 
     /// Sets attribute `name` of the tag selected to `value`, or takes it away with `None`, as
@@ -195,6 +201,16 @@ impl Document {
             return self.set_attr_of(thing, name, *value);
         }
         self.finish_before_edit()?;
+        let Some(change) = self.attrs_change(thing, values)? else {
+            return Ok(Vec::new());
+        };
+        self.make_setting(thing, change)
+    }
+
+    /// The change that sets each attribute of `values` on `thing`, a tag on a slide at any depth
+    /// or a component in a line, in turn, as one edit: `None` for no values. Refused as
+    /// [`Self::set_attr_of`] would refuse any of them.
+    pub(super) fn attrs_change(&self, thing: &Selected, values: &[(&str, Option<&str>)]) -> Result<Option<Change>, EditRefused> {
         let Selected { slide, source } = thing.clone();
         let mut tag = source;
         let mut after: Option<Talk> = None;
@@ -206,11 +222,7 @@ impl Document {
             tag.end = (tag.end + text.len()).checked_sub(talk.source.len()).ok_or(EditRefused::CouldNotBeMade)?;
             after = Some(read_after(talk, text)?);
         }
-        let Some(after) = after else {
-            return Ok(Vec::new());
-        };
-        let change = one_edit(&self.talk().source, &after.source);
-        self.make_setting(thing, change)
+        Ok(after.map(|after| one_edit(&self.talk().source, &after.source)))
     }
 
     /// Makes `change` to the settings of `thing` as one step named "Change setting".

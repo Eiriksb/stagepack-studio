@@ -1,6 +1,9 @@
 //! Copy, cut and paste: of text on the slide, and of slides in the list, in one talk and
 //! between two; and what's taken from the clipboard, which may hold anything.
 
+#[path = "support/compiler.rs"]
+mod compiler;
+
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Entity, EntityInputHandler as _,
@@ -1532,4 +1535,49 @@ fn copied_plain_text_leaves_out_the_marks_of_a_component_in_a_line() {
         ],
     }];
     assert_eq!(text_entry(&paras).text, "a xy b");
+}
+
+#[gpui_kit::test]
+fn a_sentence_with_a_chip_brings_its_component(cx: &mut TestAppContext) {
+    // Talk A has its own chip, built; talk B has none.
+    let chip = include_str!("../../../fixtures/components/components/chip.rs");
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("components")).unwrap();
+    std::fs::create_dir(folder.path().join("build")).unwrap();
+    std::fs::write(folder.path().join("components/chip.rs"), chip).unwrap();
+    std::fs::write(folder.path().join("build/chip.wasm"), compiler::module("Chip")).unwrap();
+    let index = format!(r#"{{"format":1,"components":[{{"tag":"Chip","file":"chip","source_hash":"{}"}}]}}"#, slides_components::source_hash(chip.as_bytes()));
+    std::fs::write(folder.path().join("build/index.json"), index).unwrap();
+    let from = open_in(cx, folder, "# T\n\nUses <Chip>AGPL</Chip>.\n");
+    let into = open(cx, "# A\n\nWords\n");
+    let into_folder = into._folder.path().to_path_buf();
+
+    from.click_text(cx, 1, pos(0, 0));
+    from.press(cx, "shift-end");
+    from.press(cx, "ctrl-c");
+    let (text, _) = on_clipboard(cx);
+    assert_eq!(text.as_deref(), Some("Uses AGPL."), "other programs get the words");
+
+    into.click_text(cx, 1, pos(0, 5));
+    into.press(cx, "ctrl-v");
+    assert_eq!(into.source(cx), "# A\n\nWordsUses <Chip>AGPL</Chip>.\n", "the chip is in the sentence");
+    into.press(cx, "ctrl-s");
+    cx.run_until_parked();
+    into.settle(cx);
+    assert_eq!(std::fs::read_to_string(into_folder.join("components/chip.rs")).unwrap(), chip);
+    assert!(into_folder.join("build/chip.wasm").exists());
+    assert_eq!(std::fs::read_to_string(into_folder.join("slides.md")).unwrap(), "# A\n\nWordsUses <Chip>AGPL</Chip>.\n");
+}
+
+#[test]
+fn a_chips_head_is_taken_only_as_the_format_reads_it() {
+    let chip = |name: &str, open: &str| {
+        let span = serde_json::json!({"text": "\u{fff9}", "element": {"name": name, "attrs": [["kind", "ok"]], "open": open}});
+        let close = serde_json::json!({"text": "\u{fffb}", "element": {"name": name, "attrs": [["kind", "ok"]], "open": open}});
+        serde_json::json!({"stagepack-studio": {"kind": "text", "version": 1, "paras": [{"kind": "body", "spans": [span, {"text": "a"}, close]}]}}).to_string()
+    };
+    assert!(decode_paras(&chip("Chip", "<Chip kind=\"ok\">")).is_some_and(|paras| paras[0].spans[0].style.element.is_some()));
+    for (name, open) in [("Chip", "<Chip kind=\"no\">"), ("Chip", "<Chip kind=\"ok\">\n\n# Heading\n\n<Chip>"), ("Text", "<Text kind=\"ok\">"), ("Chip", "<Chip kind=\"ok\"> <Other />")] {
+        assert_eq!(decode_paras(&chip(name, open)), None, "{open:?}");
+    }
 }

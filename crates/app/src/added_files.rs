@@ -565,6 +565,10 @@ pub fn talk_uses(talk: &Talk, files: &dyn TalkFiles, path: &str) -> bool {
     for slide in &talk.slides {
         tags.extend(slide.inline_tags.iter().map(String::as_str));
         blocks.extend(&slide.blocks);
+        // A component in a line names files as any tag does.
+        if slide.inline_elements.iter().any(|tag| tag.attrs.iter().any(|attr| names_it(&attr.value))) {
+            return true;
+        }
     }
     while let Some(block) = blocks.pop() {
         match block {
@@ -656,6 +660,9 @@ pub(crate) fn written_names(talk: &Talk) -> Vec<&str> {
                 _ => {}
             }
         }
+        for tag in &slide.inline_elements {
+            names.extend(tag.attrs.iter().map(|attr| attr.value.as_str()));
+        }
     }
     names
 }
@@ -690,6 +697,11 @@ fn rename_first_use(talk: &Talk, renamed_to: &dyn Fn(&str) -> Option<String>) ->
                     blocks.extend(tag.children.iter().rev());
                 }
                 _ => {}
+            }
+        }
+        for tag in &slide.inline_elements {
+            if let Some((attr, to)) = tag.attrs.iter().find_map(|attr| Some((attr, renamed_to(&attr.value)?))) {
+                return Some(Some(set_tag_attr(talk, index, &tag.range, &attr.name, Some(&to))?));
             }
         }
     }

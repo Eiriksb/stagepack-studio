@@ -72,6 +72,7 @@ impl Inspector {
 
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.form_has_keyboard = self.has_any_keyboard(window, cx);
         let subject = self.subject(cx);
         let values = match subject {
             Some((shape, target, values)) => {

@@ -1293,7 +1293,8 @@ fn reads_as(talk: &Talk, slide: &Slide, change: &Change, expected: &[(FlowPlace,
     let flows = text_flows_with(&read, 0, takes_content);
     let same_flows = flows.len() == expected.len()
         && flows.iter().zip(expected).all(|(flow, (place, paras))| same_place(&flow.place, place) && flow.paras == *paras);
-    same_flows && the_rest(new_slide) == the_rest(slide)
+    let Some(index) = talk.slides.iter().position(|candidate| candidate.range == slide.range) else { return false };
+    same_flows && the_rest(new_slide, &flows) == the_rest(slide, &text_flows_with(talk, index, takes_content))
 }
 
 /// The text of `slide` with `change`, a change of edits all inside it, made, if it's still one
@@ -1337,7 +1338,7 @@ fn same_place(a: &FlowPlace, b: &FlowPlace) -> bool {
 /// What's on a slide besides its editable text, without positions. A table whose cells can be
 /// typed in is sketched by its shape and the cells that aren't text alone: its other cells are
 /// flows.
-fn the_rest(slide: &Slide) -> (Vec<String>, Option<String>, usize, Vec<String>) {
+fn the_rest(slide: &Slide, flows: &[TextFlow]) -> (Vec<String>, Option<String>, usize, Vec<String>) {
     let typed: Vec<Range<usize>> = typed_tables(slide).iter().map(|table| table.range().clone()).collect();
     fn sketch(block: &Block, typed: &[Range<usize>], out: &mut Vec<String>) {
         match block {
@@ -1371,7 +1372,13 @@ fn the_rest(slide: &Slide) -> (Vec<String>, Option<String>, usize, Vec<String>) 
     for block in &slide.blocks {
         sketch(block, &typed, &mut blocks);
     }
-    (blocks, slide.notes.as_ref().map(|notes| notes.text.clone()), slide.quotes.len(), slide.inline_tags.clone())
+    // A component in a flow's line is part of its paragraph, checked with the flows; only the
+    // others are checked here.
+    let in_a_flow = |range: &Range<usize>| {
+        flows.iter().flat_map(|flow| &flow.source).any(|para| para.inline.start <= range.start && range.end <= para.inline.end)
+    };
+    let others = slide.inline_elements.iter().filter(|tag| !in_a_flow(&tag.range)).map(|tag| tag.name.clone()).collect();
+    (blocks, slide.notes.as_ref().map(|notes| notes.text.clone()), slide.quotes.len(), others)
 }
 
 // ---------------------------------------------------------------------------------------

@@ -1076,3 +1076,18 @@ fn typing_in_a_chip_changes_only_its_paragraph() {
     let change = write_flow(&talk, 0, &flows[0], &paras).expect("it can be written");
     assert_eq!(change.apply(source), "One.\n\nTwo <Chip>xy</Chip>.\n\nThree.\n");
 }
+
+#[test]
+fn a_chip_can_be_added_to_a_plain_paragraph_and_taken_away_again() {
+    let source = "One.\n\nTwo.\n";
+    let talk = parse_talk(source);
+    let flows = text_flows(&talk, 0);
+    let paras = vec![para(BODY, "One."), Para { kind: BODY, spans: chip("x") }];
+    let change = write_flow(&talk, 0, &flows[0], &paras).expect("a chip can be added");
+    let added = change.apply(source);
+    assert_eq!(added, "One.\n\nTwo <Chip kind=\"warn\">x</Chip>.\n");
+    let talk = parse_talk(&added);
+    let flows = text_flows(&talk, 0);
+    let change = write_flow(&talk, 0, &flows[0], &[para(BODY, "One."), para(BODY, "Two.")]).expect("and taken away");
+    assert_eq!(change.apply(&added), source);
+}

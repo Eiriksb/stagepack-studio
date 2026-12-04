@@ -1148,3 +1148,63 @@ fn capitals_of_another_length_leave_the_caret_on_the_text_as_written() {
     assert_eq!(a.rects.len(), 1);
     assert!(near(a.rects[0].x, b.rects[0].x, 0.01) && near(a.rects[0].w, b.rects[0].w, 0.01), "{:?} against {:?}", a.rects, b.rects);
 }
+
+// A component in a line of text.
+
+mod chip {
+    use toolkit::prelude::*;
+
+    /// A few words in a rounded pill, as the starter `Chip` draws them in a line.
+    #[component]
+    pub fn Chip(children: Children, ctx: &Ctx) -> Element {
+        let size = if ctx.inline() { 0.75 * ctx.text_size() } else { 20.0 };
+        let words = Element::from(children).size(size).weight(600);
+        row_of(vec![shape(ShapeKind::Rounded, 0.0, 0.0).radius(999.0).padding(0.3 * size).outline(Color::rgb(0, 0, 0)).outline_width(2.0).child(words)])
+    }
+}
+
+fn chip_deck(source: &str) -> Deck {
+    let mut registry = builtin_registry();
+    registry.add(chip::Chip_component());
+    Deck::with_registry(Box::new(NoFiles), Fonts::bundled_only(), source.to_string(), registry)
+}
+
+#[test]
+fn stops_go_around_and_through_a_chip() {
+    // `Uses ` is 0..5, the opening marker 5..8, `AGPL` 8..12, the closing marker 12..15.
+    let source = "# T\n\nAbove\n\nUses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    let mut d = chip_deck(source);
+    let inline = d.inline_elements(0);
+    assert_eq!(inline.len(), 1);
+    let chip = inline[0].rect;
+    let words = inline[0].words_rect().expect("it has words");
+    let layout = d.text_layout(0);
+    let x = |offset: usize| caret(&layout, 1, at(1, offset)).x;
+    assert!(near(x(5), chip.x, 0.01), "before the opening marker: {} against {}", x(5), chip.x);
+    assert!(near(x(15), chip.x + chip.w, 0.01), "after the closing marker: {} against {}", x(15), chip.x + chip.w);
+    // Inside, at the words' glyphs: each letter further on, all within the words.
+    for offset in 8..12 {
+        assert!(x(offset) < x(offset + 1), "{offset}");
+    }
+    assert!(near(x(8), words.x, 0.5) && near(x(12), words.x + words.w, 0.5), "{} {} against {words:?}", x(8), x(12));
+    assert!(chip.x < x(8) && x(12) < chip.x + chip.w);
+    // The caret never stops in the text that takes no room.
+    for (offset, then) in [(6, 5), (7, 5), (9, 9), (13, 12), (14, 12)] {
+        assert!(near(x(offset), x(then), 0.01), "{offset}");
+    }
+
+    // A word of the chip is its text; its padding is the chip.
+    let y = words.y + words.h / 2.0;
+    let on_g = (x(9) + x(10)) / 2.0 - 0.1;
+    assert_eq!(hit_at(&layout, (on_g, y)), Hit::Text { flow: 1, pos: at(1, 9) });
+    let range = d.talk().slides[0].inline_elements[0].range.clone();
+    assert_eq!(&source[range.clone()], "<Chip kind=\"warn\">AGPL</Chip>");
+    let padding = (chip.x + 2.0, chip.y + chip.h / 2.0);
+    assert_eq!(hit_at(&layout, padding), Hit::Inline { flow: 1, para: 1, range: 5..15, source: range });
+
+    // Down from above lands in the line holding it.
+    let down = layout.line_move(1, at(0, 2), LineMove::Down, None);
+    assert_eq!(down.para, 1);
+    let line = caret(&layout, 1, down);
+    assert!(line.top <= chip.y && chip.y + chip.h <= line.top + line.height + 0.01, "{line:?} against {chip:?}");
+}

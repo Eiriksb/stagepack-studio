@@ -123,14 +123,14 @@ impl SlideEditor {
             return;
         };
         let elsewhere = match &hit {
-            Hit::Text { flow, .. } => !self.editing_flow(slide, *flow, cx),
+            Hit::Text { flow, .. } | Hit::Inline { flow, .. } => !self.editing_flow(slide, *flow, cx),
             _ => true,
         };
         if adding {
             let thing = match &hit {
                 Hit::Element(element) => Some(self.picked(slide, element.source.clone(), cx)),
                 // Not in the text being typed, where Shift extends what's selected of it.
-                Hit::Text { flow, pos } if elsewhere => self.box_of_text(slide, *flow, pos.para, point, cx),
+                Hit::Text { flow, pos: Pos { para, .. } } | Hit::Inline { flow, para, .. } if elsewhere => self.box_of_text(slide, *flow, *para, point, cx),
                 _ => None,
             };
             if let Some(source) = thing {
@@ -195,6 +195,23 @@ impl SlideEditor {
                         self.dragging = true;
                     }
                 }
+                self.focus_handle.focus(window, cx);
+            }
+            Hit::Inline { flow, para, range, .. } => {
+                // On a component in a line, away from its words: typing in its text, with it
+                // selected whole, which shows its form.
+                cx.stop_propagation();
+                self.wanted_x = None;
+                if !self.editing_flow(slide, flow, cx) {
+                    self.run(
+                        |document| {
+                            document.begin_text(slide, flow, Pos { para, offset: range.start });
+                            Ok(Vec::new())
+                        },
+                        cx,
+                    );
+                }
+                self.apply(|edit| edit.move_to(Pos { para, offset: range.start }, false).move_to(Pos { para, offset: range.end }, true), cx);
                 self.focus_handle.focus(window, cx);
             }
             Hit::Element(element) => {
@@ -286,8 +303,8 @@ impl SlideEditor {
         let (slide, hit) = self.hit(point, cx)?;
         let source = match hit {
             Hit::Element(element) => self.picked(slide, element.source, cx),
-            Hit::Text { flow, pos } if !self.editing_flow(slide, flow, cx) => self
-                .box_of_text(slide, flow, pos.para, point, cx)
+            Hit::Text { flow, pos: Pos { para, .. } } | Hit::Inline { flow, para, .. } if !self.editing_flow(slide, flow, cx) => self
+                .box_of_text(slide, flow, para, point, cx)
                 .or_else(|| Some(self.layout(slide, cx)?.element_at(point.0, point.1)?.source))?,
             _ => return None,
         };
@@ -381,7 +398,7 @@ impl SlideEditor {
             return None;
         }
         let other = match layout.hit(x, y) {
-            Some(Hit::Text { flow, .. }) => layout.region_of_flow(flow) != Some(region),
+            Some(Hit::Text { flow, .. } | Hit::Inline { flow, .. }) => layout.region_of_flow(flow) != Some(region),
             Some(Hit::Element(_)) => true,
             // Inside another area's offer to start text, the press is that area's.
             Some(Hit::Placeholder(other)) => other != region,

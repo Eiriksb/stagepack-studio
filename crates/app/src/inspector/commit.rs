@@ -22,6 +22,10 @@ impl Inspector {
                 .workspace
                 .update(cx, |workspace, cx| workspace.set_attr_from_inspector(pick, target, &values, cx))
                 .unwrap_or(Err(EditRefused::CouldNotBeMade)),
+            Subject::Inline { thing, resume } => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.set_inline_attr_from_inspector(thing, &values, *resume, cx))
+                .unwrap_or(Err(EditRefused::CouldNotBeMade)),
             Subject::Area { slide, name: area, .. } => self
                 .workspace
                 .update(cx, |workspace, cx| workspace.set_region_value_from_inspector(*slide, area, name, value, cx))

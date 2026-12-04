@@ -91,6 +91,10 @@ pub enum Hit {
     Uneditable(&'static str),
     /// An empty region of the slide's layout, by name, where text can be started.
     Placeholder(String),
+    /// A component drawn in a line of text, away from its words: paragraph `para` of flow `flow`
+    /// holds it at `range`, from its opening marker to past its closing one (or its one marker),
+    /// and its tag is written at `source`.
+    Inline { flow: usize, para: usize, range: Range<usize>, source: Range<usize> },
     Nothing,
 }
 
@@ -302,6 +306,22 @@ pub struct TextLayout {
     regions: Vec<RegionBox>,
     /// The region each flow reads into, by flow.
     flow_regions: Vec<Option<String>>,
+    /// The components drawn in lines of the placed paragraphs.
+    inlines: Vec<PlacedInline>,
+}
+
+/// A component drawn in a line of a placed paragraph.
+#[derive(Clone, Debug, PartialEq)]
+struct PlacedInline {
+    /// Its paragraph, an index into the layout's placed paragraphs.
+    at: usize,
+    /// Where it's drawn, in slide units before its layer's turn.
+    rect: Rect,
+    /// Where its words are drawn, as `rect` is, and the lines of its words, with only the stops
+    /// a caret can take: none in the text that takes no room before them.
+    words: Option<(Rect, Vec<Line>)>,
+    range: Range<usize>,
+    source: Range<usize>,
 }
 
 /// A table on the slide: where each of its cells is, and the text of each cell that has some
@@ -512,6 +532,44 @@ fn para_lines(drawn: &DrawnText, rect: Rect, cell: Option<Rect>) -> ParaLines {
     ParaLines { lines, len, empty_x, size: drawn.size, align: drawn.align }
 }
 
+/// How long each marker of a component in a line is in its paragraph's text.
+const MARKER_LEN: usize = 3;
+
+/// The lines of `words`, a component's words drawn at `rect`, with only the stops from `from` to
+/// `to`: the words' own, and not the text before them that takes no room.
+fn word_lines(words: &DrawnText, rect: Rect, from: usize, to: usize) -> Vec<Line> {
+    let lines = para_lines(words, rect, None);
+    let mut kept: Vec<Line> = lines
+        .lines
+        .into_iter()
+        .map(|line| Line { stops: line.stops.into_iter().filter(|stop| from <= stop.0 && stop.0 <= to).collect(), ..line })
+        .filter(|line| !line.stops.is_empty())
+        .collect();
+    // Empty words still take a caret, in the middle of where they'd be.
+    if kept.is_empty() {
+        kept.push(Line { top: rect.y, height: rect.h, stops: vec![(from, rect.x + rect.w / 2.0)] });
+    }
+    kept
+}
+
+/// `lines`, a paragraph's, with a component drawn at `rect` standing at `range` of its text: the
+/// caret before its opening marker is at its left edge, after its closing one at its right, and
+/// between them at its words, `words`, but never in the text that takes no room.
+fn place_inline(lines: &mut ParaLines, range: &Range<usize>, rect: Rect, words: Option<&[Line]>) {
+    for line in &mut lines.lines {
+        line.stops.retain(|stop| stop.0 <= range.start || range.end <= stop.0);
+    }
+    let index = lines.line_of(range.start);
+    let line = &mut lines.lines[index];
+    let mut stops: BTreeMap<usize, f32> = line.stops.iter().copied().collect();
+    stops.insert(range.start, rect.x);
+    stops.insert(range.end, rect.x + rect.w);
+    for words in words.into_iter().flatten() {
+        stops.extend(words.stops.iter().copied());
+    }
+    line.stops = stops.into_iter().collect();
+}
+
 impl TextLayout {
     /// The layout of slide `index` of `talk`, whose layers are `specs`, drew `drawn`, and
     /// left `empty` empty, and whose layout's regions are `regions`. Its flows are those [`text_flows_with`] gives with `takes_content`,
@@ -586,7 +644,23 @@ impl TextLayout {
                     layout.cell_flows.insert(f);
                 }
                 let cell = text.cell.map(|cell| Rect { x: origin.x + cell.x, y: origin.y + cell.y, ..cell });
-                layout.lines.push(para_lines(text, rect, cell));
+                let mut lines = para_lines(text, rect, cell);
+                let at = layout.paras.len() - 1;
+                // The components drawn in its lines: a cell never has one.
+                let within = |range: &Range<usize>| text.inline.start <= range.start && range.end <= text.inline.end;
+                for inline in drawn[layer].inlines.iter().filter(|inline| cell.is_none() && within(&inline.source)) {
+                    let place = |rect: Rect| Rect { x: origin.x + rect.x, y: origin.y + rect.y, ..rect };
+                    let range = inline.para_range.clone();
+                    let (from, to) = (range.start + MARKER_LEN, range.end.saturating_sub(MARKER_LEN));
+                    let words = inline.words.as_ref().filter(|_| from <= to).map(|words| {
+                        let rect = place(words.rect);
+                        (rect, word_lines(words, rect, from, to))
+                    });
+                    let rect = place(inline.rect);
+                    place_inline(&mut lines, &range, rect, words.as_ref().map(|(_, lines)| &lines[..]));
+                    layout.inlines.push(PlacedInline { at, rect, words, range, source: inline.source.clone() });
+                }
+                layout.lines.push(lines);
                 placed_text.push(source.block.clone());
             }
         }
@@ -766,6 +840,20 @@ impl TextLayout {
         for layer in (0..self.frames.len()).rev() {
             let frame = self.frames[layer];
             let point = turned(x, y, frame.centre, -frame.rotate);
+            // A component in a line: its words are typed in, and the rest of it picks it.
+            if let Some(inline) = self.inlines.iter().rev().find(|inline| self.paras[inline.at].layer == layer && contains(&inline.rect, point)) {
+                let placed = &self.paras[inline.at];
+                let on_words = inline.words.as_ref().filter(|(rect, _)| contains(rect, point));
+                return Some(match on_words {
+                    Some((_, lines)) => {
+                        let line = lines.iter().position(|line| point.1 < line.top + line.height).unwrap_or(lines.len() - 1);
+                        let stops = &lines[line].stops;
+                        let offset = stops.iter().min_by(|a, b| (a.1 - point.0).abs().total_cmp(&(b.1 - point.0).abs())).map_or(inline.range.start, |stop| stop.0);
+                        Hit::Text { flow: placed.flow, pos: Pos { para: placed.para, offset } }
+                    }
+                    None => Hit::Inline { flow: placed.flow, para: placed.para, range: inline.range.clone(), source: inline.source.clone() },
+                });
+            }
             let text = self.paras.iter().position(|placed| placed.layer == layer && contains(&placed.rect, point));
             if let Some(at) = text {
                 let placed = &self.paras[at];

@@ -193,7 +193,7 @@ impl Document {
         self.text_step(CUT, TextEdit::delete)
     }
 
-    fn text_step(
+    pub(super) fn text_step(
         &mut self,
         label: &'static str,
         op: impl FnOnce(&TextEdit) -> TextEdit,
@@ -376,6 +376,87 @@ impl Document {
         let run = if typed { self.history.open_run() } else { None };
         self.keep_typed(after, run);
         Ok(changed)
+    }
+
+    /// Where the component in a line is written whose words hold the caret or the selection of
+    /// the text being typed, or that the selection covers exactly: its tag's whole source.
+    pub fn inline_element_at_caret(&self) -> Option<Range<usize>> {
+        let editing = self.editing.as_ref()?;
+        let (para, range) = editing.edit.element_at()?;
+        let content = self.content_tags();
+        let flows = guarded(|| flows_in(self.talk(), editing.slide, &content)).ok()?;
+        let flow = &flows[editing.flow.find(&flows)?];
+        let inline = &flow.source.get(para)?.inline;
+        let text: String = editing.edit.paras.get(para)?.spans.iter().map(|span| span.text.as_str()).collect();
+        // It's the paragraph's how-manyth component, as its tags are written in order.
+        let nth = text.get(..range.start)?.chars().filter(|&c| c == slides_format::OPEN || c == slides_format::ALONE).count();
+        let slide = self.talk().slides.get(editing.slide)?;
+        let within = |outer: &Range<usize>, inner: &Range<usize>| outer != inner && outer.start <= inner.start && inner.end <= outer.end;
+        let mut tags: Vec<&Tag> = slide
+            .inline_elements
+            .iter()
+            .filter(|tag| inline.start <= tag.range.start && tag.range.end <= inline.end)
+            .filter(|tag| !slide.inline_elements.iter().any(|other| within(&other.range, &tag.range)))
+            .collect();
+        tags.sort_by_key(|tag| tag.range.start);
+        let tag = tags.get(nth)?;
+        // The head its marker has.
+        let mut at = 0;
+        let head = editing.edit.paras[para].spans.iter().find_map(|span| {
+            let start = at;
+            at += span.text.len();
+            (start <= range.start && range.start < at).then_some(span.style.element.as_ref()).flatten()
+        })?;
+        (head.name == tag.name).then(|| tag.range.clone())
+    }
+
+    /// Sets each attribute of `values` on `thing`, a component in a line of the text being typed,
+    /// or takes it away, as one step named "Change setting", as [`Self::set_attrs_of`] does, and
+    /// returns the slides to show again: only those attributes' bytes change. Typing goes on
+    /// where it was, in the text as it now reads. With no text being typed, it's set as any tag's
+    /// is, and typing starts again at `resume`, the flow and selection it had, if it's given.
+    pub fn set_inline_attrs(&mut self, thing: &Selected, values: &[(&str, Option<&str>)], resume: Option<(usize, Selection)>) -> Result<Vec<usize>, EditRefused> {
+        self.compose(None);
+        let given = self.give_held_first();
+        let Some(editing) = self.editing.clone().filter(|editing| editing.slide == thing.slide) else {
+            let changed = self.set_attrs_of(thing, values)?;
+            if let Some((flow, selection)) = resume.filter(|_| !changed.is_empty() || self.editing.is_none()) {
+                if self.begin_text(thing.slide, flow, selection.anchor) {
+                    self.apply_text(|edit| edit.move_to(selection.anchor, false).move_to(selection.head, true)).ok();
+                }
+            }
+            return Ok(joined(given, changed));
+        };
+        let slide = editing.slide;
+        let Some(change) = self.attrs_change(thing, values)? else {
+            return Ok(given);
+        };
+        if change.is_empty() {
+            return Ok(given);
+        }
+        self.end_typing_run();
+        let depth = self.history.depth();
+        // Not through `make`: the typing isn't finished first, as it goes on.
+        let changed = self.try_make(CHANGE_SETTING, change, Holds::Slide(slide), slide, slide, Join::Alone, None)?;
+        let selection = editing.edit.selection;
+        if self.history.depth() > depth {
+            self.history.mark_last(TextMark { slide, flow: editing.flow.clone(), before: selection, after: Some(selection), flow_after: None, session: editing.session });
+        }
+        // The text reads as it did, but for the component's head: typing goes on in it as it now is.
+        let content = self.content_tags();
+        let flows = guarded(|| flows_in(self.talk(), slide, &content)).unwrap_or_default();
+        match editing.flow.find(&flows) {
+            Some(index) => {
+                let mut edit = editing.edit.clone();
+                edit.paras = flows[index].paras.clone();
+                if edit.typing_style.as_ref().is_some_and(|style| style.element.is_some()) {
+                    edit.typing_style = None;
+                }
+                self.keep_typed(edit, None);
+            }
+            None => self.editing = None,
+        }
+        Ok(joined(given, changed))
     }
 
     /// Aligns the text being typed `align`, and returns the slides to show again. It's the whole

@@ -384,14 +384,66 @@ fn attr_change(talk: &Talk, index: usize, range: &Range<usize>, name: &str, valu
         return Some(Change { edits });
     }
     let mut expected = slide.blocks.clone();
-    with_block(&mut expected, range, &mut |blocks, at| {
+    let found = with_block(&mut expected, range, &mut |blocks, at| {
         if let Block::Tag(tag) = &mut blocks[at] {
             set_attr_read(tag, name, value);
         }
     });
     let change = Change { edits };
     let after = reparse(talk, change.apply(source));
+    if !found {
+        // A component in a line: the slide's text reads the same, and only its head changed.
+        let mut wanted = tag.clone();
+        set_attr_read(&mut wanted, name, value);
+        return inline_reads_as(talk, &after, index, range, &wanted).then_some(change);
+    }
     reads_as(talk, &after, index, &expected).then_some(change)
+}
+
+/// Whether slide `index` of `after` reads as it does in `talk` but for the component in a line at
+/// `range`, which reads as `wanted`: its words and everything else as they were, and every other
+/// component in a line as it was.
+fn inline_reads_as(talk: &Talk, after: &Talk, index: usize, range: &Range<usize>, wanted: &Tag) -> bool {
+    let (Some(old), Some(new)) = (talk.slides.get(index), after.slides.get(index)) else { return false };
+    let alike = |a: &Tag, b: &Tag| {
+        a.name == b.name && a.attrs.len() == b.attrs.len() && a.attrs.iter().zip(&b.attrs).all(|(x, y)| x.name == y.name && x.value == y.value)
+    };
+    reads_as(talk, after, index, &new.blocks)
+        && blocks_alike(&without_heads(&new.blocks), &without_heads(&old.blocks))
+        && old.inline_elements.len() == new.inline_elements.len()
+        && old.inline_elements.iter().zip(&new.inline_elements).all(|(was, now)| {
+            if was.range == *range { alike(now, wanted) } else { alike(now, was) }
+        })
+}
+
+/// `blocks` with the head of every component in a line left out of their spans.
+fn without_heads(blocks: &[Block]) -> Vec<Block> {
+    let spans = |spans: &[crate::model::Span]| -> Vec<crate::model::Span> {
+        spans.iter().map(|span| crate::model::Span { text: span.text.clone(), style: crate::model::Style { element: None, ..span.style.clone() } }).collect()
+    };
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Heading { level, spans: s, range, inline, only_text } => {
+                Block::Heading { level: *level, spans: spans(s), range: range.clone(), inline: inline.clone(), only_text: *only_text }
+            }
+            Block::Paragraph { spans: s, range, inline, only_text } => Block::Paragraph { spans: spans(s), range: range.clone(), inline: inline.clone(), only_text: *only_text },
+            Block::List { ordered, items, range, item_ranges } => Block::List {
+                ordered: *ordered,
+                items: items.iter().map(|item| without_heads(item)).collect(),
+                range: range.clone(),
+                item_ranges: item_ranges.clone(),
+            },
+            Block::Table { rows, cells, rule, range } => Block::Table {
+                rows: rows.iter().map(|row| row.iter().map(|cell| spans(cell)).collect()).collect(),
+                cells: cells.clone(),
+                rule: rule.clone(),
+                range: range.clone(),
+            },
+            Block::Tag(tag) => Block::Tag(Tag { children: without_heads(&tag.children), ..tag.clone() }),
+            other => other.clone(),
+        })
+        .collect()
 }
 
 /// The edits that set attribute `name` of `tag` to `value`, written as [`tag_text`] writes

@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use slides_format::{
-    Block, MAX_LEVEL, MAX_SLIDE_BYTES, Para, ParaKind, Span, Style, block_text, parse_talk, slide_text_for_copy, storable,
+    Block, InlineHead, MAX_LEVEL, MAX_SLIDE_BYTES, Para, ParaKind, Span, Style, block_text, parse_talk, slide_text_for_copy, storable,
     text_flows,
 };
 
@@ -207,6 +207,11 @@ enum Payload {
     Text {
         version: u32,
         paras: Vec<JsonPara>,
+        /// The files of the components in its lines.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<JsonFile>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        files_too_large: bool,
     },
     Slide {
         version: u32,
@@ -293,6 +298,19 @@ struct JsonSpan {
     caps: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spacing: Option<f32>,
+    /// The component in a line whose marker or words this is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    element: Option<JsonHead>,
+}
+
+/// The opening tag of a component in a line: its name, its attributes in order, and the tag as
+/// written. It's taken only as the format would read that tag itself.
+#[derive(Serialize, Deserialize)]
+struct JsonHead {
+    name: String,
+    #[serde(default)]
+    attrs: Vec<(String, String)>,
+    open: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -410,7 +428,7 @@ pub fn read_app_data(metadata: Option<&str>) -> AppData {
         return AppData::Not;
     };
     match serde_json::from_str::<Envelope>(metadata).map(|envelope| envelope.app) {
-        Ok(Payload::Text { version: VERSION, .. }) if metadata.len() <= MAX_BYTES => AppData::Text,
+        Ok(Payload::Text { version: VERSION, paras, files, .. }) if text_len(metadata, &paras, &files) <= MAX_BYTES => AppData::Text,
         Ok(Payload::Slide { version: VERSION, markdown, files, files_too_large }) if markdown.len() <= MAX_BYTES => {
             AppData::Slide(Carried { markdown, files: pasted_files(files, files_too_large) })
         }
@@ -673,6 +691,52 @@ pub fn text_entry(paras: &[Para]) -> Entry {
     Entry { text, metadata }
 }
 
+/// What copying `paras` puts on the clipboard, as [`text_entry`] says, with `files`, those of the
+/// components in their lines, as a copied thing carries its files. Too many files, or too big,
+/// aren't carried, and that's said.
+pub fn text_entry_with(paras: &[Para], files: &[CopiedFile]) -> Entry {
+    if files.is_empty() {
+        return text_entry(paras);
+    }
+    let text = paras.iter().map(para_text).collect::<Vec<_>>().join("\n");
+    let json_paras: Vec<JsonPara> = storable(paras).iter().map(json_para).collect();
+    let fits = serde_json::to_string(&json_paras).is_ok_and(|json| json.len() <= MAX_BYTES);
+    let total = files.iter().fold(0usize, |sum, file| sum.saturating_add(file.bytes.len()));
+    let too_large = files.len() > MAX_CLIPBOARD_FILES || total > MAX_CLIPBOARD_FILES_BYTES;
+    let carried = if too_large { Vec::new() } else { files.iter().map(json_file).collect() };
+    let envelope = Envelope { app: Payload::Text { version: VERSION, paras: json_paras, files: carried, files_too_large: too_large } };
+    let metadata = serde_json::to_string(&envelope).ok().filter(|json| fits && json.len() <= MAX_METADATA_BYTES);
+    Entry { text, metadata }
+}
+
+/// The files the app's text on the clipboard, `metadata`, carries, checked as [`PastedFiles`]
+/// says: none if it isn't the app's text, or its text isn't taken.
+pub fn text_files(metadata: Option<&str>) -> PastedFiles {
+    let Some(metadata) = metadata.filter(|metadata| metadata.len() <= MAX_METADATA_BYTES) else {
+        return PastedFiles::default();
+    };
+    match serde_json::from_str::<Envelope>(metadata).map(|envelope| envelope.app) {
+        Ok(Payload::Text { version: VERSION, paras, files, files_too_large }) if text_len(metadata, &paras, &files) <= MAX_BYTES => {
+            pasted_files(files, files_too_large)
+        }
+        _ => PastedFiles::default(),
+    }
+}
+
+/// How long the app's text `metadata`, holding `paras` and `files`, is as text: all of it if it
+/// carries no files, and its paragraphs alone if it does, which is what's held to [`MAX_BYTES`].
+fn text_len(metadata: &str, paras: &[JsonPara], files: &[JsonFile]) -> usize {
+    if files.is_empty() {
+        return metadata.len();
+    }
+    serde_json::to_string(paras).map_or(usize::MAX, |json| json.len())
+}
+
+/// `file` as the metadata keeps it.
+fn json_file(file: &CopiedFile) -> JsonFile {
+    JsonFile { path: file.path.clone(), bytes: base64::engine::general_purpose::STANDARD.encode(&file.bytes), built_from: file.built_from.clone(), lies: None }
+}
+
 /// What copying a slide whose own text is `markdown` puts on the clipboard, or `None` if it's
 /// more than a paste takes.
 pub fn slide_entry(markdown: &str) -> Option<Entry> {
@@ -682,7 +746,7 @@ pub fn slide_entry(markdown: &str) -> Option<Entry> {
 /// `paras` as the metadata keeps them.
 pub fn encode_paras(paras: &[Para]) -> String {
     let paras = storable(paras).iter().map(json_para).collect();
-    let envelope = Envelope { app: Payload::Text { version: VERSION, paras } };
+    let envelope = Envelope { app: Payload::Text { version: VERSION, paras, files: Vec::new(), files_too_large: false } };
     serde_json::to_string(&envelope).unwrap_or_default()
 }
 
@@ -705,11 +769,11 @@ enum Decoded {
 }
 
 fn decode_text(json: &str) -> Decoded {
-    if json.len() > MAX_BYTES {
+    if json.len() > MAX_METADATA_BYTES {
         return Decoded::Not;
     }
     match serde_json::from_str::<Envelope>(json).map(|envelope| envelope.app) {
-        Ok(Payload::Text { version: VERSION, paras }) => model_paras(paras),
+        Ok(Payload::Text { version: VERSION, paras, files, .. }) if text_len(json, &paras, &files) <= MAX_BYTES => model_paras(paras),
         _ => Decoded::Not,
     }
 }
@@ -891,6 +955,7 @@ fn json_para(para: &Para) -> JsonPara {
                 weight: style.weight,
                 caps: style.caps,
                 spacing: style.spacing,
+                element: style.element.as_ref().map(|head| JsonHead { name: head.name.clone(), attrs: head.attrs.clone(), open: head.open.clone() }),
             }
         })
         .collect();
@@ -938,6 +1003,11 @@ fn model_span(span: JsonSpan) -> Option<Span> {
     if span.spacing.is_some_and(|spacing| !(-0.5..=2.0).contains(&spacing)) {
         return None;
     }
+    // A component's head only as the format reads its tag.
+    let element = match span.element {
+        Some(head) => Some(Box::new(model_head(head)?)),
+        None => None,
+    };
     // Line and paragraph separators are line breaks here: a paragraph ends only between spans'
     // paragraphs.
     let text = clean_typed(&span.text).replace(['\u{2028}', '\u{2029}'], "\n");
@@ -952,9 +1022,33 @@ fn model_span(span: JsonSpan) -> Option<Span> {
         weight: span.weight,
         caps: span.caps,
         spacing: span.spacing,
-        element: None,
+        element,
     };
     Some(Span { text, style })
+}
+
+/// `head` as the model holds it, if it's exactly what the format reads its opening tag as: a
+/// component's name, its attributes in order, and one opening tag, on one line, with nothing
+/// before or after it. Anything else gives `None`.
+fn model_head(head: JsonHead) -> Option<InlineHead> {
+    let named = head.name.chars().next().is_some_and(|first| first.is_ascii_uppercase()) && head.name.chars().all(|c| c.is_ascii_alphanumeric());
+    if !named || head.name == "Text" || head.open.len() > MAX_LINK || head.open.contains(['\n', '\r']) || !head.open.ends_with('>') {
+        return None;
+    }
+    // Read as a line of text holding it, it's the one component there, with that head.
+    let alone = head.open.ends_with("/>");
+    let line = if alone { format!("A {} b\n", head.open) } else { format!("A {}x</{}> b\n", head.open, head.name) };
+    let read = std::panic::catch_unwind(|| {
+        let talk = parse_talk(&line);
+        let flows = text_flows(&talk, 0);
+        let [flow] = flows.as_slice() else { return None };
+        let [para] = flow.paras.as_slice() else { return None };
+        let heads: Vec<&InlineHead> = para.spans.iter().filter_map(|span| span.style.element.as_deref()).collect();
+        let first = heads.first()?;
+        (heads.iter().all(|other| other == first) && talk.slides[0].inline_elements.len() == 1).then(|| (*first).clone())
+    });
+    let read = read.ok().flatten()?;
+    (read.name == head.name && read.attrs == head.attrs && read.open == head.open).then_some(read)
 }
 
 /// Whether `color` is one a pasted span may have: one the talk's text takes, written as the app

@@ -117,7 +117,9 @@ impl SlideEditor {
         if paras.is_empty() {
             return false;
         }
-        write_clipboard(clipboard::text_entry(&paras), cx);
+        // The components in its lines bring their files with them.
+        let files = self.document.as_ref().map(|document| document.read(cx).files_for_text(&paras)).unwrap_or_default();
+        write_clipboard(clipboard::text_entry_with(&paras, &files), cx);
         true
     }
 
@@ -182,7 +184,19 @@ impl SlideEditor {
                         })
                         .collect(),
                 };
-                self.run(|document| document.paste_text(|edit| edit.paste(&paras)), cx);
+                let files = clipboard::text_files(metadata);
+                let mut brought = None;
+                self.run(
+                    |document| {
+                        let (changed, said) = document.paste_text_with_files(&paras, files)?;
+                        brought = Some(said);
+                        Ok(changed)
+                    },
+                    cx,
+                );
+                if let Some(said) = brought.and_then(|brought| brought.said()) {
+                    cx.emit(EditorEvent::Said(said.into()));
+                }
             }
             TextPaste::Plain(text) => {
                 // A line separator is a line break inside the paragraph; in a cell, a space.

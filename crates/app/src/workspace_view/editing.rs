@@ -123,6 +123,28 @@ impl WorkspaceView {
         made
     }
 
+    /// Sets each attribute of `values` on `thing`, a component in a line of text, from the
+    /// inspector, as one edit, or says why it wasn't made. Typing goes on where it was, or starts
+    /// again at `resume` if it ended as the form took the keyboard.
+    pub(crate) fn set_inline_attr_from_inspector(
+        &mut self,
+        thing: &Selected,
+        values: &[(&str, Option<&str>)],
+        resume: Option<(usize, slides_format::Selection)>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditRefused> {
+        let mut made = Err(EditRefused::CouldNotBeMade);
+        self.edit(
+            |document| {
+                let result = document.set_inline_attrs(thing, values, resume);
+                made = result.as_ref().map(|_| ()).map_err(|refused| *refused);
+                result
+            },
+            cx,
+        );
+        made
+    }
+
     /// Sets the word `name` of area `region` of slide `slide` to `value`, or takes it away, from
     /// the inspector, and says whether it was set.
     pub(crate) fn set_region_value_from_inspector(

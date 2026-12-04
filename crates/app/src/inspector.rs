@@ -31,7 +31,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use slides_engine::{ComponentInfo, is_positioned, talk_theme};
-use slides_format::{Block, Span, find_tag, region_value};
+use slides_format::{Block, Selection, Span, find_tag, region_value};
 use toolkit::ComponentSchema;
 
 use crate::added_files::{FileKind, NotAdded};
@@ -193,6 +193,9 @@ struct Field {
 enum Subject {
     /// A thing on a slide, where it is in the talk now.
     Thing(Selected),
+    /// A component in a line of the text being typed, where its tag is in the talk now, and the
+    /// flow and selection typing goes on with once it's changed, if typing has ended meanwhile.
+    Inline { thing: Selected, resume: Option<(usize, Selection)> },
     /// An area of slide `slide`'s layout, and whether the slide's settings move it from where
     /// the layout has it.
     Area { slide: usize, name: String, moved: bool },
@@ -241,6 +244,8 @@ pub struct Inspector {
     workspace: WeakEntity<WorkspaceView>,
     form: Option<Form>,
     looked_up: Option<LookedUp>,
+    /// Whether one of the form's fields had the keyboard as the panel was last drawn.
+    form_has_keyboard: bool,
     pictures: Pictures,
     /// Pictures of a form let go of, which the window lets go of as the panel is drawn.
     retired: Vec<Arc<RenderImage>>,
@@ -254,7 +259,7 @@ impl Inspector {
             .iter()
             .map(|document| cx.observe(document, |_, _, cx| cx.notify()))
             .collect();
-        Inspector { document, workspace, form: None, looked_up: None, pictures: Pictures::default(), retired: Vec::new(), _subscriptions: subscriptions }
+        Inspector { document, workspace, form: None, looked_up: None, form_has_keyboard: false, pictures: Pictures::default(), retired: Vec::new(), _subscriptions: subscriptions }
     }
 
     /// The labels of the fields shown, in order.
@@ -577,7 +582,7 @@ impl Inspector {
     fn talk_attr(&self, name: &str, cx: &App) -> Option<String> {
         let document = self.document.as_ref()?.read(cx);
         match &self.form.as_ref()?.target {
-            Subject::Thing(target) => find_tag(document.talk(), target.slide, &target.source)?.attr(name).map(str::to_string),
+            Subject::Thing(target) | Subject::Inline { thing: target, .. } => find_tag(document.talk(), target.slide, &target.source)?.attr(name).map(str::to_string),
             Subject::Area { slide, name: area, .. } => region_value(document.talk().slides.get(*slide)?, area, name).map(str::to_string),
             Subject::Several => None,
         }

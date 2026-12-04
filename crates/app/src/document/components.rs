@@ -235,7 +235,9 @@ impl Document {
     /// as one step named "Insert component", and selects it: written with what
     /// [`palette::default_attrs`] gives, and, if it takes content, an empty body. One the
     /// palette doesn't offer, or one with no build, puts nothing there. One whose build can't
-    /// be loaded is refused. Nothing is built.
+    /// be loaded is refused. Nothing is built. While the caret is in a paragraph, a heading or a
+    /// list item, one that isn't interactive or built in goes in its line instead, at the caret,
+    /// with the caret in its words if it takes words, and typing goes on.
     pub fn insert_component(&mut self, tag: &str) -> Result<Vec<usize>, EditRefused> {
         let listed = self.palette.iter().any(|entry| !entry.library && entry.tag == tag && entry.state != Some(ComponentState::NeedsBuilding));
         if !listed {
@@ -249,8 +251,19 @@ impl Document {
         let schema = schema.ok_or(EditRefused::ComponentNotLoaded)?;
         let attrs = palette::default_attrs(&schema, &self.deck.theme());
         let attrs: Vec<(&str, &str)> = attrs.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        // While the caret is in a line of text, one that can go in a line goes there.
+        if self.caret_takes_a_component() && !schema.interactive && !guarded(|| self.deck.is_built_in(tag)).unwrap_or(true) {
+            let head = inline_head(tag, &attrs, schema.children).ok_or(EditRefused::CouldNotBeMade)?;
+            return self.text_step(INSERT_COMPONENT, |edit| edit.insert_element(head, schema.children));
+        }
         let body = schema.children.then_some("");
         self.insert_sized(INSERT_COMPONENT, tag, &attrs, COMPONENT_SIZE, body)
+    }
+
+    /// Whether the caret of the text being typed is in a paragraph, a heading or a list item a
+    /// component can be put in a line of: not in a table's cell, nor in a new box not yet written.
+    fn caret_takes_a_component(&self) -> bool {
+        self.editing.as_ref().is_some_and(|editing| editing.slide == self.current && !matches!(editing.flow, FlowKey::Cell { .. } | FlowKey::NewBox { .. }))
     }
 
     /// Puts `copy`, a component of your library, on the current slide as
@@ -405,4 +418,13 @@ impl Document {
         self.typing_notes = None;
         Ok(())
     }
+}
+
+/// The head of component `tag` put in a line, with `attrs`: its opening tag as the format writes
+/// one, of a tag with words if it takes `words`, and self-closing if it doesn't.
+fn inline_head(tag: &str, attrs: &[(&str, &str)], words: bool) -> Option<slides_format::InlineHead> {
+    let alone = tag_text(&NewTag { name: tag, attrs, body: None })?;
+    let open = if words { format!("{}>", alone.strip_suffix(" />")?) } else { alone };
+    let attrs = attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    Some(slides_format::InlineHead { name: tag.to_string(), attrs, open })
 }

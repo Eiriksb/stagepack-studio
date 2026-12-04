@@ -891,3 +891,15 @@ fn a_body_given_anywhere_is_exact_or_refused() {
         }
     }
 }
+
+#[test]
+fn a_component_in_a_line_has_one_attribute_changed() {
+    let source = "# T\n\nUses <Chip kind=\"warn\">AGPL</Chip> and <Chip kind=\"warn\">MIT</Chip>.\n";
+    let talk = parse_talk(source);
+    let first = talk.slides[0].inline_elements[0].range.clone();
+    let change = set_tag_attr(&talk, 0, &first, "kind", Some("ok")).expect("it's set");
+    assert_eq!(change.apply(source), source.replacen("warn", "ok", 1));
+    let second = talk.slides[0].inline_elements[1].range.clone();
+    let change = set_tag_attr(&talk, 0, &second, "kind", None).expect("it's taken away");
+    assert_eq!(change.apply(source), "# T\n\nUses <Chip kind=\"warn\">AGPL</Chip> and <Chip>MIT</Chip>.\n");
+}
