@@ -34,11 +34,11 @@ They are in `target/i3-look/` (git-ignored; open them from there). The implement
 - `starter-3.png`: *Four steps*.
 - `components-8.png`: *Four small pieces* from the components fixture, on the light theme; one chip in a sentence.
 
-The starter's title is aligned left, so no kicker under a centred title is among these pictures.
+- `centred-scratch.png`: no fixture has a centred title with a kicker, so this is a scratch talk (the starter `Kicker`, `region.title: align=center`, a `title` layout; not kept in the repo). The kicker, small square and capitals together, is centred on the slide (its ends are at about 831 and 1090 of 1920, so its middle is at 960), under the centred title. To see it yourself, write that setting in the first slide's settings of a talk with a `<Kicker>` before the title, as the starter's first slide has, and change `align=left` to `align=center`.
 
 ## Hand checks for the owner
 
-- [ ] **Look.** Open the four pictures above. Each chip should sit level with the words around it, the lines above and below shouldn't touch it, and the sentence should read as one.
+- [ ] **Look.** Open the five pictures above. Each chip should sit level with the words around it, the lines above and below shouldn't touch it, and the sentence should read as one.
 - [ ] **Type in a chip in a sentence.** Open the starter talk (or a new talk) and go to *Two crews, one quay*. Click a word inside *On track*: a caret is there, and the chip's form is shown. Type a few letters: they go in the chip, and the pill grows. Click the pill's edge: it is selected whole and the form opens. Check `slides.md`: only that paragraph changed, and the tag is as it was written.
 - [ ] **Backspace at the edges.** Put the caret just inside the chip's start and press Backspace: nothing happens. Just inside its end, press Delete: nothing. Just after the chip, press Backspace: the chip is selected whole; Backspace again deletes it. Undo brings it back.
 - [ ] **Insert one at the caret.** Put the caret in a sentence, then choose *Chip* on the Insert tab: it appears at the caret, with the caret inside its words. With some words selected, the same puts them in the chip. One undo step takes it away (*Insert component*).

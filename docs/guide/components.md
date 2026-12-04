@@ -211,7 +211,7 @@ The starter set
 </Kicker>
 ```
 
-To put a kicker above the slide's title, write `<Region name="title" />` before the kicker, so that it and the heading after it both go in the title's place, and the main region's marker, such as `<Region name="body" />`, after the heading, for the rest. A kicker always starts at the left, so it suits a title aligned at the left: on a `title` slide, write `region.title: align=left` in the slide's settings.
+To put a kicker above the slide's title, write `<Region name="title" />` before the kicker, so that it and the heading after it both go in the title's place, and the main region's marker, such as `<Region name="body" />`, after the heading, for the rest. A kicker follows its region's alignment, so it is centred under a centred title and starts at the left under one aligned at the left: on a `title` slide, write `region.title: align=left` or `align=center` in the slide's settings.
 
 `Steps` puts a numbered circle before each item of a list. `children.items()` gives one element for each item, first to last. This is `components/steps.rs`:
 
