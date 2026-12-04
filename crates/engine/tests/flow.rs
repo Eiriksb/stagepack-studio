@@ -20,6 +20,11 @@ mod probe {
     }
 
     #[component]
+    pub fn Spaced() -> Element {
+        row_of(vec![shape(ShapeKind::Rect, 0.0, 0.0).fill(Color::rgb(255, 0, 0)).child(text("ABC").size(40.0).spacing(0.5))])
+    }
+
+    #[component]
     pub fn Sees(ctx: &Ctx) -> Element {
         text(format!("{} {}", ctx.text_size(), ctx.inline()))
     }
@@ -32,6 +37,7 @@ fn lay_out(source: &str) -> (LaidOutSlide, Fonts) {
     registry.add(probe::Aligned_component());
     registry.add(probe::Wide_component());
     registry.add(probe::Sees_component());
+    registry.add(probe::Spaced_component());
     let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
     (slide, fonts)
 }
@@ -410,4 +416,12 @@ fn a_block_component_sees_the_regions_text() {
     let (slide, _) = lay_out("# T\n\n<Sees />\n");
     let layer = slide.layers.last().unwrap();
     assert_eq!(first_text(layer).buffer.lines[0].text(), "40 false");
+}
+
+#[test]
+fn spaced_text_in_a_shrink_wrapped_box_stays_on_one_line() {
+    let (slide, _) = lay_out("# T\n\n<Spaced />\n");
+    let text = first_text(slide.layers.last().unwrap());
+    assert_eq!(text.buffer.layout_runs().count(), 1, "the last letter wrapped");
+    assert_eq!(text.buffer.lines[0].text(), "ABC");
 }

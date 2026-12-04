@@ -312,7 +312,10 @@ fn ends_a_line(c: char) -> bool {
 pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option<f32>, align: Align, end_line: bool) -> ShapedText {
     let biggest = runs.iter().map(|r| limited_size(r.size)).fold(MIN_TEXT_SIZE, f32::max);
     let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(biggest, biggest * LINE_HEIGHT));
-    buffer.set_size(width, None);
+    // A line's last letter keeps its spacing when the text is shaped, though that isn't measured.
+    // Wrapping at a measured width, with that spacing added back, keeps the last letter on its line.
+    let slack = runs.iter().filter(|run| run.spacing.is_finite()).map(|run| run.spacing * limited_size(run.size)).fold(0.0, f32::max);
+    buffer.set_size(width.map(|width| width + slack), None);
     let alignment = match align {
         Align::Left => TextAlign::Left,
         Align::Center => TextAlign::Center,
