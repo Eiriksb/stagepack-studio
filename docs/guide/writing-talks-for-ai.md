@@ -345,6 +345,18 @@ A talk can run its live terminals and its buttons' typed text in a container of 
 <Chart kind="line" data="assets/sales.csv" x="360" y="260" w="1200" h="640" />
 ```
 
+### A tag inside a sentence
+
+A talk's own component that isn't interactive (such as `<Chip kind="ok">Done</Chip>`), and `<Box>`, `<Shape>` and `<Icon>`, can be written in the middle of a paragraph, a heading or a list item, with no blank lines around them and no `x`, `y`, `w` or `h`:
+
+```markdown
+The rating is <Icon name="star" /> out of five.
+
+- Done <Icon name="idea" />
+```
+
+It is drawn on the line, at the size of the text. Keep its attributes literal (`kind="ok"`, not a computed value) so the owner can still type in the sentence. Other tags in a sentence show their words as plain text with a notice, which `check` reports: an interactive component, `Video`, `Model`, `Map`, `Button`, `Terminal`, `Region` and `Notes` all go on a line of their own. A tag can't go inside another tag's words in a sentence, nor in a table cell. A talk's own component may ask whether it sits in a sentence with `ctx.inline()`, and for the text's size with `ctx.text_size()`.
+
 ## Pictures, videos and the files they use
 
 `check` says when a file a tag names is missing or can't be read. You can't make a binary file by writing text, but an SVG picture is text, so you can write one into `assets/`. If you need a picture, a video or a model, use one the owner put in `assets/`, or use a shape, an icon or a chart. Say so in your reply when a file is missing.

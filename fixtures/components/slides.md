@@ -73,11 +73,7 @@ The starter set
 
 **A card**, with a chip in it
 
-<Chip kind="ok">
-
-Ready
-
-</Chip>
+The card is <Chip kind="ok">Ready</Chip> to use, in the middle of a sentence.
 
 </Card>
 

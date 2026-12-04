@@ -47,19 +47,9 @@ Where we are
 
 **North crew**
 
-The new lamps are up along the east pier.
+The new lamps are up along the east pier and the work is <Chip kind="ok">On track</Chip>.
 
-<Chip kind="ok">
-
-On track
-
-</Chip>
-
-<Chip>
-
-Next: the ferry ramp
-
-</Chip>
+The ferry ramp is <Chip>Next</Chip> on the list.
 
 </Card>
 
@@ -69,19 +59,9 @@ Next: the ferry ramp
 
 **South crew**
 
-The cable to the lighthouse needs a second look.
+The cable to the lighthouse needs a second look, so it is <Chip kind="warn">At risk</Chip>.
 
-<Chip kind="warn">
-
-At risk
-
-</Chip>
-
-<Chip kind="no">
-
-Blocked by weather
-
-</Chip>
+The last lamp is <Chip kind="no">Blocked by weather</Chip> until the wind drops.
 
 </Card>
 

@@ -261,6 +261,41 @@ Each item, like the content as a whole, can be placed once. Placing one item twi
 
 The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
 
+## A component inside a sentence
+
+A component can sit in the middle of a sentence, as a word does. Write its tag inside the paragraph, a heading or a list item, with its words between the tags:
+
+```markdown
+The card is <Chip kind="ok">Ready</Chip> to use, in the middle of a sentence.
+```
+
+The component is drawn on the line at the size of the text around it, with its middle a little above the baseline (0.3 times the text's size), so that it sits level with the letters. It is held to the column's width, and it wraps to the next line whole, as a word does. The lines never touch it: a line is made taller when the component is.
+
+Three things tell a component which of its two places it is in:
+
+- `ctx.inline()` is `true` in a sentence and `false` on a line of its own.
+- `ctx.text_size()` is the size of the text it sits in: the line's, in a sentence, and 40 on a line of its own in a body region.
+- `ctx.text_colour()` is the colour of that text, or the theme's `text` colour.
+
+This is how the starter `Chip` (`components/chip.rs`) makes itself fit. On its own line its words are 20 units high; in a sentence they are `0.75 * ctx.text_size()`, with room around them of 0.3 times that.
+
+By default the component's middle is put level with the middle of the small letters. To stand its bottom on the baseline instead, as a letter stands, end what the component gives back with `.on_baseline()`, as in `shape(ShapeKind::Rect, 18.0, 18.0).fill(ctx.text_colour()).on_baseline()`. Put it last: a modifier called after `.on_baseline()` doesn't reach the element inside it. Outside a sentence it changes nothing.
+
+**What can go in a sentence.** Your own and your library's components that aren't interactive, and the built-in `Box`, `Shape` and `Icon`. Anything else shows its words as plain text, with a notice:
+
+- an interactive component: *An interactive component works only when it's placed on the slide itself.*
+- `Video`, `Model`, `Map`, `Button` or `Terminal`: the notice each has when it is put in text, such as *This video plays only when it's placed on the slide. Drag it out of the text to place it.*
+- `Region` or `Notes`: *<Name> is in the middle of a line. A component goes on a line of its own.*
+- a name that isn't a component, or a component that isn't built or failed to build: the notices a tag on a line of its own gets for these.
+- a tag inside another component's words in a sentence: *<Inner> can't go inside <Outer>'s words, so its words are shown as they are.*
+- a tag in a table cell: *<Name> can't go in a table cell, so its words are shown as they are.*
+
+A picture or a chart in a sentence keeps its old notice and is drawn in the middle of the line.
+
+**Typing it in the editor.** A paragraph whose components have only plain attributes, such as `kind="ok"`, is typed in like any other, and `slides.md` keeps the component's tag exactly as written. Click a word of the component to type in its words and see its form; click its edge to select it whole. Backspace or Delete at its edges does nothing, so its words aren't merged with the sentence by mistake: Backspace just after it selects it, and pressing again deletes it. A paragraph with a component whose attribute is computed, with one component inside another's words, or with one in a table cell can't be typed in as text; a click there says so, and the file stays as it is. *Insert* on the Insert tab puts a component that can go in a sentence at the caret when the caret is in a paragraph, heading or list item; one that takes words uses the selected words as its own.
+
+**In PowerPoint.** A text box holding a component is exported as one picture of the box, made at the export, with the box's words as its alt text, and the export says how many boxes were made into pictures. A PDF keeps real text.
+
 ## Changing with clicks: `ctx.steps`
 
 This is `components/reveal.rs`:
