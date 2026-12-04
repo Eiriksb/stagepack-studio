@@ -1203,3 +1203,242 @@ fn a_character_is_visible_when_it_draws() {
         assert!(slides_format::is_visible_char(c), "{c:?}");
     }
 }
+
+// Elements in a line.
+
+const O: &str = "\u{FFF9}";
+const C: &str = "\u{FFFB}";
+const A: &str = "\u{FFFC}";
+
+fn chip_head() -> InlineHead {
+    InlineHead { name: "Chip".to_string(), attrs: Vec::new(), open: "<Chip>".to_string() }
+}
+
+fn chip_style() -> Style {
+    Style { element: Some(Box::new(chip_head())), ..Style::default() }
+}
+
+/// `a ⟨Chip⟩xy⟨/Chip⟩ b`, the markers and the words carrying the element.
+fn chip_para() -> Para {
+    Para {
+        kind: BODY,
+        spans: vec![plain("a "), styled(&format!("{O}xy{C}"), chip_style()), plain(" b")],
+    }
+}
+
+/// `a ⟨Icon /⟩ b`.
+fn icon_para() -> Para {
+    let head = InlineHead { name: "Icon".to_string(), attrs: Vec::new(), open: "<Icon />".to_string() };
+    Para {
+        kind: BODY,
+        spans: vec![plain("a "), styled(A, Style { element: Some(Box::new(head)), ..Style::default() }), plain(" b")],
+    }
+}
+
+fn chip_at(selection: Selection) -> TextEdit {
+    at(vec![chip_para()], selection)
+}
+
+fn text_of(edit: &TextEdit) -> String {
+    texts(edit).concat()
+}
+
+// Byte offsets in `a ⟨Chip⟩xy⟨/Chip⟩ b`: markers are three bytes.
+const BEFORE_OPEN: usize = 2;
+const AFTER_OPEN: usize = 5;
+const AFTER_X: usize = 6;
+const BEFORE_CLOSE: usize = 7;
+const AFTER_CLOSE: usize = 10;
+
+#[test]
+fn the_caret_steps_into_and_out_of_the_words() {
+    let edit = chip_at(caret(0, BEFORE_OPEN)).move_by(Motion::Right, false);
+    assert_eq!(edit.selection, caret(0, AFTER_OPEN));
+    let edit = chip_at(caret(0, BEFORE_CLOSE)).move_by(Motion::Right, false);
+    assert_eq!(edit.selection, caret(0, AFTER_CLOSE));
+    let edit = chip_at(caret(0, AFTER_OPEN)).move_by(Motion::Left, false);
+    assert_eq!(edit.selection, caret(0, BEFORE_OPEN));
+    // Word motions stop at a marker.
+    let edit = chip_at(caret(0, BEFORE_CLOSE)).move_by(Motion::WordLeft, false);
+    assert_eq!(edit.selection, caret(0, AFTER_OPEN));
+    let edit = chip_at(caret(0, 2)).move_by(Motion::WordRight, false);
+    assert_eq!(edit.selection, caret(0, AFTER_OPEN));
+}
+
+#[test]
+fn backspace_and_delete_at_the_edges() {
+    let whole = format!("a {O}xy{C} b");
+    let edit = chip_at(caret(0, AFTER_OPEN)).backspace();
+    assert_eq!((text_of(&edit), edit.selection), (whole.clone(), caret(0, AFTER_OPEN)));
+    let edit = chip_at(caret(0, BEFORE_CLOSE)).delete();
+    assert_eq!((text_of(&edit), edit.selection), (whole.clone(), caret(0, BEFORE_CLOSE)));
+    // After the closing marker, Backspace selects the chip; a second one removes it.
+    let edit = chip_at(caret(0, AFTER_CLOSE)).backspace();
+    assert_eq!((text_of(&edit), edit.selection), (whole.clone(), range(pos(0, BEFORE_OPEN), pos(0, AFTER_CLOSE))));
+    assert_eq!(text_of(&edit.backspace()), "a  b");
+    // Before the opening marker, Delete does the same.
+    let edit = chip_at(caret(0, BEFORE_OPEN)).delete();
+    assert_eq!((text_of(&edit), edit.selection), (whole, range(pos(0, BEFORE_OPEN), pos(0, AFTER_CLOSE))));
+    assert_eq!(text_of(&edit.delete()), "a  b");
+    // An element without words goes at once, either way.
+    let icon = |selection| at(vec![icon_para()], selection);
+    assert_eq!(text_of(&icon(caret(0, 5)).backspace()), "a  b");
+    assert_eq!(text_of(&icon(caret(0, 2)).delete()), "a  b");
+    // A chip with no words keeps its edges too.
+    let empty = at(vec![Para { kind: BODY, spans: vec![styled(&format!("{O}{C}"), chip_style())] }], caret(0, 3));
+    assert_eq!(text_of(&empty.backspace()), format!("{O}{C}"));
+    assert_eq!(text_of(&empty.delete()), format!("{O}{C}"));
+}
+
+#[test]
+fn a_selection_across_an_edge_keeps_the_chip() {
+    let edit = chip_at(range(pos(0, 0), pos(0, AFTER_X))).delete();
+    assert_eq!(text_of(&edit), format!("{O}y{C} b"));
+    assert_eq!(edit.paras[0].spans[0].style.element, Some(Box::new(chip_head())));
+    assert_eq!(edit.selection, caret(0, 0));
+    // From the words to past the chip, the closing marker stays.
+    let edit = chip_at(range(pos(0, AFTER_X), pos(0, 12))).delete();
+    assert_eq!(text_of(&edit), format!("a {O}x{C}"));
+    assert_eq!(edit.selection, caret(0, AFTER_X));
+    // A selection that holds the whole chip removes it.
+    let edit = chip_at(range(pos(0, 1), pos(0, 11))).insert("-");
+    assert_eq!(text_of(&edit), "a-b");
+}
+
+#[test]
+fn enter_in_the_words_does_nothing() {
+    for offset in [AFTER_OPEN, AFTER_X, BEFORE_CLOSE] {
+        let edit = chip_at(caret(0, offset)).enter();
+        assert_eq!((edit.paras.len(), text_of(&edit)), (1, format!("a {O}xy{C} b")));
+    }
+    assert_eq!(chip_at(caret(0, AFTER_CLOSE)).enter().paras.len(), 2);
+    assert_eq!(chip_at(caret(0, BEFORE_OPEN)).enter().paras.len(), 2);
+    // Typed text with a newline stays in one paragraph there.
+    assert_eq!(chip_at(caret(0, AFTER_X)).insert("p\nq").paras.len(), 1);
+}
+
+#[test]
+fn typing_after_the_chip_is_outside_it() {
+    let edit = chip_at(caret(0, AFTER_CLOSE)).insert("z");
+    let spans = &edit.paras[0].spans;
+    let z = spans.iter().find(|span| span.text.starts_with('z')).unwrap();
+    assert_eq!(z.style.element, None);
+    assert_eq!(z.text, "z b");
+    let edit = chip_at(caret(0, AFTER_X)).insert("z");
+    assert_eq!(text_of(&edit), format!("a {O}xzy{C} b"));
+    let words = edit.paras[0].spans.iter().find(|span| span.text.contains('z')).unwrap();
+    assert_eq!(words.style.element, Some(Box::new(chip_head())));
+    // After an element without words, and before a chip, it's outside as well.
+    let edit = at(vec![icon_para()], caret(0, 5)).insert("z");
+    assert_eq!(edit.paras[0].spans.iter().find(|span| span.text.contains('z')).unwrap().style.element, None);
+    let edit = chip_at(caret(0, BEFORE_OPEN)).insert("z");
+    assert_eq!(edit.paras[0].spans[0].style.element, None);
+}
+
+#[test]
+fn plain_text_never_carries_markers() {
+    let edit = TextEdit::new(vec![body("")]);
+    assert_eq!(text_of(&edit.insert("p\u{FFFC}q")), "pq");
+    assert_eq!(text_of(&edit.insert("p\u{FFF9}q\u{FFFA}r\u{FFFB}")), "pqr");
+    assert_eq!(text_of(&edit.paste(&[body("p\u{FFFC}q\u{FFF9}")])), "pq");
+}
+
+#[test]
+fn copying_half_a_chip_gives_plain_words() {
+    let copied = chip_at(range(pos(0, 0), pos(0, AFTER_X))).copied();
+    assert_eq!(copied.len(), 1);
+    assert_eq!(copied[0].spans, vec![plain("a x")]);
+    // Both markers' worth of the chip, and it's a chip.
+    let whole = chip_at(range(pos(0, 1), pos(0, 11))).copied();
+    let target = at(vec![body("pq")], caret(0, 1)).paste(&whole);
+    assert_eq!(text_of(&target), format!("p {O}xy{C} q"));
+    assert!(target.paras[0].spans.iter().any(|span| span.text == format!("{O}xy{C}") && span.style.element.is_some()));
+    // Pasted into the words of another chip, it's plain words.
+    let inside = chip_at(caret(0, AFTER_X)).paste(&whole);
+    assert_eq!(text_of(&inside), format!("a {O}x xy y{C} b"));
+    assert_eq!(inside.paras[0].spans.iter().filter(|span| span.style.element.is_some()).count(), 1);
+}
+
+#[test]
+fn insert_element_wraps_a_selection() {
+    let edit = chip_at(range(pos(0, 11), pos(0, 12))).insert_element(chip_head(), true);
+    assert_eq!(text_of(&edit), format!("a {O}xy{C} {O}b{C}"));
+    assert_eq!(edit.selection, caret(0, 15));
+    assert!(edit.paras[0].spans.iter().any(|span| span.text == format!("{O}b{C}") && span.style.element.is_some()));
+    // With a caret, the words are empty and the caret is between the markers.
+    let edit = at(vec![body("ab")], caret(0, 1)).insert_element(chip_head(), true);
+    assert_eq!((text_of(&edit), edit.selection), (format!("a{O}{C}b"), caret(0, 4)));
+    assert_eq!(edit.insert("w").paras[0].spans.iter().find(|span| span.text.contains('w')).unwrap().style.element, Some(Box::new(chip_head())));
+    // One that takes no words is U+FFFC, the caret after it.
+    let edit = at(vec![body("ab")], caret(0, 1)).insert_element(chip_head(), false);
+    assert_eq!((text_of(&edit), edit.selection), (format!("a{A}b"), caret(0, 4)));
+    // In another element's words it goes after that element.
+    let edit = chip_at(caret(0, AFTER_X)).insert_element(chip_head(), true);
+    assert_eq!(text_of(&edit), format!("a {O}xy{C}{O}{C} b"));
+}
+
+#[test]
+fn element_at_finds_the_chip() {
+    let found = chip_at(caret(0, AFTER_X)).element_at();
+    assert_eq!(found, Some((0, BEFORE_OPEN..AFTER_CLOSE)));
+    assert_eq!(chip_at(range(pos(0, AFTER_OPEN), pos(0, BEFORE_CLOSE))).element_at(), found);
+    assert_eq!(chip_at(range(pos(0, BEFORE_OPEN), pos(0, AFTER_CLOSE))).element_at(), found);
+    assert_eq!(chip_at(caret(0, 1)).element_at(), None);
+    assert_eq!(chip_at(caret(0, AFTER_CLOSE)).element_at(), None);
+    assert_eq!(at(vec![icon_para()], range(pos(0, 2), pos(0, 5))).element_at(), Some((0, 2..5)));
+}
+
+fn marker_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => op(),
+        1 => Just(Op::Insert("p\u{FFF9}q\u{FFFB}\u{FFFC}".to_string())),
+        1 => Just(Op::Paste(vec![Para { kind: BODY, spans: vec![styled(&format!("{O}ab{C}"), chip_style())] }])),
+    ]
+}
+
+/// Every opening marker has its closing one next, the words between them carry the same
+/// element, and no word outside carries one.
+fn assert_elements_whole(edit: &TextEdit) {
+    for para in &edit.paras {
+        let mut open: Option<&Option<Box<InlineHead>>> = None;
+        for span in &para.spans {
+            for c in span.text.chars() {
+                let element = &span.style.element;
+                match c {
+                    '\u{FFF9}' => {
+                        assert!(open.is_none() && element.is_some(), "{para:?}");
+                        open = Some(element);
+                    }
+                    '\u{FFFB}' => {
+                        assert_eq!(open.take(), Some(element), "{para:?}");
+                    }
+                    '\u{FFFC}' => assert!(open.is_none() && element.is_some(), "{para:?}"),
+                    '\u{FFFA}' => panic!("{para:?}"),
+                    _ => match open {
+                        Some(open) => assert_eq!(open, element, "{para:?}"),
+                        None => assert!(element.is_none(), "{para:?}"),
+                    },
+                }
+            }
+        }
+        assert!(open.is_none(), "{para:?}");
+    }
+}
+
+fn with_chips() -> impl Strategy<Value = TextEdit> {
+    prop::collection::vec(prop_oneof![gen_para(), Just(chip_para()), Just(icon_para())], 0..4).prop_map(|paras| at(paras, caret(0, 0)))
+}
+
+proptest! {
+    #[test]
+    fn edits_never_leave_an_unpaired_marker(edit in with_chips(), ops in prop::collection::vec(marker_op(), 0..40)) {
+        let mut edit = edit;
+        for op in &ops {
+            edit = apply(&edit, op);
+            assert_elements_whole(&edit);
+            assert_elements_whole(&at(edit.copied(), caret(0, 0)));
+            let wrapped = edit.insert_element(chip_head(), true);
+            assert_elements_whole(&wrapped);
+        }
+    }
+}

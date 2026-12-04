@@ -3,9 +3,11 @@
 //! tidy (no empty span, no two neighbours with one style, levels in range) and a selection
 //! on the edges of characters as they're drawn.
 
+use std::ops::Range;
+
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::model::{Span, Style};
+use crate::model::{ALONE, CLOSE, InlineHead, OPEN, Span, Style};
 use crate::rich::{MAX_LEVEL, Para, ParaKind};
 
 /// A place in the text: a byte offset into paragraph `para`'s text, on the edge of a
@@ -141,7 +143,11 @@ impl TextEdit {
         edit.ensure_para();
         let style = edit.style_for_typing();
         let kind = edit.paras[edit.selection.start().para].kind;
-        let text = text.replace("\r\n", "\n").replace(['\r', PARA_SEPARATOR], "\n");
+        let mut text = text.replace("\r\n", "\n").replace(['\r', PARA_SEPARATOR], "\n");
+        if edit.in_words() {
+            // Enter does nothing in a component's words, so a paragraph break doesn't either.
+            text = text.replace('\n', " ");
+        }
         let fragment = text.split('\n').map(|line| Para { kind, spans: span(&clean_line(line), &style) }).collect();
         edit.replace(fragment, true);
         edit
@@ -185,6 +191,17 @@ impl TextEdit {
                 _ => {}
             }
         }
+        let text = para_text(&edit.paras[at.para]);
+        match text[..at.offset].chars().next_back() {
+            Some(OPEN) => return edit,
+            Some(CLOSE) => {
+                if let Some(whole) = elements(&text).into_iter().find(|range| range.end == at.offset) {
+                    edit.selection = Selection { anchor: Pos { para: at.para, offset: whole.start }, head: at };
+                    return edit;
+                }
+            }
+            _ => {}
+        }
         edit.selection.anchor = edit.before(at);
         edit.replace(Vec::new(), false);
         edit
@@ -198,7 +215,19 @@ impl TextEdit {
             return edit;
         }
         if edit.selection.is_caret() {
-            edit.selection.head = edit.after(edit.selection.head);
+            let at = edit.selection.head;
+            let text = para_text(&edit.paras[at.para]);
+            match text[at.offset..].chars().next() {
+                Some(CLOSE) => return edit,
+                Some(OPEN) => {
+                    if let Some(whole) = elements(&text).into_iter().find(|range| range.start == at.offset) {
+                        edit.selection = Selection { anchor: at, head: Pos { para: at.para, offset: whole.end } };
+                        return edit;
+                    }
+                }
+                _ => {}
+            }
+            edit.selection.head = edit.after(at);
         }
         edit.replace(Vec::new(), false);
         edit
@@ -211,6 +240,9 @@ impl TextEdit {
     pub fn enter(&self) -> Self {
         let mut edit = self.clamped();
         edit.ensure_para();
+        if edit.in_words() {
+            return edit;
+        }
         let was_caret = edit.selection.is_caret();
         let pending = edit.pending();
         let style = edit.style_for_typing();
@@ -326,7 +358,18 @@ impl TextEdit {
         };
         let chosen = words[..=under].iter().rev().find(|(_, word)| is_word(word)).unwrap_or(&words[under]);
         let edges = edges(&text);
-        let (start, end) = (floor_edge(&edges, chosen.0), ceil_edge(&edges, chosen.0 + chosen.1.len()));
+        let (mut start, mut end) = (floor_edge(&edges, chosen.0), ceil_edge(&edges, chosen.0 + chosen.1.len()));
+        // A word doesn't hold the markers of a component beside it.
+        let (whole_start, whole_end) = (start, end);
+        while start < end && text[start..].starts_with(is_marker) {
+            start += OPEN.len_utf8();
+        }
+        while end > start && text[..end].ends_with(is_marker) {
+            end -= OPEN.len_utf8();
+        }
+        if start == end {
+            (start, end) = (whole_start, whole_end);
+        }
         edit.selection = Selection { anchor: Pos { para: at.para, offset: start }, head: Pos { para: at.para, offset: end } };
         edit
     }
@@ -374,7 +417,13 @@ impl TextEdit {
     pub fn paste(&self, paras: &[Para]) -> Self {
         let mut edit = self.clamped();
         edit.ensure_para();
-        let fragment = paras.iter().flat_map(clean_para).collect();
+        let mut fragment: Vec<Para> = paras.iter().flat_map(clean_para).collect();
+        if edit.in_words() {
+            // An element doesn't go inside another's words: what's pasted there is plain words.
+            for para in &mut fragment {
+                para.spans = para.spans.iter().map(|span| unmarked(span)).collect();
+            }
+        }
         let (start, end) = (edit.selection.start().para, edit.selection.end().para);
         let before = edit.paras.len();
         edit.replace(fragment, true);
@@ -395,9 +444,71 @@ impl TextEdit {
                 let para = &edit.paras[index];
                 let from = if index == start.para { start.offset } else { 0 };
                 let to = if index == end.para { end.offset } else { text_len(para) };
-                Para { kind: para.kind, spans: slice(&para.spans, from, to) }
+                Para { kind: para.kind, spans: normalize(slice(&para.spans, from, to), None) }
             })
             .collect()
+    }
+
+    /// Puts an element in a line: the paragraph, and the bytes from its opening marker to past
+    /// its closing one (or past its U+FFFC), of the element whose words hold the caret or
+    /// selection, or that the selection covers exactly.
+    pub fn element_at(&self) -> Option<(usize, Range<usize>)> {
+        let edit = self.clamped();
+        let (start, end) = (edit.selection.start(), edit.selection.end());
+        if start.para != end.para {
+            return None;
+        }
+        let text = para_text(edit.paras.get(start.para)?);
+        let exact = elements(&text).into_iter().find(|range| range.start == start.offset && range.end == end.offset);
+        let range = exact.or_else(|| words_around(&text, start.offset, end.offset))?;
+        Some((start.para, range))
+    }
+
+    /// Inserts an element with `head` at the caret. One that `takes_words` holds the
+    /// selection, if it's within one paragraph and holds no marker, and otherwise holds
+    /// nothing; the caret ends inside its words. One that doesn't is a single U+FFFC, and the
+    /// caret ends after it. With the caret in another element's words, it goes after that
+    /// element, and a selection that isn't wrapped is left, the element put at its head.
+    pub fn insert_element(&self, head: InlineHead, takes_words: bool) -> Self {
+        let mut edit = self.clamped();
+        edit.ensure_para();
+        let (start, end) = (edit.selection.start(), edit.selection.end());
+        let text = para_text(&edit.paras[start.para]);
+        let wraps = takes_words
+            && !edit.selection.is_caret()
+            && start.para == end.para
+            && !text[start.offset..end.offset].chars().any(is_marker)
+            && words_around(&text, start.offset, end.offset).is_none();
+        if !wraps {
+            let mut at = edit.selection.head;
+            let text = para_text(&edit.paras[at.para]);
+            if let Some(range) = words_around(&text, at.offset, at.offset) {
+                at.offset = range.end;
+            }
+            edit.selection = Selection::caret(at);
+        }
+        let style = edit.style_for_typing();
+        let (start, end) = (edit.selection.start(), edit.selection.end());
+        let para = &edit.paras[start.para];
+        let kind = para.kind;
+        let element = Some(Box::new(head));
+        let marker = |c: char| Span { text: c.to_string(), style: Style { element: element.clone(), ..style.clone() } };
+        let mut spans = Vec::new();
+        if takes_words {
+            spans.push(marker(OPEN));
+            for words in slice(&para.spans, start.offset, end.offset) {
+                spans.push(Span { text: words.text, style: Style { element: element.clone(), ..words.style } });
+            }
+            spans.push(marker(CLOSE));
+        } else {
+            spans.push(marker(ALONE));
+        }
+        edit.replace(vec![Para { kind, spans }], false);
+        if takes_words {
+            edit.selection.head.offset -= CLOSE.len_utf8();
+            edit.selection.anchor = edit.selection.head;
+        }
+        edit
     }
 
     /// The selection's style and kind, for the toolbar.
@@ -497,7 +608,8 @@ impl TextEdit {
         }
         let text = para_text(&self.paras[at.para]);
         let offset = text.split_word_bound_indices().rev().find(|(start, word)| *start < at.offset && is_word(word)).map(|(start, _)| start);
-        Pos { para: at.para, offset: floor_edge(&edges(&text), offset.unwrap_or(0)) }
+        let stop = marker_stops(&text).into_iter().rev().find(|&stop| stop < at.offset).unwrap_or(0);
+        Pos { para: at.para, offset: floor_edge(&edges(&text), offset.unwrap_or(0).max(stop)) }
     }
 
     /// The start of the word after `at`, or, with none, the end of the paragraph, or, from
@@ -508,7 +620,8 @@ impl TextEdit {
             return self.after(at);
         }
         let offset = text.split_word_bound_indices().find(|(start, word)| *start > at.offset && is_word(word)).map(|(start, _)| start);
-        Pos { para: at.para, offset: ceil_edge(&edges(&text), offset.unwrap_or(text.len())) }
+        let stop = marker_stops(&text).into_iter().find(|&stop| stop > at.offset).unwrap_or(text.len());
+        Pos { para: at.para, offset: ceil_edge(&edges(&text), offset.unwrap_or(text.len()).min(stop)) }
     }
 
     /// The style chosen for what a caret types next, if one was.
@@ -519,12 +632,30 @@ impl TextEdit {
     /// The style a caret types: the one chosen for it, or that of the character before it,
     /// or, at the start of a paragraph, after it.
     fn caret_style(&self) -> Style {
-        if let Some(style) = &self.typing_style {
-            return style.clone();
-        }
-        let at = self.selection.head;
-        let Some(para) = self.paras.get(at.para) else { return Style::default() };
-        style_around(para, at.offset).unwrap_or_default()
+        let mut style = match &self.typing_style {
+            Some(style) => style.clone(),
+            None => {
+                let at = self.selection.head;
+                let Some(para) = self.paras.get(at.para) else { return Style::default() };
+                style_around(para, at.offset).unwrap_or_default()
+            }
+        };
+        style.element = self.element_at_offset(self.selection.head);
+        style
+    }
+
+    /// The head of the element whose words `at` is in: what's typed there is its words.
+    /// Anywhere else, including just after an element, nothing.
+    fn element_at_offset(&self, at: Pos) -> Option<Box<InlineHead>> {
+        let para = self.paras.get(at.para)?;
+        let range = words_around(&para_text(para), at.offset, at.offset)?;
+        style_around(para, range.start + OPEN.len_utf8())?.element
+    }
+
+    /// Whether either end of the selection is in an element's words.
+    fn in_words(&self) -> bool {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        [start, end].into_iter().any(|at| self.paras.get(at.para).is_some_and(|para| words_around(&para_text(para), at.offset, at.offset).is_some()))
     }
 
     /// The style typing takes: a caret's, or that of the selection's first character.
@@ -532,10 +663,12 @@ impl TextEdit {
         if self.selection.is_caret() {
             return self.caret_style();
         }
-        self.selected_styles().into_iter().next().unwrap_or_else(|| {
+        let mut style = self.selected_styles().into_iter().next().unwrap_or_else(|| {
             let at = self.selection.start();
             style_around(&self.paras[at.para], at.offset).unwrap_or_default()
-        })
+        });
+        style.element = self.element_at_offset(self.selection.start());
+        style
     }
 
     /// The style of each piece of selected text, in order.
@@ -616,27 +749,60 @@ impl TextEdit {
         let kind = self.paras[start.para].kind;
         let head = slice(&self.paras[start.para].spans, 0, start.offset);
         let tail = slice(&self.paras[end.para].spans, end.offset, usize::MAX);
+        let kept = self.kept_markers(start, end);
         let count = fragment.len();
         let mut fragment = fragment.into_iter();
         let (new, caret) = match (fragment.next(), fragment.next_back()) {
-            (None, _) => (vec![Para { kind, spans: join(head, tail) }], start),
+            (None, _) => (vec![Para { kind, spans: join(join(head, kept), tail) }], start),
             (Some(only), None) => {
                 let caret = Pos { para: start.para, offset: start.offset + spans_len(&only.spans) };
                 let kind = if head.is_empty() && tail.is_empty() { only.kind } else { kind };
-                (vec![Para { kind, spans: join(join(head, only.spans), tail) }], caret)
+                (vec![Para { kind, spans: join(join(join(head, only.spans), kept), tail) }], caret)
             }
             (Some(first), Some(last)) => {
                 let caret = Pos { para: start.para + count - 1, offset: spans_len(&last.spans) };
                 let first_kind = if head.is_empty() { first.kind } else { kind };
                 let mut new = vec![Para { kind: first_kind, spans: join(head, first.spans) }];
                 new.extend(fragment);
-                new.push(Para { kind: last.kind, spans: join(last.spans, tail) });
+                new.push(Para { kind: last.kind, spans: join(join(last.spans, kept), tail) });
                 (new, caret)
             }
         };
+        let made = new.len();
         self.paras.splice(start.para..=end.para, new);
+        // What's left of the edit has its elements whole, whatever was cut or pasted.
+        let mut caret = caret;
+        for index in start.para..start.para + made {
+            let spans = std::mem::take(&mut self.paras[index].spans);
+            let offset = (index == caret.para).then_some(&mut caret.offset);
+            self.paras[index].spans = normalize(spans, offset);
+        }
         let caret = self.clamp(caret, forward);
         self.selection = Selection::caret(caret);
+    }
+
+    /// The markers in the selection whose partner is outside it: a deletion leaves them.
+    fn kept_markers(&self, start: Pos, end: Pos) -> Vec<Span> {
+        let mut kept = Vec::new();
+        for index in start.para..=end.para {
+            let para = &self.paras[index];
+            let text = para_text(para);
+            let from = if index == start.para { start.offset } else { 0 };
+            let to = if index == end.para { end.offset } else { text.len() };
+            let inside = |at: usize| from <= at && at < to;
+            for range in elements(&text) {
+                let (open, close) = (range.start, range.end - CLOSE.len_utf8());
+                if range.len() == OPEN.len_utf8() {
+                    continue;
+                }
+                match (inside(open), inside(close)) {
+                    (true, false) => kept.extend(slice(&para.spans, open, open + OPEN.len_utf8())),
+                    (false, true) => kept.extend(slice(&para.spans, close, range.end)),
+                    _ => {}
+                }
+            }
+        }
+        kept
     }
 }
 
@@ -722,7 +888,7 @@ pub fn is_bidi_control(c: char) -> bool {
 /// A line of typed text as the model holds it: a line separator a line break, other
 /// control characters dropped.
 fn clean_line(line: &str) -> String {
-    line.chars().filter(|&c| !is_dropped(c)).map(|c| if c == LINE_SEPARATOR { '\n' } else { c }).collect()
+    line.chars().filter(|&c| !is_dropped(c) && !is_marker(c)).map(|c| if c == LINE_SEPARATOR { '\n' } else { c }).collect()
 }
 
 /// A pasted paragraph as the model holds it, its kind in range: line endings, across
@@ -743,15 +909,17 @@ fn clean_para(para: &Para) -> Vec<Para> {
                 '\r' | '\n' | LINE_SEPARATOR => text.push('\n'),
                 PARA_SEPARATOR => {
                     spans.push(Span { text: std::mem::take(&mut text), style: span.style.clone() });
-                    out.push(Para { kind, spans: tidy(std::mem::take(&mut spans)) });
+                    out.push(Para { kind, spans: normalize(tidy(std::mem::take(&mut spans)), None) });
                 }
                 c if is_dropped(c) => {}
+                // Only an element's own markers stay.
+                c if is_marker(c) && (c == '\u{fffa}' || span.style.element.is_none()) => {}
                 c => text.push(c),
             }
         }
         spans.push(Span { text, style: span.style.clone() });
     }
-    out.push(Para { kind, spans: tidy(spans) });
+    out.push(Para { kind, spans: normalize(tidy(spans), None) });
     out
 }
 
@@ -822,4 +990,102 @@ fn tidy(spans: Vec<Span>) -> Vec<Span> {
         }
     }
     out
+}
+
+/// Whether `c` is one of the four code points that mark an element in a line, which plain
+/// text never holds.
+fn is_marker(c: char) -> bool {
+    matches!(c, '\u{fff9}'..='\u{fffc}')
+}
+
+/// The byte ranges of the elements in `text`: from an opening marker to past its closing one,
+/// or the one code point of an element without words.
+fn elements(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut open = None;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        match c {
+            OPEN => open = Some(at),
+            CLOSE => found.extend(open.take().map(|start| start..end)),
+            ALONE => found.push(at..end),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The element, as [`elements`] gives it, whose words hold the bytes `from` to `to`.
+fn words_around(text: &str, from: usize, to: usize) -> Option<Range<usize>> {
+    let gap = OPEN.len_utf8();
+    elements(text).into_iter().find(|range| range.len() > gap && range.start + gap <= from && to + gap <= range.end)
+}
+
+/// The offsets at either side of each marker in `text`: where word motions stop.
+fn marker_stops(text: &str) -> Vec<usize> {
+    text.char_indices().filter(|&(_, c)| is_marker(c)).flat_map(|(at, c)| [at, at + c.len_utf8()]).collect()
+}
+
+/// A span without its element, and without the markers that made it one.
+fn unmarked(span: &Span) -> Span {
+    Span { text: span.text.chars().filter(|&c| !is_marker(c)).collect(), style: Style { element: None, ..span.style.clone() } }
+}
+
+/// `spans` with every element whole: a marker with no partner is dropped, a word between
+/// partners carries their element, and one outside any is plain. An element doesn't hold
+/// another. `caret`, a byte offset into the text, is moved to follow what was dropped.
+fn normalize(spans: Vec<Span>, mut caret: Option<&mut usize>) -> Vec<Span> {
+    let touched = spans.iter().any(|span| span.style.element.is_some() || span.text.contains(is_marker));
+    if !touched {
+        return spans;
+    }
+    let chars: Vec<(char, &Style)> = spans.iter().flat_map(|span| span.text.chars().map(move |c| (c, &span.style))).collect();
+    let mut offsets = Vec::with_capacity(chars.len());
+    let mut total = 0;
+    for &(c, _) in &chars {
+        offsets.push(total);
+        total += c.len_utf8();
+    }
+    let mut keep = vec![true; chars.len()];
+    let mut words: Vec<Option<Box<InlineHead>>> = vec![None; chars.len()];
+    let mut open: Option<usize> = None;
+    for (index, &(c, style)) in chars.iter().enumerate() {
+        match c {
+            OPEN if style.element.is_some() => {
+                if let Some(earlier) = open.replace(index) {
+                    keep[earlier] = false;
+                }
+            }
+            CLOSE if style.element.is_some() => match open {
+                Some(from) if chars[from].1.element == style.element => {
+                    for word in from + 1..index {
+                        words[word] = style.element.clone();
+                    }
+                    open = None;
+                }
+                _ => keep[index] = false,
+            },
+            ALONE if style.element.is_some() && open.is_none() => {}
+            c if is_marker(c) => keep[index] = false,
+            _ => {}
+        }
+    }
+    if let Some(from) = open {
+        keep[from] = false;
+    }
+    let mut out = Vec::with_capacity(chars.len());
+    for (index, &(c, style)) in chars.iter().enumerate() {
+        if !keep[index] {
+            if let Some(caret) = caret.as_deref_mut().filter(|caret| offsets[index] < **caret) {
+                *caret -= c.len_utf8();
+            }
+            continue;
+        }
+        let mut style = style.clone();
+        if !is_marker(c) {
+            style.element = words[index].clone();
+        }
+        out.push(Span { text: c.to_string(), style });
+    }
+    tidy(out)
 }

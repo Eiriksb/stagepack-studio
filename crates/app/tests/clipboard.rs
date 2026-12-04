@@ -1086,6 +1086,7 @@ fn style() -> impl Strategy<Value = Style> {
         weight,
         caps,
         spacing,
+        element: None,
     })
 }
 
@@ -1516,4 +1517,19 @@ fn a_paste_never_sets_a_talk_wide_setting_with_files_either() {
             assert_eq!(talk_settings(document.talk()), before, "{what} into {into:?}: {:?}", document.source());
         }
     }
+}
+
+#[test]
+fn copied_plain_text_leaves_out_the_marks_of_a_component_in_a_line() {
+    let chip = slides_format::InlineHead { name: "Chip".into(), attrs: Vec::new(), open: "<Chip>".into() };
+    let styled = Style { element: Some(Box::new(chip)), ..Style::default() };
+    let paras = [Para {
+        kind: ParaKind::Body,
+        spans: vec![
+            Span { text: "a ".into(), style: Style::default() },
+            Span { text: "\u{FFF9}xy\u{FFFB}".into(), style: styled },
+            Span { text: " b\u{FFFC}".into(), style: Style::default() },
+        ],
+    }];
+    assert_eq!(text_entry(&paras).text, "a xy b");
 }

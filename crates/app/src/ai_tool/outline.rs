@@ -58,7 +58,8 @@ fn first_words(talk: &slides_format::Talk, index: usize) -> String {
     for flow in text_flows(talk, index) {
         for para in flow.paras {
             for span in para.spans {
-                text.push_str(&span.text);
+                // The marks of a component in a line aren't words.
+                text.extend(span.text.chars().filter(|c| !('\u{fff9}'..='\u{fffc}').contains(c)));
             }
             text.push(' ');
         }

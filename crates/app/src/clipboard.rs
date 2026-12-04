@@ -861,8 +861,10 @@ fn slide_words(markdown: &str) -> Result<TextPaste, TooLarge> {
     })
 }
 
+/// A paragraph's text as plain text: the marks of a component in a line aren't words, and its
+/// own words stay.
 fn para_text(para: &Para) -> String {
-    para.spans.iter().map(|span| span.text.as_str()).collect()
+    para.spans.iter().flat_map(|span| span.text.chars()).filter(|c| !('\u{fff9}'..='\u{fffc}').contains(c)).collect()
 }
 
 fn json_para(para: &Para) -> JsonPara {

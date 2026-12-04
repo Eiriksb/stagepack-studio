@@ -996,3 +996,14 @@ fn the_starter_talk_checks_clean() {
     assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(text(&output.stdout), "No problems found.\n");
 }
+
+#[test]
+fn the_outline_leaves_out_the_marks_of_a_component_in_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(&talk).unwrap();
+    std::fs::write(talk.join("slides.md"), "# Hello <Chip>big</Chip> there\n").unwrap();
+    let output = run(&["outline", talk.to_str().unwrap(), "--json"], dir.path());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json[0]["first_words"], "Hello big there");
+}
