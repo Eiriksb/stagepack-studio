@@ -395,15 +395,29 @@ impl Document {
 
     /// Puts `paras` in place of the selection of the text being typed, as one step named "Paste",
     /// once the files of the components in their lines, among `files`, are brought into the talk,
-    /// as [`Self::bring_files`] brings a pasted thing's. What there is to say of them is given.
+    /// as [`Self::bring_files`] brings a pasted thing's. Each path a component's attribute names
+    /// that had to change is made to name the file as added; a head that can't be made to name it
+    /// exactly is pasted as it is, and that's said as left out. What there is to say of them is
+    /// given.
     pub fn paste_text_with_files(&mut self, paras: &[Para], files: PastedFiles) -> Result<(Vec<usize>, Brought), EditRefused> {
         let uses = inline_uses(paras);
-        let brought = if uses.is_empty() || (files.files.is_empty() && !files.too_large) {
-            Brought::default()
-        } else {
-            self.bring_files(&uses, files).1
-        };
-        let changed = self.paste_text(|edit| edit.paste(paras))?;
+        if uses.is_empty() || (files.files.is_empty() && !files.too_large) {
+            let changed = self.paste_text(|edit| edit.paste(paras))?;
+            return Ok((changed, Brought::default()));
+        }
+        let (renames, mut brought) = self.bring_files(&uses, files);
+        let mut paras = paras.to_vec();
+        if !renames.is_empty() {
+            for span in paras.iter_mut().flat_map(|para| &mut para.spans) {
+                let Some(head) = &mut span.style.element else { continue };
+                match guarded(|| renamed_head(head, &renames)).ok().flatten() {
+                    Some(renamed) => **head = renamed,
+                    None => brought.left_out = true,
+                }
+            }
+        }
+        let changed = self.paste_text(|edit| edit.paste(&paras))?;
+        brought.look_for_lone_builds(self);
         Ok((changed, brought))
     }
 
@@ -523,6 +537,24 @@ impl Document {
             })
             .collect()
     }
+}
+
+/// `head`, a component's in a line, with each path its attributes name that `renames` has,
+/// `(as it was, as added)`, made to name the file as added, as [`added_files::rename_uses`]
+/// renames it, its other bytes as they were. It's `head` itself if it names none of them, and
+/// `None` if it can't be read back as one head naming them exactly.
+fn renamed_head(head: &slides_format::InlineHead, renames: &[(String, String)]) -> Option<slides_format::InlineHead> {
+    let line = |open: &str| if open.ends_with("/>") { format!("A {open} b\n") } else { format!("A {open}x</{}> b\n", head.name) };
+    let renamed = added_files::rename_uses(&line(&head.open), renames)?;
+    let talk = parse_talk(&renamed);
+    let flows = slides_format::text_flows(&talk, 0);
+    let [flow] = flows.as_slice() else { return None };
+    let [para] = flow.paras.as_slice() else { return None };
+    let heads: Vec<&slides_format::InlineHead> = para.spans.iter().filter_map(|span| span.style.element.as_deref()).collect();
+    let first = (*heads.first()?).clone();
+    let one = heads.iter().all(|other| **other == first) && talk.slides.first()?.inline_elements.len() == 1;
+    // Only its head changed: read back in a line of its own, it's the line renamed.
+    (one && first.name == head.name && line(&first.open) == renamed).then_some(first)
 }
 
 /// The components in the lines of `paras`, each written as a tag of its own, a blank line between

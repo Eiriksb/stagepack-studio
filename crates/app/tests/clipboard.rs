@@ -1581,3 +1581,33 @@ fn a_chips_head_is_taken_only_as_the_format_reads_it() {
         assert_eq!(decode_paras(&chip(name, open)), None, "{open:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_pasted_chip_names_the_file_it_brought(cx: &mut TestAppContext) {
+    // Talk A's chip names its picture; talk B has a different file by that name.
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("assets")).unwrap();
+    let png = Pixmap::new(4, 4).unwrap().encode_png().unwrap();
+    std::fs::write(folder.path().join("assets/chart.png"), &png).unwrap();
+    let from = open_in(cx, folder, "# T\n\nUses <Chip src=\"assets/chart.png\">AGPL</Chip>.\n");
+    let theirs = tempfile::tempdir().unwrap();
+    std::fs::create_dir(theirs.path().join("assets")).unwrap();
+    std::fs::write(theirs.path().join("assets/chart.png"), "their own").unwrap();
+    let into = open_in(cx, theirs, "# A\n\nWords\n");
+    let into_folder = into._folder.path().to_path_buf();
+
+    from.click_text(cx, 1, pos(0, 0));
+    from.press(cx, "shift-end");
+    from.press(cx, "ctrl-c");
+    into.click_text(cx, 1, pos(0, 5));
+    into.press(cx, "ctrl-v");
+    let pasted = "# A\n\nWordsUses <Chip src=\"assets/chart-2.png\">AGPL</Chip>.\n";
+    assert_eq!(into.source(cx), pasted, "the chip names the picture as it was added");
+    assert_eq!(into.status(cx), None);
+    into.press(cx, "ctrl-s");
+    cx.run_until_parked();
+    into.settle(cx);
+    assert_eq!(std::fs::read(into_folder.join("assets/chart-2.png")).unwrap(), png);
+    assert_eq!(std::fs::read_to_string(into_folder.join("assets/chart.png")).unwrap(), "their own");
+    assert_eq!(std::fs::read_to_string(into_folder.join("slides.md")).unwrap(), pasted);
+}
