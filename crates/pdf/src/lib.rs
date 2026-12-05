@@ -295,6 +295,12 @@ fn draw_text(surface: &mut Surface, text: &ShapedText, x: f32, y: f32, fonts: &m
     surface.pop();
 }
 
+/// Whether `c` is one of the characters the engine draws for a component in a line, which take no
+/// room and draw nothing: its markers, the invisible separator and the combining grapheme joiner.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{FFF9}'..='\u{FFFC}' | '\u{2063}' | '\u{34F}')
+}
+
 fn draw_glyph_group(
     surface: &mut Surface,
     glyphs: &[LayoutGlyph],
@@ -317,7 +323,13 @@ fn draw_glyph_group(
         .map(|(i, g)| {
             let here = g.x + g.x_offset * g.font_size;
             let next = glyphs.get(i + 1).map_or(here + g.w, |n| n.x + n.x_offset * n.font_size);
-            let range = if line_text.get(g.start..g.end).is_some() { g.start..g.end } else { 0..0 };
+            // A glyph of text that draws nothing, as stands for a component in a line, gives no
+            // text to copy or search.
+            let range = match line_text.get(g.start..g.end) {
+                Some(text) if !text.is_empty() && text.chars().all(is_unseen) => g.start..g.start,
+                Some(_) => g.start..g.end,
+                None => 0..0,
+            };
             KrillaGlyph::new(GlyphId::new(u32::from(g.glyph_id)), (next - here) / size, 0.0, 0.0, 0.0, range, None)
         })
         .collect();

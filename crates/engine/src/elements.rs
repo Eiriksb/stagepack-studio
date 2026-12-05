@@ -72,6 +72,11 @@ const DEFAULT_HEIGHT: f32 = 200.0;
 const POSITIONED_ROOM: f32 = 1200.0;
 /// What's said of an interactive component inside another tag, which draws but takes no presses.
 pub const INTERACTIVE_NOT_PLACED: &str = "An interactive component works only when it's placed on the slide itself.";
+/// The most components a paragraph draws in its lines: each past them shows its words, so an
+/// untrusted talk can't make a slide's layout take long.
+pub const MOST_INLINE_IN_A_PARAGRAPH: usize = 64;
+/// What's said of a paragraph with more components in its lines than it draws.
+pub const TOO_MANY_INLINE: &str = "Only the first 64 components in a paragraph are drawn, so the rest show their words.";
 /// What's said for a component that didn't run, as the slide's components had used up their time.
 const NOT_RUN: &str = "not run, as this slide's components took too long";
 const DEFAULT_RADIUS: f32 = 24.0;

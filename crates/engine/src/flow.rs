@@ -12,7 +12,7 @@ use taffy::prelude::{
 use tiny_skia::{Path, PathBuilder, Pixmap};
 use toolkit::{Color, Theme};
 
-use crate::elements::{InlineLook, PathLook, ShapeLook, path_items, shape_items};
+use crate::elements::{InlineLook, MOST_INLINE_IN_A_PARAGRAPH, PathLook, ShapeLook, TOO_MANY_INLINE, path_items, shape_items};
 use crate::native::{MAX_TABLE_CELLS, Semantic, native_elements};
 use crate::placeholder::placeholder_items;
 use crate::text_geometry::{DrawnBlock, DrawnInline, DrawnTable, DrawnText, LayerText};
@@ -912,7 +912,7 @@ impl<'a, 'env> Flow<'a, 'env> {
                     let rect = Rect { x: at.0, y: at.1, w: layout.content_box_width(), h: layout.content_box_height() };
                     let (range, inline, size) = (key.range.clone(), key.inline.clone(), key.size);
                     let cell = key.cell.then_some(Rect { x, y, w, h });
-                    self.drawn.texts.push(DrawnText { range, inline, rect, size, align, shaped: Some((drawn, text.buffer.clone())), cell });
+                    self.drawn.texts.push(DrawnText { range, inline, rect, size, align, shaped: Some((drawn, text.buffer.clone())), cell, base: 0 });
                 }
                 items.push(DisplayItem::Text { text, x: at.0, y: at.1 });
                 for (inline, drawing) in placed {
@@ -958,7 +958,7 @@ impl<'a, 'env> Flow<'a, 'env> {
             let inline = range.end..range.end;
             let rect = Rect { x, y, w, h };
             let size = self.region.size;
-            self.drawn.texts.push(DrawnText { range: range.clone(), inline, rect, size, align: Align::Left, shaped: None, cell: None });
+            self.drawn.texts.push(DrawnText { range: range.clone(), inline, rect, size, align: Align::Left, shaped: None, cell: None, base: 0 });
         }
         for child in self.tree.children(node).expect("every node is in the tree") {
             self.draw(child, (x, y), items);
@@ -1131,26 +1131,31 @@ impl Flow<'_, '_> {
         let tags: Vec<Tag> = self.tags_in(inline).into_iter().cloned().collect();
         let mut standing = Vec::new();
         for (index, component) in components_in(&spans).into_iter().enumerate() {
-            let tag = tags.get(index).filter(|tag| tag.name == component.head.name);
-            if let Some(tag) = tag {
-                for inner in self.inline_tags.iter().filter(|inner| inner.range != tag.range && tag.range.start <= inner.range.start && inner.range.end <= tag.range.end) {
-                    self.notice(format!("{} can't go inside {}'s words, so its words are shown as they are.", inner.name, tag.name));
-                }
+            // Past the most a paragraph draws, the rest show their words.
+            if standing.len() >= MOST_INLINE_IN_A_PARAGRAPH {
+                self.notice(TOO_MANY_INLINE.to_string());
+                break;
+            }
+            // One that no tag written in the talk matches shows its words, as nothing says where it's written.
+            let Some(tag) = tags.get(index).filter(|tag| tag.name == component.head.name) else { continue };
+            for inner in self.inline_tags.iter().filter(|inner| inner.range != tag.range && tag.range.start <= inner.range.start && inner.range.end <= tag.range.end) {
+                self.notice(format!("{} can't go inside {}'s words, so its words are shown as they are.", inner.name, tag.name));
             }
             // The text it sits in is its words', or else its marker's.
             let words_at = component.range.start + OPEN.len_utf8();
             let base = run_at(&runs, if component.words.as_ref().is_some_and(|words| !words.is_empty()) { words_at } else { component.range.start }).clone();
             let children = component.words.map(|words| {
-                // Its words come after text that takes no room, so that their offsets are the paragraph's.
+                // Its words come after a marker's worth of text that takes no room, so that, from
+                // the marker's offset, their offsets are the paragraph's.
                 let style = words.first().map_or_else(TextStyle::default, |span| span.style.clone());
-                let mut words_spans = vec![Span { text: filler(words_at), style }];
+                let mut words_spans = vec![Span { text: "\u{2063}".to_string(), style }];
                 words_spans.extend(words);
                 vec![Block::Paragraph { spans: words_spans, range: range.clone(), inline: inline.clone(), only_text: true }]
             });
-            let source = tag.map_or(inline.end..inline.end, |tag| tag.range.clone());
+            let source = tag.range.clone();
             let head = component.head;
             let attrs = head.attrs.iter().map(|(name, value)| Attr { name: name.clone(), value: value.clone(), name_range: 0..0, value_range: 0..0 }).collect();
-            let open_end = tag.map_or(source.start, |tag| tag.open_end);
+            let open_end = tag.open_end;
             let tag = Tag { name: head.name.clone(), attrs, children: children.unwrap_or_default(), range: source.clone(), open_end };
             let size = limited_size(base.size);
             let look = InlineLook { size, colour: base.color, bold: base.weight >= 600 };
@@ -1193,7 +1198,8 @@ impl Flow<'_, '_> {
             // Room above the baseline for all of it, the baseline sitting a little below the line's middle.
             line_height = line_height.max(2.0 * h - 0.7 * look.size);
         }
-        let words = laid.drawing.text.texts.into_iter().next();
+        // Its words are drawn from its opening marker's offset in the paragraph's text.
+        let words = laid.drawing.text.texts.into_iter().next().map(|words| DrawnText { base: para_range.start, ..words });
         Some(InlineElement {
             slot: InlineSlot { run: 0, line_height },
             size: (w, h),
@@ -1243,10 +1249,19 @@ impl Flow<'_, '_> {
 
 /// Each of `elements` placed on the lines of `text`, drawn at `at`: where it is, and its drawing there.
 fn placed_in_line(elements: &[InlineElement], text: &ShapedText, at: (f32, f32)) -> Vec<(DrawnInline, Vec<DisplayItem>)> {
+    // Where each run's first glyph is, by the run, in one pass over the glyphs.
+    let mut first: HashMap<usize, (f32, f32, f32)> = HashMap::new();
+    if !elements.is_empty() {
+        let slots: HashSet<usize> = elements.iter().map(|element| element.slot.run).collect();
+        for line in text.buffer.layout_runs() {
+            for glyph in line.glyphs.iter().filter(|glyph| slots.contains(&glyph.metadata)) {
+                first.entry(glyph.metadata).or_insert((glyph.x, glyph.font_size, line.line_y));
+            }
+        }
+    }
     let mut placed = Vec::new();
     for element in elements {
-        let found = text.buffer.layout_runs().find_map(|line| line.glyphs.iter().find(|glyph| glyph.metadata == element.slot.run).map(|glyph| (glyph.x, glyph.font_size, line.line_y)));
-        let Some((x, size, baseline)) = found else { continue };
+        let Some(&(x, size, baseline)) = first.get(&element.slot.run) else { continue };
         let (w, h) = element.size;
         let below = if element.on_baseline { h } else { INLINE_MIDDLE * size + h / 2.0 };
         let rect = Rect { x: at.0 + x, y: at.1 + baseline - below, w, h };

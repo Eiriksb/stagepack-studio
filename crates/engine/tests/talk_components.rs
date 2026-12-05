@@ -1429,3 +1429,40 @@ fn a_chip_is_held_to_its_own_column() {
     assert!(chip.w <= 260.01 && chip.w >= 259.0, "{chip:?}");
     assert!(plain_texts(&mut deck, 0).contains(&"room 260".to_string()), "{:?}", plain_texts(&mut deck, 0));
 }
+
+#[test]
+fn a_paragraph_draws_at_most_64_components_in_good_time() {
+    // A paragraph filling a slide's 32 KiB with boxes in a line, about 2,500 of them.
+    let line = "<Box>x</Box> ".repeat((32 * 1024 - 64) / 13);
+    let files = Files::default();
+    files.put("slides.md", format!("{line}\n"));
+    let mut deck = open(&files);
+    let started = Instant::now();
+    let notices = deck.notices(0);
+    let drawn = deck.inline_elements(0);
+    let took = started.elapsed();
+    assert_eq!(drawn.len(), MOST_INLINE_IN_A_PARAGRAPH, "{notices:?}");
+    assert_eq!(notices, [TOO_MANY_INLINE], "the rest show their words");
+    // About 0.12 s in a release build and 2 s in a debug one, on a 16-core laptop; the bound
+    // leaves room for a loaded machine. Without the cap this took over 3 minutes in a debug build.
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
+#[test]
+fn components_after_a_long_paragraph_are_drawn_in_good_time() {
+    // The 64 drawn are as far into the paragraph as they can go: each one's words are the
+    // furthest from its start.
+    let boxes = "<Box>x</Box> ".repeat(MOST_INLINE_IN_A_PARAGRAPH);
+    let words = "word ".repeat((32 * 1024 - boxes.len() - 64) / 5);
+    let files = Files::default();
+    files.put("slides.md", format!("{words}{boxes}\n"));
+    let mut deck = open(&files);
+    let started = Instant::now();
+    let notices = deck.notices(0);
+    let drawn = deck.inline_elements(0);
+    let took = started.elapsed();
+    assert_eq!(drawn.len(), MOST_INLINE_IN_A_PARAGRAPH, "{notices:?}");
+    // About 0.07 s in a release build and 1.2 s in a debug one. When each component's words were
+    // laid out after text as long as the paragraph before them, this took 15 s in a debug build.
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}

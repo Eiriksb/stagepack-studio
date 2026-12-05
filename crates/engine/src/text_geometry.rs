@@ -133,6 +133,9 @@ pub(crate) struct DrawnText {
     /// For a table's cell, the cell's whole box, relative to the layer: a caret in it when
     /// it's empty is held within it.
     pub cell: Option<Rect>,
+    /// Where its text starts in its paragraph's: 0, but for a component's words, drawn from its
+    /// opening marker's offset, after a marker's worth of text that takes no room.
+    pub base: usize,
 }
 
 /// A component drawn in a line of text. `source` is where its tag is written in the talk, and
@@ -539,10 +542,11 @@ const MARKER_LEN: usize = 3;
 /// `to`: the words' own, and not the text before them that takes no room.
 fn word_lines(words: &DrawnText, rect: Rect, from: usize, to: usize) -> Vec<Line> {
     let lines = para_lines(words, rect, None);
+    let base = words.base;
     let mut kept: Vec<Line> = lines
         .lines
         .into_iter()
-        .map(|line| Line { stops: line.stops.into_iter().filter(|stop| from <= stop.0 && stop.0 <= to).collect(), ..line })
+        .map(|line| Line { stops: line.stops.into_iter().map(|(at, x)| (at + base, x)).filter(|stop| from <= stop.0 && stop.0 <= to).collect(), ..line })
         .filter(|line| !line.stops.is_empty())
         .collect();
     // Empty words still take a caret, in the middle of where they'd be.

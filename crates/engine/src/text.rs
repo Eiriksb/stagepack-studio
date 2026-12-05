@@ -329,7 +329,14 @@ pub(crate) fn shape_text_with(fonts: &mut Fonts, runs: &[TextRun], width: Option
 
 /// As [`shape_text_with`], with the runs `slots` name standing for components in the lines.
 pub(crate) fn shape_text_holding(fonts: &mut Fonts, runs: &[TextRun], slots: &[InlineSlot], width: Option<f32>, align: Align, end_line: bool) -> ShapedText {
-    let slot_of = |index: usize| slots.iter().find(|slot| slot.run == index);
+    // Each run's slot, if it stands for a component, found by the run's index.
+    let mut by_run: Vec<Option<&InlineSlot>> = vec![None; runs.len()];
+    for slot in slots {
+        if let Some(entry) = by_run.get_mut(slot.run) {
+            *entry = Some(slot);
+        }
+    }
+    let slot_of = |index: usize| by_run.get(index).copied().flatten();
     let biggest = runs.iter().map(|r| limited_size(r.size)).fold(MIN_TEXT_SIZE, f32::max);
     let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(biggest, biggest * LINE_HEIGHT));
     // A line's last letter keeps its spacing when the text is shaped, though that isn't measured.

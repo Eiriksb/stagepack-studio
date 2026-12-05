@@ -1508,6 +1508,8 @@ impl Deck {
         if index >= self.slides.len() {
             return Vec::new();
         }
+        // An export's deck never shows a placing, so these pictures match the specs it exports.
+        debug_assert!(self.placing.is_none(), "text pictures are made for an export, which shows no placing");
         let moment = self.ensure_whole(index);
         let laid = self.slides[index].laid_at(moment);
         crate::native::text_pictures(&laid.specs, &laid.texts, &mut self.fonts)

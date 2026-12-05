@@ -408,3 +408,15 @@ fn an_inline_chip_is_in_the_pdf() {
     let Some(text) = run("pdftotext", &[&path.to_string_lossy(), "-"]) else { return };
     assert!(text.contains("AGPL") && text.contains("here."), "{text}");
 }
+
+#[test]
+fn a_component_in_a_sentence_leaves_no_invisible_characters_in_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deck = open_source("# One\n\nUses <Box>AGPL</Box> here.\n");
+    assert_eq!(deck.inline_elements(0).len(), 1, "the box is drawn in the line");
+    let pdf = write_to(&mut deck, dir.path(), "inline.pdf");
+    let Some(text) = run("pdftotext", &[&pdf, "-"]) else { return };
+    let odd: Vec<char> = text.chars().filter(|c| matches!(c, '\u{FFF9}'..='\u{FFFC}' | '\u{2063}' | '\u{34F}')).collect();
+    assert!(odd.is_empty(), "{odd:?} in {text:?}");
+    assert!(text.contains("Uses AGPL here."), "{text}");
+}
