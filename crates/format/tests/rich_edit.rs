@@ -1451,3 +1451,17 @@ fn soft_break_in_the_words_does_nothing() {
     }
     assert_eq!(text_of(&chip_at(caret(0, AFTER_CLOSE)).soft_break()), format!("a {O}xy{C}\n b"));
 }
+
+#[test]
+fn paragraphs_pasted_into_the_words_join_with_a_space() {
+    let head = InlineHead { name: "Chip".to_string(), attrs: vec![("kind".into(), "warn".into())], open: "<Chip kind=\"warn\">".to_string() };
+    let style = Style { element: Some(Box::new(head)), ..Style::default() };
+    let para = Para { kind: BODY, spans: vec![plain("a "), styled(&format!("{O}xy{C}"), style.clone()), plain(" b")] };
+    let edit = at(vec![para.clone()], caret(0, AFTER_X)).paste(&[body("one"), body("two")]);
+    assert_eq!(texts(&edit), vec![format!("a {O}xone twoy{C} b")]);
+    assert!(edit.paras[0].spans.iter().any(|span| span.text.contains("one two") && span.style == style), "{:?}", edit.paras);
+    assert_eq!(edit.selection, caret(0, AFTER_X + "one two".len()));
+    // A line break pasted there is a space as well.
+    let edit = at(vec![para], caret(0, AFTER_X)).paste(&[body("one\ntwo")]);
+    assert_eq!(texts(&edit), vec![format!("a {O}xone twoy{C} b")]);
+}

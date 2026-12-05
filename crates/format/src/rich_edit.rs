@@ -422,10 +422,21 @@ impl TextEdit {
         edit.ensure_para();
         let mut fragment: Vec<Para> = paras.iter().flat_map(clean_para).collect();
         if edit.in_words() {
-            // An element doesn't go inside another's words: what's pasted there is plain words.
-            for para in &mut fragment {
-                para.spans = para.spans.iter().map(|span| unmarked(span)).collect();
+            // An element doesn't go inside another's words: what's pasted there is plain words,
+            // and, as Enter does nothing there, one paragraph, its lines and paragraphs joined
+            // by spaces.
+            let mut spans = Vec::new();
+            for (index, para) in fragment.iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span { text: " ".to_string(), style: Style::default() });
+                }
+                spans.extend(para.spans.iter().map(|span| {
+                    let span = unmarked(span);
+                    Span { text: span.text.replace('\n', " "), style: span.style }
+                }));
             }
+            let kind = fragment.first().map_or(ParaKind::Body, |para| para.kind);
+            fragment = vec![Para { kind, spans: tidy(spans) }];
         }
         let (start, end) = (edit.selection.start().para, edit.selection.end().para);
         let before = edit.paras.len();
@@ -490,12 +501,12 @@ impl TextEdit {
             }
             edit.selection = Selection::caret(at);
         }
-        let style = edit.style_for_typing();
         let (start, end) = (edit.selection.start(), edit.selection.end());
         let para = &edit.paras[start.para];
         let kind = para.kind;
         let element = Some(Box::new(head));
-        let marker = |c: char| Span { text: c.to_string(), style: Style { element: element.clone(), ..style.clone() } };
+        // A marker has only the head, whatever the text around it looks like.
+        let marker = |c: char| Span { text: c.to_string(), style: marker_style(&element) };
         let mut spans = Vec::new();
         if takes_words {
             spans.push(marker(OPEN));
@@ -640,7 +651,7 @@ impl TextEdit {
             None => {
                 let at = self.selection.head;
                 let Some(para) = self.paras.get(at.para) else { return Style::default() };
-                style_around(para, at.offset).unwrap_or_default()
+                typing_style_at(para, at.offset).unwrap_or_default()
             }
         };
         style.element = self.element_at_offset(self.selection.head);
@@ -682,7 +693,8 @@ impl TextEdit {
             let Some(para) = self.paras.get(index) else { break };
             let from = if index == start.para { start.offset } else { 0 };
             let to = if index == end.para { end.offset } else { usize::MAX };
-            styles.extend(slice(&para.spans, from, to).into_iter().map(|span| span.style));
+            // A marker's style is only its element's: what's selected looks like its words.
+            styles.extend(slice(&para.spans, from, to).into_iter().filter(|span| span.text.chars().any(|c| !is_marker(c))).map(|span| span.style));
         }
         styles
     }
@@ -710,7 +722,8 @@ impl TextEdit {
             let mut spans = slice(&para.spans, 0, from);
             spans.extend(middle);
             spans.extend(slice(&para.spans, to, len));
-            para.spans = tidy(spans);
+            // A marker keeps the default style: only words take the change.
+            para.spans = normalize(tidy(spans), None);
         }
         self
     }
@@ -1029,6 +1042,36 @@ fn marker_stops(text: &str) -> Vec<usize> {
     text.char_indices().filter(|&(_, c)| is_marker(c)).flat_map(|(at, c)| [at, at + c.len_utf8()]).collect()
 }
 
+/// The style of a marker of `element`: the default style and the element, as it's read.
+fn marker_style(element: &Option<Box<InlineHead>>) -> Style {
+    Style { element: element.clone(), ..Style::default() }
+}
+
+/// The style typing takes at `offset` in `para`: that of the character before it, or, at
+/// the start, after it. A marker has none of its own, so just after an element the text
+/// before the element gives it, and at the start of an element's words their first
+/// character, or, with no words, the text before the element. Its element is left to the
+/// caller.
+fn typing_style_at(para: &Para, offset: usize) -> Option<Style> {
+    let text = para_text(para);
+    let before = text.get(..offset).and_then(|text| text.chars().next_back());
+    let found = match before {
+        Some(CLOSE | ALONE) => elements(&text).into_iter().find(|range| range.end == offset).map(|range| range.start),
+        Some(OPEN) if !text[offset..].starts_with(CLOSE) => {
+            let next = text[offset..].chars().next().map_or(0, char::len_utf8);
+            return style_around(para, offset + next).map(|style| Style { element: None, ..style });
+        }
+        Some(OPEN) => Some(offset - OPEN.len_utf8()),
+        _ => None,
+    };
+    let style = match found {
+        Some(start) if start > 0 => style_around(para, start),
+        Some(_) => Some(Style::default()),
+        None => style_around(para, offset),
+    };
+    style.map(|style| Style { element: None, ..style })
+}
+
 /// A span without its element, and without the markers that made it one.
 fn unmarked(span: &Span) -> Span {
     Span { text: span.text.chars().filter(|&c| !is_marker(c)).collect(), style: Style { element: None, ..span.style.clone() } }
@@ -1084,10 +1127,7 @@ fn normalize(spans: Vec<Span>, mut caret: Option<&mut usize>) -> Vec<Span> {
             }
             continue;
         }
-        let mut style = style.clone();
-        if !is_marker(c) {
-            style.element = words[index].clone();
-        }
+        let style = if is_marker(c) { marker_style(&style.element) } else { Style { element: words[index].clone(), ..style.clone() } };
         out.push(Span { text: c.to_string(), style });
     }
     tidy(out)

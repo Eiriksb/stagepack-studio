@@ -1091,3 +1091,102 @@ fn a_chip_can_be_added_to_a_plain_paragraph_and_taken_away_again() {
     let change = write_flow(&talk, 0, &flows[0], &[para(BODY, "One."), para(BODY, "Two.")]).expect("and taken away");
     assert_eq!(change.apply(&added), source);
 }
+
+// Formatting across a component in a line, and putting one into styled text: each edit is
+// written and read back exactly. A marker always has the default style and its element.
+
+fn chip_head() -> InlineHead {
+    InlineHead { name: "Chip".into(), attrs: Vec::new(), open: "<Chip>".into() }
+}
+
+/// The head of a chip that takes words, or of an icon, which doesn't.
+fn head_for(takes_words: bool) -> InlineHead {
+    if takes_words { chip_head() } else { InlineHead { name: "Icon".into(), attrs: vec![("name".into(), "star".into())], open: "<Icon name=\"star\" />".into() } }
+}
+
+/// The talk `source`, a single paragraph, after `op` on an edit of it with `selection`; the
+/// write must be accepted and read back as the edit's paragraphs.
+fn edited(source: &str, selection: Selection, op: impl Fn(&TextEdit) -> TextEdit) -> (String, TextEdit) {
+    let talk = parse_talk(source);
+    let flows = text_flows(&talk, 0);
+    let mut edit = TextEdit::new(flows[0].paras.clone());
+    edit.selection = selection;
+    let edit = op(&edit);
+    let change = write_flow(&talk, 0, &flows[0], &edit.paras).unwrap_or_else(|| panic!("refused: {:?}", edit.paras));
+    let after = change.apply(source);
+    assert_eq!(text_flows(&parse_talk(&after), 0)[0].paras, edit.paras, "{after}");
+    (after, edit)
+}
+
+fn sel(from: usize, to: usize) -> Selection {
+    Selection { anchor: Pos { para: 0, offset: from }, head: Pos { para: 0, offset: to } }
+}
+
+fn at_caret(offset: usize) -> Selection {
+    sel(offset, offset)
+}
+
+#[test]
+fn bold_over_a_sentence_holding_a_chip_is_written() {
+    let source = "Uses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    let (after, _) = edited(source, sel(0, 0), |edit| edit.select_all().toggle(StyleBit::Bold));
+    assert!(after.contains("<Chip kind=\"warn\">"), "{after}");
+}
+
+#[test]
+fn a_selected_chip_can_be_coloured() {
+    let source = "Uses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    // "Uses " is 5 bytes; the chip is 3 + 4 + 3.
+    let (after, edit) = edited(source, sel(5, 15), |edit| edit.set_color(Some("red".into())));
+    assert!(after.contains("<Chip kind=\"warn\">"), "{after}");
+    let words = edit.paras[0].spans.iter().find(|span| span.text.contains("AGPL")).unwrap();
+    assert_eq!(words.style.color.as_deref(), Some("red"));
+}
+
+#[test]
+fn a_size_across_a_chips_edge_is_written() {
+    let source = "Uses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    edited(source, sel(2, 10), |edit| edit.set_size(Some(64)));
+    edited(source, sel(10, 20), |edit| edit.set_size(Some(64)));
+}
+
+#[test]
+fn a_component_goes_in_at_the_caret_in_styled_text() {
+    // After `Note:` in bold.
+    for takes_words in [true, false] {
+        let (after, edit) = edited("**Note:** here\n", at_caret(5), |edit| edit.insert_element(head_for(takes_words), takes_words));
+        assert!(after.contains(if takes_words { "<Chip>" } else { "<Icon" }), "{after}");
+        if takes_words {
+            edited(&after, edit.selection, |edit| edit.insert("w"));
+        }
+    }
+    // Inside a coloured `<Text>`.
+    for takes_words in [true, false] {
+        let (after, _) = edited("<Text color=\"red\">Note here</Text>\n", at_caret(4), |edit| edit.insert_element(head_for(takes_words), takes_words));
+        assert!(after.contains(if takes_words { "<Chip>" } else { "<Icon" }), "{after}");
+    }
+}
+
+#[test]
+fn a_bold_selection_can_be_wrapped() {
+    let (after, edit) = edited("**bold** x\n", sel(0, 4), |edit| edit.insert_element(chip_head(), true));
+    assert!(after.contains("<Chip>"), "{after}");
+    let words = edit.paras[0].spans.iter().find(|span| span.text.contains("bold")).unwrap();
+    assert!(words.style.bold, "the words keep their own style");
+}
+
+#[test]
+fn typing_after_a_chip_in_bold_stays_bold() {
+    let source = "**a <Chip>x</Chip> b**\n";
+    // `a ` is 2 bytes, the chip 3 + 1 + 3.
+    let (_, edit) = edited(source, at_caret(9), |edit| edit.insert("z"));
+    let z = edit.paras[0].spans.iter().find(|span| span.text.contains('z')).unwrap();
+    assert!(z.style.bold && z.style.element.is_none(), "{:?}", edit.paras);
+}
+
+#[test]
+fn bold_twice_over_a_chip_gives_back_the_sentence() {
+    let source = "Uses <Chip kind=\"warn\">AGPL</Chip> here.\n";
+    let (after, edit) = edited(source, sel(0, 0), |edit| edit.select_all().toggle(StyleBit::Bold).toggle(StyleBit::Bold));
+    assert_eq!(after, source, "{:?}", edit.paras);
+}
