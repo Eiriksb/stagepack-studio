@@ -30,3 +30,23 @@ fn starter_slides_as_pictures() {
         eprintln!("{}", file.display());
     }
 }
+
+#[test]
+#[ignore = "prints what exporting the starter talk to PowerPoint says, for this plan's record; needs the compiler bundle"]
+fn starter_export_says_how_many_text_boxes_are_pictures() {
+    use std::sync::Arc;
+    use stagepack_studio::export::{ExportInput, ExportKind, run_export};
+    assert!(starter::bundled(), "the starter set needs building: set STUDIO_BUNDLE");
+    let dir = tempfile::tempdir().unwrap();
+    let talk = starter::starter_talk(dir.path());
+    starter::always_build(dir.path(), &talk);
+    // Checking builds the components into the talk's folder.
+    let output = starter::run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let source = std::fs::read_to_string(talk.join("slides.md")).unwrap();
+    let input = ExportInput { source, files: Arc::new(slides_engine::FolderFiles::new(talk.clone())), talk_fonts: Vec::new() };
+    let out = dir.path().join("starter.pptx");
+    let notices = run_export(input, ExportKind::PowerPoint, &out).unwrap();
+    eprintln!("EXPORT SAYS: {notices:?}");
+    assert!(notices.iter().any(|notice| notice.contains("exported as picture")), "{notices:?}");
+}

@@ -1,8 +1,10 @@
 //! What crosses between the app and a talk's own components, as JSON. Components already
 //! built depend on this, so `tests/interface_v1.rs` and `tests/interface_v2.rs` hold it fixed.
-//! What version 2 added is left out of the text when it's empty, so that a version-1 module
-//! is sent, and gives back, exactly what it was before. What version 3 added is left out in the
-//! same way when it holds its default, and `tests/interface_v3.rs` holds it.
+//! What version 2 added is left out of the text when it's empty. What version 3 added is left
+//! out in the same way when it holds its default, and `tests/interface_v3.rs` holds it. A tag
+//! now always carries its text size and colour, so an older module is sent fields it doesn't
+//! know; it ignores them, as nothing here refuses an unknown field, and gives back what it
+//! did before.
 
 use crate::color::{Color, Theme};
 use crate::element::Element;

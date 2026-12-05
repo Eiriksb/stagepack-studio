@@ -42,12 +42,23 @@ They are in `target/i3-look/` (git-ignored; open them from there). The implement
 - [ ] **Type in a chip in a sentence.** Open the starter talk (or a new talk) and go to *Two crews, one quay*. Click a word inside *On track*: a caret is there, and the chip's form is shown. Type a few letters: they go in the chip, and the pill grows. Click the pill's edge: it is selected whole and the form opens. Check `slides.md`: only that paragraph changed, and the tag is as it was written.
 - [ ] **Backspace at the edges.** Put the caret just inside the chip's start and press Backspace: nothing happens. Just inside its end, press Delete: nothing. Just after the chip, press Backspace: the chip is selected whole; Backspace again deletes it. Undo brings it back.
 - [ ] **Insert one at the caret.** Put the caret in a sentence, then choose *Chip* on the Insert tab: it appears at the caret, with the caret inside its words. With some words selected, the same puts them in the chip. One undo step takes it away (*Insert component*).
-- [ ] **PowerPoint.** Export the starter talk. The export says *2 text boxes with a component in their text were exported as pictures.* (or the number of boxes you have). Open the file in PowerPoint: each such box is one picture showing the sentence and its chip, and its alt text is the sentence.
+- [ ] **PowerPoint.** Export the starter talk. The export says *2 text boxes with a component in their text were exported as pictures.*: that is what an export of the unchanged starter talk said on Linux, in `starter_export_says_how_many_text_boxes_are_pictures` (`crates/app/tests/starter_look.rs`, run with `-- --ignored` and the compiler bundle). A talk you've changed may say another number. Open the file in PowerPoint: each such box is one picture showing the sentence and its chip, and its alt text is the sentence.
   - Also export a slide with a chip in its *title* and see whether the title still shows in PowerPoint's outline view. This is a known gap: a title box that became a picture may leave the title placeholder empty.
 - [ ] **Windows.** The four checks above, on Windows. Also:
   - a sentence with a chip shows no stray box or missing-character shape around or inside the chip. The engine draws invisible stand-ins (U+2063) that the Linux test fonts draw as nothing, and Windows' fallback fonts need checking by eye;
   - a chip's words and its pill look the same size and level as in the pictures.
 - [ ] **Sentences the plan gave or that the implementer wrote.** Keep or reword the notices in the guide, which are the engine's own words: *<Inner> can't go inside <Outer>'s words, so its words are shown as they are.*, *<Name> can't go in a table cell, so its words are shown as they are.*, and the export sentence above.
+
+## The final review's fixes
+
+- Bold, a colour or a size over a sentence holding a chip, and Insert at the caret in bold or coloured text, used to be refused. They now work: a component's edges never take the text's look, and its words keep their own. Typing just after a chip in bold text goes on in bold.
+- Pasting several lines into a chip's words joins them with spaces, and keeps the chip.
+- A PDF's text, copied or searched, no longer holds the invisible characters drawn for a component in a line.
+
+## Known gaps
+
+- **A chip whose words wrap inside it.** When a chip is wider than its column, its words wrap onto lines of their own inside it, but the caret treats them as one line: on its second inner line the caret is drawn on the first line's row, and Up and Down skip the inner lines. Letters typed there still go in the right place.
+- **At most 64 components in a paragraph.** A paragraph draws its first 64 components in its lines; the rest show their words, with *Only the first 64 components in a paragraph are drawn, so the rest show their words.* This keeps a slide's layout quick whatever a talk holds: a slide's 32 KiB filled with boxes in a line lays out in about 0.12 s in a release build.
 
 ## Left over
 
