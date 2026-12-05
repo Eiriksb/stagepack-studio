@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// A kept component in a line: what it is, its tag, where typing goes back to, and its pick.
+type KeptInline = (Selected, slides_format::Tag, Option<(usize, Selection)>, u64);
+
 impl Inspector {
     /// What the panel shows for what's selected on the slide shown, if anything is, or else the
     /// table the caret is in a cell of: the form's shape, what it's for, and what that has.
@@ -120,7 +123,7 @@ impl Inspector {
 
     /// The component in a line the form is for, kept while one of its fields has the keyboard
     /// though typing has ended, as by the click that gave it the keyboard, if it's still there.
-    fn kept_inline(&self, document: &Entity<Document>, cx: &App) -> Option<(Selected, slides_format::Tag, Option<(usize, Selection)>, u64)> {
+    fn kept_inline(&self, document: &Entity<Document>, cx: &App) -> Option<KeptInline> {
         let form = self.form.as_ref().filter(|_| self.form_has_keyboard)?;
         let Subject::Inline { thing, resume } = &form.target else {
             return None;

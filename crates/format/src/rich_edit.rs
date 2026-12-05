@@ -1104,8 +1104,8 @@ fn normalize(spans: Vec<Span>, mut caret: Option<&mut usize>) -> Vec<Span> {
             }
             CLOSE if style.element.is_some() => match open {
                 Some(from) if chars[from].1.element == style.element => {
-                    for word in from + 1..index {
-                        words[word] = style.element.clone();
+                    for word in &mut words[from + 1..index] {
+                        *word = style.element.clone();
                     }
                     open = None;
                 }

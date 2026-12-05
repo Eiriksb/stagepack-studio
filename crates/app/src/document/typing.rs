@@ -420,10 +420,10 @@ impl Document {
         let given = self.give_held_first();
         let Some(editing) = self.editing.clone().filter(|editing| editing.slide == thing.slide) else {
             let changed = self.set_attrs_of(thing, values)?;
-            if let Some((flow, selection)) = resume.filter(|_| !changed.is_empty() || self.editing.is_none()) {
-                if self.begin_text(thing.slide, flow, selection.anchor) {
-                    self.apply_text(|edit| edit.move_to(selection.anchor, false).move_to(selection.head, true)).ok();
-                }
+            if let Some((flow, selection)) = resume.filter(|_| !changed.is_empty() || self.editing.is_none())
+                && self.begin_text(thing.slide, flow, selection.anchor)
+            {
+                self.apply_text(|edit| edit.move_to(selection.anchor, false).move_to(selection.head, true)).ok();
             }
             return Ok(joined(given, changed));
         };
