@@ -136,6 +136,18 @@ fn render_in(component: &WasmComponent, case: &Case, click_step: u32, time: f32,
     component.render(&RenderInput::new(props, ctx), read).unwrap()
 }
 
+/// As `render`, at click 1, in a box `width` wide.
+fn render_at(component: &WasmComponent, case: &Case, width: f32) -> RenderOutput {
+    let props: BTreeMap<String, String> = case.attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let mut ctx = CtxData::new(1, 15.0, 1920.0, 1080.0, width, 0.0, Theme::default());
+    ctx.items = case.items;
+    let read = Rc::new(|_: &str| None);
+    component.render(&RenderInput::new(props, ctx), read).unwrap()
+}
+
+/// What `Flow` says in a box too narrow for its columns.
+const FLOW_TOO_NARROW: &str = "There isn't room here for these columns: each needs 120 units. Give Flow a wider box, or fewer items.";
+
 /// Whether anything in `element` is a labelled box saying what's wrong.
 fn has_problem(element: &Element) -> bool {
     match element {
@@ -257,6 +269,14 @@ fn every_example_builds_and_runs() {
                     for items in [1, 8] {
                         let more = Case { file: case.file, tag: case.tag, attrs: case.attrs, items };
                         check_flow(&render(&component, &more, 1, 15.0).element, items, 1600.0);
+                    }
+                    // Each box needs 120 units: five fit in 4 * 64 + 5 * 120 = 856, and not in less.
+                    let at_floor = render_at(&component, case, 856.0).element;
+                    assert!(!has_problem(&at_floor), "{at_floor:?}");
+                    check_flow(&at_floor, 5, 856.0);
+                    for width in [855.9, 760.0, 0.0] {
+                        let narrow = render_at(&component, case, width).element;
+                        assert_eq!(narrow, Element::Problem { message: FLOW_TOO_NARROW.to_string() }, "at {width}");
                     }
                 }
                 if case.tag == "Chip" {

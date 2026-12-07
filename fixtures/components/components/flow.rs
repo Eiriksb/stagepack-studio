@@ -11,6 +11,10 @@ fn Flow(children: Children, ctx: &Ctx) -> Element {
     // Each arrow takes 64 units: 40 for itself and 12 on either side. The boxes share the rest.
     let n = items.len() as f32;
     let width = (ctx.width() - (n - 1.0) * 64.0) / n;
+    // 20 units of padding each side, and 80 for the words: any less, and the row runs past its box.
+    if width < 120.0 {
+        return problem("There isn't room here for these columns: each needs 120 units. Give Flow a wider box, or fewer items.");
+    }
     let mut parts = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {

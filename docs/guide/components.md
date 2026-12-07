@@ -279,6 +279,10 @@ fn Flow(children: Children, ctx: &Ctx) -> Element {
     // Each arrow takes 64 units: 40 for itself and 12 on either side. The boxes share the rest.
     let n = items.len() as f32;
     let width = (ctx.width() - (n - 1.0) * 64.0) / n;
+    // 20 units of padding each side, and 80 for the words: any less, and the row runs past its box.
+    if width < 120.0 {
+        return problem("There isn't room here for these columns: each needs 120 units. Give Flow a wider box, or fewer items.");
+    }
     let mut parts = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
@@ -318,7 +322,7 @@ On a slide:
 </Flow>
 ```
 
-`ctx.width()` is the width of the box the tag sits in, such as a region. `Flow` takes 64 units from it for each arrow and gives the boxes equal shares of the rest, so five items make five boxes and four arrows, and two make two wider boxes and one arrow. With nothing between the tags, `Flow` says so in its labelled box, with `problem`.
+`ctx.width()` is the width of the box the tag sits in, such as a region. `Flow` takes 64 units from it for each arrow and gives the boxes equal shares of the rest, so five items make five boxes and four arrows, and two make two wider boxes and one arrow. Each box needs at least 120 units, 20 of padding on each side and 80 for its words, so five items need a box at least 856 wide: a full-width region is, half a slide isn't. With less room, or nothing between the tags, `Flow` says so in its labelled box, with `problem`.
 
 ## A component inside a sentence
 
