@@ -41,14 +41,25 @@ struct Kept {
     name: String,
     text: String,
     on_disk: String,
-    /// The files added to the talk that the text uses, by their path in it. A file added never
-    /// changes, so its path says what it holds.
+    /// The files added to the talk that the text uses, by their path in it. A file added is only
+    /// replaced as a whole, by an update from your library, and those are in `replaced`.
     files: Vec<String>,
     /// The builds entered in the talk's index with them.
     builds: Vec<BuildEntry>,
-    /// The talk's own files an update from your library replaced, by their path and the hash of
-    /// what they hold, as an update can replace one again in place.
-    replaced: Vec<(String, String)>,
+    /// The talk's own files an update from your library replaced, by their path and what they
+    /// hold, as an update can replace one again in place. What they hold is told by its pointer.
+    replaced: Vec<(String, Held)>,
+}
+
+/// A replaced file's bytes, the same only when they're the very same bytes: every update and
+/// undo puts new ones in place, so the keep tick never reads them to tell. Bytes alike under
+/// two pointers are only kept once more.
+struct Held(Arc<[u8]>);
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Held) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// The copy from last time that was brought back, until this window's own copy or a save
@@ -504,7 +515,7 @@ impl WorkingCopies {
         let (replacing, replaced_builds) = document.replaced_files();
         let replacing: Vec<(String, Arc<[u8]>)> = replacing.into_iter().filter(|(path, _)| is_added_path(path)).collect();
         let replaced: Vec<String> = replacing.iter().map(|(path, _)| path.clone()).collect();
-        let replaced_hashes: Vec<(String, String)> = replacing.iter().map(|(path, bytes)| (path.clone(), slides_components::source_hash(bytes))).collect();
+        let replaced_held: Vec<(String, Held)> = replacing.iter().map(|(path, bytes)| (path.clone(), Held(bytes.clone()))).collect();
         files.retain(|(path, _)| !replaced.contains(path));
         files.extend(replacing.into_iter().map(|(path, bytes)| (path, AddedFile::Bytes(bytes))));
         let mut builds = document.builds_to_enter();
@@ -517,7 +528,7 @@ impl WorkingCopies {
             on_disk: document.stamp_on_disk().to_string(),
             files: files.iter().map(|(path, _)| path.clone()).filter(|path| !replaced.contains(path)).collect(),
             builds,
-            replaced: replaced_hashes,
+            replaced: replaced_held,
         };
         if self.kept.as_ref() == Some(&kept) {
             return None;

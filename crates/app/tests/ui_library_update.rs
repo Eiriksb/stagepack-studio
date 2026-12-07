@@ -575,6 +575,29 @@ fn an_unsaved_update_is_kept_for_recovery(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_second_update_before_a_save_is_kept_again(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    update_kicker(&setup, cx);
+    wait(cx, 1_500);
+    typing.settle(cx);
+    // Updated again, in place, before any save.
+    library_kicker_at(&setup, 36, cx);
+    select(typing, cx, "<Kicker");
+    click_on(typing, cx, INSPECTOR_UPDATE_ID);
+    assert_eq!(words(typing, cx, "<Kicker"), ["size 36"]);
+    wait(cx, 1_500);
+    typing.settle(cx);
+
+    let place = typing.document(cx).read_with(cx, |document, _| document.place().clone());
+    let found = Recovery::new(kept.path().to_path_buf()).find(&place).expect("the update is kept");
+    let source = found.files.iter().find(|(path, _)| path == "components/kicker.rs").map(|(_, bytes)| bytes.to_vec());
+    assert_eq!(source, Some(library_source(&setup, "Kicker")), "the second update's source is kept");
+    assert_eq!(found.replaced, ["build/kicker.wasm", "components/kicker.rs"]);
+}
+
+#[gpui_kit::test]
 fn save_as_after_an_update_writes_the_librarys_files(cx: &mut TestAppContext) {
     let setup = kicker_talk(cx, None, false, false);
     let typing = &setup.typing;
