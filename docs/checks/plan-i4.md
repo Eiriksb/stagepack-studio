@@ -67,5 +67,5 @@ The three failures are time bounds, and no I4 change touches their code.
 
 ## Left over
 
-- An *Update* undone before the app stops leaves its file in the working copy. Before Task 5, bringing it back put that file in under a new name the text doesn't use. The final review thinks Task 5 changed this (the copy is then either not offered or brought back unchanged); nobody has checked it either way.
+- ~~An *Update* undone before the app stops leaves its file in the working copy.~~ Checked in Plan I5: after the undo the talk has no unsaved change, so no working copy is kept at all, and nothing comes back. `an_update_undone_before_a_stop_comes_back_as_nothing` (`crates/app/tests/ui_library_update.rs`) guards it (`docs/checks/plan-i5.md`).
 - The I3 known gap of at most 64 components in a paragraph stays, as designed.

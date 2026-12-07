@@ -261,6 +261,65 @@ Each item, like the content as a whole, can be placed once. Placing one item twi
 
 The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
 
+## A flow of steps, side by side
+
+`Flow` puts the items of a list side by side, each in a box, with an arrow from each box to the next: a way of showing how work moves from one stage to another. It isn't in the starter set, so it isn't in your library. To use it, copy `components/flow.rs` from the example talk into your talk's `components` folder, or into your library's.
+
+```rust
+use toolkit::prelude::*;
+
+/// The items of the list between the tags, side by side in boxes of equal width, with an
+/// arrow from each box to the next.
+#[component]
+fn Flow(children: Children, ctx: &Ctx) -> Element {
+    let items = children.items();
+    if items.is_empty() {
+        return problem("Write a list between the Flow tags, one item for each column.");
+    }
+    // Each arrow takes 64 units: 40 for itself and 12 on either side. The boxes share the rest.
+    let n = items.len() as f32;
+    let width = (ctx.width() - (n - 1.0) * 64.0) / n;
+    let mut parts = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            parts.push(arrow(ctx));
+        }
+        parts.push(column(item, width, ctx));
+    }
+    row_of(parts).gap(12.0)
+}
+
+/// `item` in a box `width` wide, as tall as what's in it, coloured as a card is.
+fn column(item: Element, width: f32, ctx: &Ctx) -> Element {
+    let panel = ctx.colour("panel");
+    let edge = ctx.colour("text").mix(panel, 0.12);
+    let card = shape(ShapeKind::Rounded, width, 0.0).fill(panel).outline(edge).outline_width(2.0).radius(16.0).padding(20.0);
+    // In a column, the item starts at the top left.
+    card.child(col![item])
+}
+
+/// An arrow pointing right, 40 by 24, in the accent colour.
+fn arrow(ctx: &Ctx) -> Element {
+    shape(ShapeKind::Arrow, 40.0, 24.0).fill(ctx.colour("accent"))
+}
+```
+
+On a slide:
+
+```markdown
+<Flow>
+
+- **Idea**: what it's for
+- **Draft**: a first try
+- **Review**: others read it
+- **Build**: made for real
+- **Release**: out in the world
+
+</Flow>
+```
+
+`ctx.width()` is the width of the box the tag sits in, such as a region. `Flow` takes 64 units from it for each arrow and gives the boxes equal shares of the rest, so five items make five boxes and four arrows, and two make two wider boxes and one arrow. With nothing between the tags, `Flow` says so in its labelled box, with `problem`.
+
 ## A component inside a sentence
 
 A component can sit in the middle of a sentence, as a word does. Write its tag inside the paragraph, a heading or a list item, with its words between the tags:
