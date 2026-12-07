@@ -235,6 +235,17 @@ fn has_fill(content: &NativeContent) -> bool {
     }
 }
 
+/// `element`, a text box, with nothing of it drawn: no fill, and its words fully transparent.
+fn unseen(element: &NativeElement) -> Option<NativeElement> {
+    let NativeContent::Text { paragraphs, inset, .. } = &element.content else { return None };
+    let mut paragraphs = paragraphs.clone();
+    for run in paragraphs.iter_mut().flat_map(|paragraph| paragraph.runs.iter_mut()) {
+        run.color.a = 0;
+    }
+    let clear = toolkit::Color { r: 0, g: 0, b: 0, a: 0 };
+    Some(NativeElement { content: NativeContent::Text { paragraphs, fill: Some(clear), inset: *inset }, ..element.clone() })
+}
+
 /// The layer and element that become the slide's title placeholder: the first text of the title
 /// layer.
 fn title_of(specs: &[LayerSpec]) -> Option<(usize, usize)> {
@@ -394,10 +405,20 @@ pub fn write_pptx(deck: &mut Deck, files: &dyn TalkFiles) -> Result<PptxOutput, 
             let pictured = screens.iter().filter(|(at, _)| *at == layer_at).map(|(_, element)| element);
             for (element_at, element) in spec.native.iter().chain(pictured).enumerate() {
                 // A text box with a component in its text is its picture.
-                let element = texts.iter().find(|(layer, at, _)| (*layer, *at) == (layer_at, element_at)).map_or(element, |(_, _, picture)| picture);
+                let picture = texts.iter().find(|(layer, at, _)| (*layer, *at) == (layer_at, element_at)).map(|(_, _, picture)| picture);
+                let is_title = title_at == Some((layer_at, element_at));
+                if is_title && let Some(words) = picture.and_then(|_| unseen(element)) {
+                    // The title's words stay the slide's title, for the outline and for readers,
+                    // in a placeholder under the picture that draws nothing.
+                    if let Some((xml, _)) = env.element_xml(next_id, spec, &words, true) {
+                        shapes.push_str(&xml);
+                        next_id += 1;
+                    }
+                }
+                let is_title = is_title && picture.is_none();
+                let element = picture.unwrap_or(element);
                 let id = next_id;
                 next_id += 1;
-                let is_title = title_at == Some((layer_at, element_at));
                 let Some((xml, is_text)) = env.element_xml(id, spec, element, is_title) else { continue };
                 shapes.push_str(&xml);
                 if let Some(click) = spec.click {

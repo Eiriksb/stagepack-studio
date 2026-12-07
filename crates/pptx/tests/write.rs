@@ -517,3 +517,23 @@ fn a_terminal_recording_is_a_picture_of_its_last_screen() {
     assert_eq!(part(&out.bytes, "ppt/slides/slide1.xml").matches("<p:pic>").count(), 1);
     assert!(out.notices.iter().any(|notice| notice.contains("This file isn't a terminal recording.")), "{:?}", out.notices);
 }
+
+#[test]
+fn a_title_with_a_chip_is_a_picture_and_still_the_title() {
+    let out = export("# Plan <Box>new</Box>\n\nBody words.\n");
+    let xml = part(&out.bytes, "ppt/slides/slide1.xml");
+    // It looks as it did: the title box is one picture.
+    assert_eq!(xml.matches("<p:pic>").count(), 1, "{xml}");
+    // And the title's words are in the title placeholder, for the outline and for readers.
+    let title = title_shape(&xml);
+    let words: String = title.split("<a:t>").skip(1).filter_map(|piece| piece.split("</a:t>").next()).collect();
+    assert_eq!(words, "Plan new", "{title}");
+    for hidden in ['\u{FFF9}', '\u{FFFB}', '\u{FFFC}', '\u{2063}'] {
+        assert!(!title.contains(hidden), "{hidden:?} in {title}");
+    }
+    // It draws nothing: no fill, and its text fully transparent.
+    assert!(title.contains("<a:noFill/>"), "{title}");
+    assert!(title.contains("<a:alpha val=\"0\"/>"), "{title}");
+    // It's under the picture.
+    assert!(xml.find("type=\"title\"").unwrap() < xml.find("<p:pic>").unwrap());
+}

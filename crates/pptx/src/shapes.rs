@@ -74,7 +74,8 @@ pub fn placeholder_xml_rotated(
     let kind = ph.kind.map(|k| format!(" type=\"{}\"", esc(k))).unwrap_or_default();
     let idx = ph.idx.map(|i| format!(" idx=\"{i}\"")).unwrap_or_default();
     let xfrm = rect.map(|r| xfrm_xml(r, rotate)).unwrap_or_default();
-    let fill = fill.map(solid_fill_of).unwrap_or_default();
+    // A fill that can't be seen is none.
+    let fill = fill.map(|fill| if fill.a == 0 { "<a:noFill/>".to_string() } else { solid_fill_of(fill) }).unwrap_or_default();
     let sp_pr = if xfrm.is_empty() && fill.is_empty() { "<p:spPr/>".to_string() } else { format!("<p:spPr>{xfrm}{fill}</p:spPr>") };
     let body = tx_body_xml(paragraphs, ctx, &BodyOptions { placeholder: true, ..body.clone() }, "p:txBody");
     format!(
