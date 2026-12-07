@@ -7,7 +7,7 @@ The run was on the `plan-i6` branch, in a debug build, on a 16-core Linux laptop
 Plan I6 closes the five minor points Plan I5's final review left (`docs/superpowers/plans/2026-12-07-plan-i6-i5-minors.md`).
 
 - **Bringing back says everything it left out** (Task 1).
-  - An update that couldn't come back and a large file whose name the talk now gives another file are both said, one after the other. The same sentence is never said twice.
+  - An update that couldn't come back and a large file whose name the talk now gives another file are both said, one after the other, and a test brings back both. A sentence already being said isn't added again; that branch has no test of its own (a text file and a large file clashing together), so it rests on reading the code.
   - A *Bring back* where everything comes back says nothing more.
   - A test now clicks *Bring back* in a window and reads the status line under the slide, where the sentence shows.
   - The comment on the working copy's list of added files says how an *Update* of one is told apart.
