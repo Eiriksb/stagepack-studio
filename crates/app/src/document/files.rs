@@ -144,6 +144,43 @@ impl Document {
     /// the one the app finds in that source, it isn't a built-in's, and the talk's index has no
     /// entry for that component or file. The hash it records is compared, by the engine, with
     /// the source's, as for any build. Any other is let go, and that component needs building.
+    /// Takes back `found`, a working copy kept from last time: its text and files as
+    /// [`Self::recover_with_builds`] does, and then the talk's own files an update from your
+    /// library replaced, replaced in place again, each as its own step.
+    pub fn recover_kept(&mut self, found: &crate::recovery::Found) -> Result<Vec<usize>, EditRefused> {
+        let (replacing, files): (Vec<_>, Vec<_>) = found.files.iter().cloned().partition(|(path, _)| found.replaced.contains(path));
+        let changed = self.recover_with_builds(found.text.clone(), files, found.builds.clone())?;
+        self.bring_back_replaced(&replacing, &found.builds);
+        Ok(changed)
+    }
+
+    /// Replaces the talk's copy of each component `replacing` holds a source and build of, as an
+    /// update from your library did, when `builds` has its entry: read back as untrusted, so
+    /// only for a component the talk has from the same library, under the same name and file,
+    /// whose kept source is that component and is what the entry says.
+    fn bring_back_replaced(&mut self, replacing: &[(String, Arc<[u8]>)], builds: &[BuildEntry]) {
+        let Some(index) = added_files::build_index(&*self.files) else { return };
+        let kept = |path: &str| replacing.iter().find(|(kept, _)| kept == path).map(|(_, bytes)| bytes.clone());
+        for after in builds {
+            let (Some(source), Some(build)) = (kept(&format!("components/{}.rs", after.file)), kept(&format!("build/{}.wasm", after.file))) else {
+                continue;
+            };
+            let Some(entry) = index.components.iter().find(|entry| entry.tag == after.tag && entry.file == after.file) else { continue };
+            let same_origin = match (&entry.origin, &after.origin) {
+                (Some(talks), Some(kept)) => talks.library == kept.library && talks.name == kept.name,
+                _ => false,
+            };
+            let named = std::str::from_utf8(&source).ok().and_then(slides_components::component_tag);
+            if same_origin
+                && slides_components::safe_stem(&after.file)
+                && named.as_deref() == Some(after.tag.as_str())
+                && slides_components::source_hash(&source) == after.source_hash
+            {
+                self.replace_component(entry.clone(), after.clone(), source, build).ok();
+            }
+        }
+    }
+
     pub fn recover_with_builds(
         &mut self,
         text: String,

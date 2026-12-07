@@ -41,10 +41,14 @@ struct Kept {
     name: String,
     text: String,
     on_disk: String,
-    /// The files added to the talk that the text uses, by their path in it.
+    /// The files added to the talk that the text uses, by their path in it. A file added never
+    /// changes, so its path says what it holds.
     files: Vec<String>,
     /// The builds entered in the talk's index with them.
     builds: Vec<BuildEntry>,
+    /// The talk's own files an update from your library replaced, by their path and the hash of
+    /// what they hold, as an update can replace one again in place.
+    replaced: Vec<(String, String)>,
 }
 
 /// The copy from last time that was brought back, until this window's own copy or a save
@@ -82,6 +86,8 @@ enum Job {
         files: Vec<(String, AddedFile)>,
         /// The builds entered in its index with them.
         builds: Vec<BuildEntry>,
+        /// Which of `files` replace the talk's own, as an update from your library does.
+        replaced: Vec<String>,
         adopted: Adopted,
         /// What of the talk's lies on disk, which the adopted copy isn't let go of while any lies
         /// in it.
@@ -126,6 +132,7 @@ impl Job {
                 text,
                 files,
                 builds,
+                replaced,
                 adopted,
                 keep,
             } => {
@@ -137,9 +144,9 @@ impl Job {
                     }
                     let kept = match &place {
                         // No file holds anything of it, so there's no text it started from.
-                        TalkPlace::Untitled(_) => recovery.keep_from(&place, Some(&name), &hash_text(""), &text, &files, &builds),
+                        TalkPlace::Untitled(_) => recovery.keep_from(&place, Some(&name), &hash_text(""), &text, &files, &builds, &replaced),
                         TalkPlace::Folder(_) | TalkPlace::Packed(_) => {
-                            recovery.keep_from(&place, None, &hash_text(&on_disk), &text, &files, &builds)
+                            recovery.keep_from(&place, None, &hash_text(&on_disk), &text, &files, &builds, &replaced)
                         }
                     };
                     kept.map_err(|_| ())?;
@@ -491,15 +498,26 @@ impl WorkingCopies {
         }
         // What a save would write, an untitled talk's own files among them, but only those a
         // working copy can hold.
-        let files: Vec<(String, AddedFile)> =
+        let mut files: Vec<(String, AddedFile)> =
             document.files_to_write().into_iter().filter(|(path, _)| is_added_path(path)).collect();
+        // And the talk's own files an update from your library replaced, with their entries.
+        let (replacing, replaced_builds) = document.replaced_files();
+        let replacing: Vec<(String, Arc<[u8]>)> = replacing.into_iter().filter(|(path, _)| is_added_path(path)).collect();
+        let replaced: Vec<String> = replacing.iter().map(|(path, _)| path.clone()).collect();
+        let replaced_hashes: Vec<(String, String)> = replacing.iter().map(|(path, bytes)| (path.clone(), slides_components::source_hash(bytes))).collect();
+        files.retain(|(path, _)| !replaced.contains(path));
+        files.extend(replacing.into_iter().map(|(path, bytes)| (path, AddedFile::Bytes(bytes))));
+        let mut builds = document.builds_to_enter();
+        let replaced_builds: Vec<BuildEntry> = replaced_builds.into_iter().filter(|entry| !builds.iter().any(|kept| kept.file == entry.file)).collect();
+        builds.extend(replaced_builds);
         let kept = Kept {
             place: place.clone(),
             name: document.name(),
             text: document.source().to_string(),
             on_disk: document.stamp_on_disk().to_string(),
-            files: files.iter().map(|(path, _)| path.clone()).collect(),
-            builds: document.builds_to_enter(),
+            files: files.iter().map(|(path, _)| path.clone()).filter(|path| !replaced.contains(path)).collect(),
+            builds,
+            replaced: replaced_hashes,
         };
         if self.kept.as_ref() == Some(&kept) {
             return None;
@@ -512,6 +530,7 @@ impl WorkingCopies {
             text: kept.text.clone(),
             files,
             builds: kept.builds.clone(),
+            replaced: kept.replaced.iter().map(|(path, _)| path.clone()).collect(),
             adopted: self.adopted.clone(),
             keep: Some(document.large_keep()),
         };

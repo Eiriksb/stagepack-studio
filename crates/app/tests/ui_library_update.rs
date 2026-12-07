@@ -25,6 +25,8 @@ use stagepack_studio::inspector::{
 };
 use stagepack_studio::library::{Library, LibraryFile, build_library};
 use stagepack_studio::permissions::BuildPermissions;
+use stagepack_studio::recovery::Recovery;
+use stagepack_studio::saving::SaveTarget;
 use stagepack_studio::workspace_view;
 
 /// One slide with a Kicker on it, placed so it can be clicked.
@@ -76,6 +78,11 @@ fn write_talk(folder: &Path, text: &str, own: &[(&str, Vec<u8>, Vec<u8>)], index
 /// copy says it came from `from`, that library or another; the talk's copy changed since, if
 /// `edited`; a folder, or packed if `packed`. The window has the library.
 fn kicker_talk(cx: &mut TestAppContext, from: Option<&str>, edited: bool, packed: bool) -> Setup {
+    kicker_talk_kept(cx, from, edited, packed, None)
+}
+
+/// [`kicker_talk`], its working copies kept in `recovery`, if given (a folder talk only).
+fn kicker_talk_kept(cx: &mut TestAppContext, from: Option<&str>, edited: bool, packed: bool, recovery: Option<Recovery>) -> Setup {
     let root = tempfile::tempdir().unwrap();
     let library = Library::open(root.path()).unwrap();
     build_library(&library, &sizing_compiler());
@@ -97,7 +104,7 @@ fn kicker_talk(cx: &mut TestAppContext, from: Option<&str>, edited: bool, packed
         open_document(cx, opened, folder, file, |_, _| {})
     } else {
         write_talk(folder.path(), TALK, &[("kicker", source, copy.build.to_vec())], &[entry]);
-        open_folder(cx, folder, None)
+        open_folder(cx, folder, recovery)
     };
     with_library(typing, library, root, cx)
 }
@@ -517,4 +524,80 @@ fn a_copy_restores_what_your_library_removed(cx: &mut TestAppContext) {
     library_looked_at_again(&setup, cx);
     select(typing, cx, "<Kicker");
     assert!(!shown(typing, cx, INSPECTOR_ADD_TO_LIBRARY_ID), "there's nothing left to add");
+}
+
+/// The words `document` draws for the talk's Kicker.
+fn kicker_words(document: &mut Document) -> Vec<String> {
+    let at = TALK.find("<Kicker").unwrap();
+    let range = at..at + TALK[at..].find("/>").unwrap() + 2;
+    document.words_at(0, Moment::START, &range)
+}
+
+/// Updates the talk's Kicker to the library's, now at size 30, and gives the library's source.
+fn update_kicker(setup: &Setup, cx: &mut TestAppContext) -> Vec<u8> {
+    library_kicker_at(setup, 30, cx);
+    select(&setup.typing, cx, "<Kicker");
+    click_on(&setup.typing, cx, INSPECTOR_UPDATE_ID);
+    assert_eq!(words(&setup.typing, cx, "<Kicker"), ["size 30"]);
+    library_source(setup, "Kicker")
+}
+
+#[gpui_kit::test]
+fn an_unsaved_update_is_kept_for_recovery(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    let old_source = std::fs::read(folder.join("components/kicker.rs")).unwrap();
+    let new_source = update_kicker(&setup, cx);
+    assert_eq!(typing.source(cx), TALK, "the text isn't touched");
+    wait(cx, 1_500);
+    typing.settle(cx);
+
+    let place = typing.document(cx).read_with(cx, |document, _| document.place().clone());
+    let found = Recovery::new(kept.path().to_path_buf()).find(&place).expect("the update is kept");
+    let source = found.files.iter().find(|(path, _)| path == "components/kicker.rs").map(|(_, bytes)| bytes.to_vec());
+    assert_eq!(source, Some(new_source.clone()), "the library's source is kept");
+    assert_eq!(found.replaced, ["build/kicker.wasm", "components/kicker.rs"]);
+    assert_eq!(std::fs::read(folder.join("components/kicker.rs")).unwrap(), old_source, "nothing is written before a save");
+
+    // Brought back into the talk as it is on disk, it replaces the talk's copy in place.
+    let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
+    assert_eq!(kicker_words(&mut back), ["size 24"]);
+    back.recover_kept(&found).unwrap();
+    assert_eq!(kicker_words(&mut back), ["size 30"]);
+    assert_eq!(back.source(), TALK);
+    let paths: Vec<String> = back.added_files().into_iter().map(|(path, _)| path).collect();
+    assert!(!paths.iter().any(|path| path.starts_with("components/kicker-")), "not added under a new name: {paths:?}");
+    back.save_job().run().unwrap();
+    assert_eq!(std::fs::read(folder.join("components/kicker.rs")).unwrap(), new_source);
+    assert_eq!(index_entry(&folder, "Kicker").source_hash, source_hash(&new_source));
+}
+
+#[gpui_kit::test]
+fn save_as_after_an_update_writes_the_librarys_files(cx: &mut TestAppContext) {
+    let setup = kicker_talk(cx, None, false, false);
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    let old_source = std::fs::read(folder.join("components/kicker.rs")).unwrap();
+    let new_source = update_kicker(&setup, cx);
+    let new_build = setup.library.copy("Kicker").expect("built").build.to_vec();
+    let elsewhere = tempfile::tempdir().unwrap();
+
+    // As a folder.
+    let copy = elsewhere.path().join("copy");
+    typing.document(cx).read_with(cx, |document, _| document.save_as_job(SaveTarget::Folder(copy.clone()))).run().unwrap();
+    assert_eq!(std::fs::read(copy.join("components/kicker.rs")).unwrap(), new_source);
+    assert_eq!(std::fs::read(copy.join("build/kicker.wasm")).unwrap(), new_build);
+    assert_eq!(index_entry(&copy, "Kicker").source_hash, source_hash(&new_source));
+    assert_eq!(std::fs::read_to_string(copy.join("slides.md")).unwrap(), TALK);
+
+    // And packed.
+    let packed = elsewhere.path().join("copy.sptx");
+    typing.document(cx).read_with(cx, |document, _| document.save_as_job(SaveTarget::Packed(packed.clone()))).run().unwrap();
+    let mut opened = Document::open_packed(&packed, Fonts::bundled_only()).unwrap();
+    assert_eq!(kicker_words(&mut opened), ["size 30"]);
+
+    // The talk it came from is as it was.
+    assert_eq!(std::fs::read(folder.join("components/kicker.rs")).unwrap(), old_source);
 }

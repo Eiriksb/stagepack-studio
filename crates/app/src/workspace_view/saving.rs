@@ -31,18 +31,15 @@ impl WorkspaceView {
         let Some(document) = self.document.clone() else {
             return;
         };
-        let Some(mut found) = self
+        let Some(found) = self
             .working_copies
             .update(cx, |copies, _| copies.take_offered())
         else {
             return;
         };
-        let text = std::mem::take(&mut found.text);
-        let files = found.files.clone();
-        let builds = found.builds.clone();
         let large = found.large.clone();
         let recovered = document.update(cx, |document, cx| {
-            let recovered = document.recover_with_builds(text.clone(), files, builds);
+            let recovered = document.recover_kept(&found);
             if recovered.is_ok() {
                 // Taken into this window's own working copy, whatever becomes of last time's.
                 document.bring_back_large(large);
@@ -53,7 +50,6 @@ impl WorkspaceView {
         });
         if let Err(refused) = recovered {
             // Nothing was taken, so they're still there to bring back.
-            found.text = text;
             self.working_copies
                 .update(cx, |copies, cx| copies.offer_again(found, cx));
             self.say(refused.to_string(), cx);

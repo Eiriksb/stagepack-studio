@@ -392,14 +392,21 @@ impl Document {
         if named.as_deref() != Some(entry.tag.as_str()) || !slides_components::safe_stem(&entry.file) {
             return Err(EditRefused::ComponentNotLoaded);
         }
+        let after = BuildEntry { source_hash: source_hash(&copy.source), origin: Some(copy.origin.clone()), ..entry.clone() };
+        self.replace_component(entry, after, copy.source.clone(), copy.build.clone())
+    }
+
+    /// Replaces the talk's copy of the component `entry` is, its source and build, with `source`
+    /// and `build`, and its index entry with `after`: one step, named "Update <Tag>", as
+    /// [`Self::update_from_library`] says.
+    pub(super) fn replace_component(&mut self, entry: BuildEntry, after: BuildEntry, source: Arc<[u8]>, build: Arc<[u8]>) -> Result<(), EditRefused> {
         let source_path = format!("components/{}.rs", entry.file);
         let build_path = format!("build/{}.wasm", entry.file);
         let before_source: Arc<[u8]> = self.files.read(&source_path).ok_or(EditRefused::CouldNotBeMade)?.into();
         let before_build: Arc<[u8]> = self.files.read(&build_path).ok_or(EditRefused::CouldNotBeMade)?.into();
-        let after = BuildEntry { source_hash: source_hash(&copy.source), origin: Some(copy.origin.clone()), ..entry.clone() };
         let files: Vec<FileSwap> = [
-            FileSwap { path: source_path, before: before_source, after: copy.source.clone() },
-            FileSwap { path: build_path, before: before_build, after: copy.build.clone() },
+            FileSwap { path: source_path, before: before_source, after: source },
+            FileSwap { path: build_path, before: before_build, after: build },
         ]
         .into_iter()
         .filter(|swap| swap.before != swap.after)

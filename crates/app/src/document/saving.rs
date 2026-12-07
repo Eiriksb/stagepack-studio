@@ -107,6 +107,12 @@ impl Document {
         .moving_large(self.moves_large())
     }
 
+    /// Every one of the talk's own files an update from your library replaced, and their index
+    /// entries, as a working copy keeps them.
+    pub(crate) fn replaced_files(&self) -> crate::saving::Replaced {
+        (self.added.replaced(), self.added.replaced_builds())
+    }
+
     /// The talk's own files an update from your library replaced, and its index entries, that a
     /// save writes over the talk's: all of them, whether its text uses them or not, but those a
     /// save writes as files added already.

@@ -75,6 +75,10 @@ struct About {
     /// were any have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     untitled: Option<UntitledAbout>,
+    /// The kept files that replace the talk's own, as an update from your library does, by
+    /// their path in the talk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replaced: Vec<String>,
 }
 
 /// What a working copy of a new presentation says about it besides.
@@ -116,6 +120,8 @@ pub struct Found {
     /// The builds entered in the talk's index with those files, as a paste entered them. They
     /// were written by the app, but are read back as untrusted as anything else here.
     pub builds: Vec<BuildEntry>,
+    /// Which of `files` replace the talk's own, as an update from your library does, by path.
+    pub replaced: Vec<String>,
     /// Whether the talk's file still holds the text the edits started from.
     pub base_matches: bool,
     pub when: SystemTime,
@@ -357,13 +363,14 @@ impl Recovery {
         builds: &[BuildEntry],
     ) -> io::Result<()> {
         let files: Vec<(String, AddedFile)> = files.iter().map(|(path, bytes)| (path.clone(), AddedFile::Bytes(bytes.clone()))).collect();
-        self.keep_from(place, name, base_hash, text, &files, builds)
+        self.keep_from(place, name, base_hash, text, &files, builds, &[])
     }
 
     /// Keeps the working copy of the talk at `place` as [`Self::keep_named`] does, with `files`
     /// held or lying on disk. One that lies on disk is kept in this slot where it lies already,
     /// and isn't written again; one that lies elsewhere is linked here, or else copied a piece at
     /// a time, never read whole.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn keep_from(
         &self,
         place: &TalkPlace,
@@ -372,6 +379,7 @@ impl Recovery {
         text: &str,
         files: &[(String, AddedFile)],
         builds: &[BuildEntry],
+        replaced: &[String],
     ) -> io::Result<()> {
         if let Some((odd, _)) = files.iter().find(|(path, _)| !is_added_path(path)) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{odd:?} isn't a file added to a talk")));
@@ -396,6 +404,7 @@ impl Recovery {
                 }),
                 TalkPlace::Folder(_) | TalkPlace::Packed(_) => None,
             },
+            replaced: replaced.iter().filter(|path| files.iter().any(|(kept, _)| kept == *path)).cloned().collect(),
         };
         let about = serde_json::to_vec_pretty(&about).map_err(io::Error::other)?;
         for (path, file) in files {
@@ -856,16 +865,20 @@ fn newest_of(place: &TalkPlace, slots: Vec<PathBuf>) -> Option<Found> {
         .filter_map(|(about, written, slot)| {
             let when = kept_at(&about, &slot)?;
             let text = String::from_utf8(read_small(&slot.join(SLIDES_FILE), MAX_TEXT_BYTES)?).ok()?;
-            Some((when, written, about.base_sha256, text, slot))
+            Some((when, written, about.base_sha256, text, slot, about.replaced))
         })
         .max_by_key(|(when, written, ..)| (*when, *written))?;
-    let (when, _, base, text, slot) = newest;
+    let (when, _, base, text, slot, replaced) = newest;
     let base_matches = on_disk(place).is_some_and(|disk| hash_text(&disk) == base);
+    let files = kept_files(&slot);
+    // Read back as untrusted: only paths of files it holds.
+    let replaced = replaced.into_iter().filter(|path| is_added_path(path) && files.iter().any(|(kept, _)| kept == path)).collect();
     Some(Found {
         text,
-        files: kept_files(&slot),
+        files,
         large: kept_large(&slot),
         builds: kept_builds(&slot),
+        replaced,
         base_matches,
         when,
         slot,
