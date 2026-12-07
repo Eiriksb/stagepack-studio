@@ -37,13 +37,14 @@ struct Case {
     items: u32,
 }
 
-const CASES: [Case; 10] = [
+const CASES: [Case; 11] = [
     Case { file: "bars.rs", tag: "Bars", attrs: &[("data", "assets/sales.csv")], items: 0 },
     Case { file: "callout.rs", tag: "Callout", attrs: &[("title", "Remember")], items: 0 },
     Case { file: "card.rs", tag: "Card", attrs: &[], items: 0 },
     Case { file: "chip.rs", tag: "Chip", attrs: &[("kind", "warn")], items: 0 },
     Case { file: "clock.rs", tag: "Clock", attrs: &[("size", "240")], items: 0 },
     Case { file: "counter.rs", tag: "Counter", attrs: &[], items: 0 },
+    Case { file: "flow.rs", tag: "Flow", attrs: &[], items: 5 },
     Case { file: "kicker.rs", tag: "Kicker", attrs: &[], items: 0 },
     Case { file: "reveal.rs", tag: "Reveal", attrs: &[("first", "One"), ("second", "Two"), ("third", "Three")], items: 0 },
     Case { file: "score.rs", tag: "Score", attrs: &[("team", "Oslo"), ("points", "3"), ("colour", "#2563eb")], items: 0 },
@@ -193,8 +194,36 @@ fn check_starter(tag: &str, element: &Element) {
             let expected: Vec<String> = (0..4).flat_map(|index| [format!("circle {}", index + 1), format!("item {index}")]).collect();
             assert_eq!(order, expected, "{element:?}");
         }
+        "Flow" => check_flow(element, 5, 1600.0),
         _ => {}
     }
+}
+
+/// A flow of `items` boxes in a box `width` wide: the boxes in the panel colour, of equal width,
+/// with an arrow in a 64-unit slot between each two, items and arrows taking turns.
+fn check_flow(element: &Element, items: u32, width: f32) {
+    let all = every(element);
+    let panel = Theme::default().colour("panel");
+    let boxes: Vec<f32> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::Shape { kind: ShapeKind::Rounded, fill, width, .. } if *fill == Some(panel) => Some(*width),
+            _ => None,
+        })
+        .collect();
+    let each = (width - (items - 1) as f32 * 64.0) / items as f32;
+    assert_eq!(boxes.len(), items as usize, "{element:?}");
+    assert!(boxes.iter().all(|w| (w - each).abs() < 0.01), "{boxes:?} against {each}");
+    let order: Vec<String> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::Shape { kind: ShapeKind::Arrow, .. } => Some("arrow".to_string()),
+            Element::Item { index } => Some(format!("item {index}")),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..items).flat_map(|index| [format!("item {index}"), "arrow".to_string()]).take(items as usize * 2 - 1).collect();
+    assert_eq!(order, expected, "{element:?}");
 }
 
 #[test]
@@ -219,10 +248,17 @@ fn every_example_builds_and_runs() {
                 assert_ne!(render(&component, case, 0, 0.0).element, output.element);
             }
             "Callout" => assert!(component.schema().children),
-            "Kicker" | "Chip" | "Card" | "Steps" => {
+            "Kicker" | "Chip" | "Card" | "Steps" | "Flow" => {
                 assert!(component.schema().children, "{file}");
                 assert!(!output.stepped && !output.animated, "{file}");
                 check_starter(case.tag, &output.element);
+                if case.tag == "Flow" {
+                    // One item is one box the full width; eight fit the same width.
+                    for items in [1, 8] {
+                        let more = Case { file: case.file, tag: case.tag, attrs: case.attrs, items };
+                        check_flow(&render(&component, &more, 1, 15.0).element, items, 1600.0);
+                    }
+                }
                 if case.tag == "Chip" {
                     // In a line of 40-unit text, the words are 30 units, and the padding 9.
                     let inline = render_in(&component, case, 1, 15.0, Some(40.0)).element;

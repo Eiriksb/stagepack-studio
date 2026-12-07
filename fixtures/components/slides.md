@@ -89,6 +89,20 @@ The card is <Chip kind="ok">Ready</Chip> to use, in the middle of a sentence.
 
 ---
 
+# From an idea to a release
+
+<Flow>
+
+- **Idea**: what it's for
+- **Draft**: a first try
+- **Review**: others read it
+- **Build**: made for real
+- **Release**: out in the world
+
+</Flow>
+
+---
+
 # The same data, as a chart
 
 <Chart kind="bar" data="assets/sales.csv" title="Sales" build="true" />
