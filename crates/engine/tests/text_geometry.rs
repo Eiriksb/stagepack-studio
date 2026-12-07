@@ -1232,11 +1232,11 @@ fn a_chip_whose_words_wrap_has_a_caret_on_each_of_its_lines() {
     // Up from the words' end comes back up an inner line, not out of the paragraph.
     let up = layout.line_move(1, at(0, last_word), LineMove::Up, None);
     assert!(first_word <= up.offset && up.offset < last_word, "{up:?}");
-    // The text around it keeps its caret: before the chip on a row above its last inner line,
-    // after it (the paragraph's end) on a row below its first.
+    // The text around it keeps rows of its own: before the chip on a row above its first inner
+    // line, after it (the paragraph's end) on a row below its last.
     let end = last_word + 3 + " after.".len();
-    assert!(top(0) < top(last_word));
-    assert!(top(end) > top(first_word));
+    assert!(top(0) < top(first_word), "{} {}", top(0), top(first_word));
+    assert!(top(end) > top(last_word), "{} {}", top(end), top(last_word));
 }
 
 mod numbered {
