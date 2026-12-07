@@ -122,6 +122,8 @@ pub struct LibraryCopy {
 pub struct Library {
     root: PathBuf,
     id: String,
+    /// How many times the folder has been scanned, for a test to count.
+    scans: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Library {
@@ -138,7 +140,7 @@ impl Library {
             }
             _ => (read_record(&record_path).ok_or_else(|| LibraryProblem::Unreadable(record_path.clone()))?, false),
         };
-        let library = Library { root: root.to_path_buf(), id: record.id.clone() };
+        let library = Library { root: root.to_path_buf(), id: record.id.clone(), scans: Arc::default() };
         let had = library.entries();
         for (tag, file, source) in STARTERS {
             if record.starters_added.iter().any(|added| added == tag) || had.iter().any(|entry| entry.tag == tag) {
@@ -169,6 +171,7 @@ impl Library {
 
     /// The library's components, by tag, as a talk's would be found in the same folder.
     pub fn entries(&self) -> Vec<LibraryEntry> {
+        self.scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let files: Rc<dyn TalkFiles> = Rc::new(FolderFiles::new(self.root.clone()));
         let imported = self.record().map(|record| record.imported).unwrap_or_default();
         let prefix = format!("{COMPONENTS_FOLDER}/");
@@ -192,6 +195,24 @@ impl Library {
             .collect();
         entries.sort_by(|a, b| a.tag.cmp(&b.tag));
         entries
+    }
+
+    /// The hash of the source of the component whose file is `components/<file>.rs`, read
+    /// alone, with no scan of the rest: `None` for a name a component's file can't have, or a
+    /// source that isn't there or is too large.
+    pub fn source_hash_of(&self, file: &str) -> Option<String> {
+        if !safe_stem(file) {
+            return None;
+        }
+        let files = FolderFiles::new(self.root.clone());
+        let source = files.read(&format!("{COMPONENTS_FOLDER}/{file}.rs")).filter(|bytes| bytes.len() as u64 <= MAX_SOURCE_BYTES)?;
+        Some(source_hash(&source))
+    }
+
+    /// How many times the library's folder has been scanned for its components.
+    #[doc(hidden)]
+    pub fn scans_for_test(&self) -> usize {
+        self.scans.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn entry(&self, tag: &str) -> Option<LibraryEntry> {
@@ -371,10 +392,10 @@ pub fn build_library(library: &Library, compile: &Compile) -> BuildOutcome {
         &library.root,
         compile,
         |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
-        |tag, read| {
+        |tag, file, read| {
             let _one_at_a_time = record_lock();
             library.record().is_ok_and(|record| !record.imported.iter().any(|imported| imported == tag))
-                && library.entry(tag).is_some_and(|entry| entry.source_hash == read)
+                && library.source_hash_of(file).is_some_and(|hash| hash == read)
         },
     )
 }
@@ -389,11 +410,11 @@ pub fn build_imported(library: &Library, compile: &Compile, tag: &str, asked_abo
         &library.root,
         compile,
         |info| info.tag == tag,
-        |tag, read| {
+        |tag, file, read| {
             let _one_at_a_time = record_lock();
             read == asked_about
                 && library.record().is_ok_and(|record| record.imported.iter().any(|imported| imported == tag))
-                && library.entry(tag).is_some_and(|entry| entry.source_hash == asked_about)
+                && library.source_hash_of(file).is_some_and(|hash| hash == asked_about)
         },
     );
     let built_from = outcome.built.iter().zip(&outcome.built_from).find(|(built, _)| *built == tag).map(|(_, hash)| hash.clone());

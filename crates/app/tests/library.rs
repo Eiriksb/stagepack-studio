@@ -645,3 +645,47 @@ fn line_changes_marks_what_went_and_came() {
     assert_eq!(line_changes("a", &long), None);
     assert!(line_changes(&most, &most.replace("line 2000\n", "changed\n")).is_some());
 }
+
+#[test]
+fn building_the_library_scans_it_once_or_twice() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
+    assert!(library.add(badge, false, false).unwrap());
+    let (compile, calls) = fake_compiler();
+    let before = library.scans_for_test();
+    let outcome = build_library(&library, &compile);
+    assert_eq!(outcome.built.len(), 5, "{:?}", outcome.problems);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert!(library.scans_for_test() - before <= 2, "{} scans to build 5", library.scans_for_test() - before);
+}
+
+#[cfg(unix)]
+#[test]
+fn opening_a_file_does_not_wait_for_its_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("kicker.rs");
+    std::fs::write(&file, "x").unwrap();
+    let open = stagepack_studio::library::opener::opener_from(|_| {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 30"]);
+        command
+    });
+    let started = Instant::now();
+    assert!(open(&file).is_ok());
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_fails_at_once_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("kicker.rs");
+    std::fs::write(&file, "x").unwrap();
+    let open = stagepack_studio::library::opener::opener_from(|_| {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        command
+    });
+    assert!(open(&file).is_err());
+}

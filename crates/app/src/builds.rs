@@ -89,7 +89,7 @@ fn scan(folder: &Path) -> (Rc<dyn TalkFiles>, Vec<ComponentInfo>) {
 /// Each one that compiles is written to `build/<file>.wasm`, then entered in the index, which
 /// keeps its other entries.
 pub fn build_components(folder: &Path, compile: &Compile) -> BuildOutcome {
-    build_where(folder, compile, |info| info.state != ComponentState::UpToDate, |_, _| true)
+    build_where(folder, compile, |info| info.state != ComponentState::UpToDate, |_, _, _| true)
 }
 
 /// [`build_components`], for only the components whose tags are in `tags`.
@@ -98,19 +98,20 @@ pub fn build_these(folder: &Path, compile: &Compile, tags: &[String]) -> BuildOu
         folder,
         compile,
         |info| info.state != ComponentState::UpToDate && tags.contains(&info.tag),
-        |_, _| true,
+        |_, _, _| true,
     )
 }
 
 /// Builds each component in `folder` that `wanted`, up to date or not. Each one's source is
-/// read, then `may_compile` asked with its tag and the hash of what was read, and only then is
+/// read, then `may_compile` asked with its tag, its file's name without `.rs`, and the hash of
+/// what was read, and only then is
 /// it compiled: so a source written after a check made before the read is never compiled
 /// unasked.
 pub(crate) fn build_where(
     folder: &Path,
     compile: &Compile,
     wanted: impl Fn(&ComponentInfo) -> bool,
-    may_compile: impl Fn(&str, &str) -> bool,
+    may_compile: impl Fn(&str, &str, &str) -> bool,
 ) -> BuildOutcome {
     let (files, infos) = scan(folder);
     let mut outcome = BuildOutcome::default();
@@ -161,7 +162,7 @@ fn build_one(
     info: &ComponentInfo,
     stem: &str,
     compile: &Compile,
-    may_compile: &dyn Fn(&str, &str) -> bool,
+    may_compile: &dyn Fn(&str, &str, &str) -> bool,
 ) -> Result<Option<String>, Vec<Diagnostic>> {
     let file = info.file.as_str();
     let too_large = || source_too_large(file);
@@ -193,7 +194,7 @@ fn build_one(
             return Err(check_source(file, source).err().unwrap_or_else(|| problem(file, "No component was found in it")));
         }
     }
-    if !may_compile(&info.tag, &source_hash(&bytes)) {
+    if !may_compile(&info.tag, stem, &source_hash(&bytes)) {
         return Ok(None);
     }
     let module = compile(file, source)?;
