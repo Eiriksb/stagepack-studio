@@ -18,7 +18,7 @@ Plan I4 closes the leftovers of Plans I2 and I3 (`docs/superpowers/plans/2026-12
   - Typing just after two chips that touch takes the look of the text before them.
   - Typing just after a chip at the start of a paragraph takes the look of the text after it.
   - Lines pasted into a chip's words are joined by one space, in the look of the words before it. An empty pasted line adds nothing.
-- **A PowerPoint title holding a chip** (Task 4). The title box is still one picture. The title's words now also go in the slide's title placeholder, under the picture, with no fill and fully transparent text, so the outline view and screen readers have the title.
+- **A PowerPoint title holding a chip** (Task 4). The title box is still one picture. The title's words now also go in the slide's title placeholder, under the picture, with no fill and fully transparent text, so the outline view and screen readers have the title. Its links are left out there, since PowerPoint would draw them in its link colour whatever the text's own (the final review's fix).
 - **An unsaved *Update*** (Task 5).
   - The working copy now keeps the files an *Update* replaced, and says which they are.
   - Bringing it back replaces the talk's copy in place, as the *Update* did, after checking it against the talk's own entry (same library, same name and file, and the source is what the entry says).
@@ -67,5 +67,5 @@ The three failures are time bounds, and no I4 change touches their code.
 
 ## Left over
 
-- An *Update* undone before the app stops leaves its file in the working copy. Brought back, that file goes in under a new name the text doesn't use, so no save writes it.
+- An *Update* undone before the app stops leaves its file in the working copy. Before Task 5, bringing it back put that file in under a new name the text doesn't use. The final review thinks Task 5 changed this (the copy is then either not offered or brought back unchanged); nobody has checked it either way.
 - The I3 known gap of at most 64 components in a paragraph stays, as designed.

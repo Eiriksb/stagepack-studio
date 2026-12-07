@@ -235,12 +235,14 @@ fn has_fill(content: &NativeContent) -> bool {
     }
 }
 
-/// `element`, a text box, with nothing of it drawn: no fill, and its words fully transparent.
+/// `element`, a text box, with nothing of it drawn: no fill, its words fully transparent, and no
+/// links (PowerPoint draws a link in the theme's link colour, underlined, whatever the run's own).
 fn unseen(element: &NativeElement) -> Option<NativeElement> {
     let NativeContent::Text { paragraphs, inset, .. } = &element.content else { return None };
     let mut paragraphs = paragraphs.clone();
     for run in paragraphs.iter_mut().flat_map(|paragraph| paragraph.runs.iter_mut()) {
         run.color.a = 0;
+        run.link = None;
     }
     let clear = toolkit::Color { r: 0, g: 0, b: 0, a: 0 };
     Some(NativeElement { content: NativeContent::Text { paragraphs, fill: Some(clear), inset: *inset }, ..element.clone() })

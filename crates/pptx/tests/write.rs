@@ -519,6 +519,18 @@ fn a_terminal_recording_is_a_picture_of_its_last_screen() {
 }
 
 #[test]
+fn a_linked_word_in_a_pictured_title_draws_nothing() {
+    let out = export("# See [the spec](https://example.org) <Box>new</Box>\n\nBody words.\n");
+    let xml = part(&out.bytes, "ppt/slides/slide1.xml");
+    assert_eq!(xml.matches("<p:pic>").count(), 1, "{xml}");
+    let title = title_shape(&xml);
+    assert!(title.contains("the spec"), "{title}");
+    // PowerPoint draws a link in the theme's link colour, whatever the run's own, so the unseen
+    // title has none.
+    assert!(!title.contains("hlinkClick"), "{title}");
+}
+
+#[test]
 fn a_title_with_a_chip_is_a_picture_and_still_the_title() {
     let out = export("# Plan <Box>new</Box>\n\nBody words.\n");
     let xml = part(&out.bytes, "ppt/slides/slide1.xml");
