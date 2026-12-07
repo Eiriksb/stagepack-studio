@@ -29,6 +29,10 @@ const DEVICE_NAMES: [&str; 22] = [
 /// has now, and the text brought back couldn't be made to name the kept one instead.
 pub const KEPT_FILE_CLASH: &str =
     "A file kept from last time has the same name as a different one in the talk, so a slide may show the talk's own instead.";
+/// What the window says when an update from your library, kept from last time, couldn't be
+/// brought back, as the talk's copy of that component is no longer the one it replaced.
+pub const UPDATE_NOT_BROUGHT_BACK: &str =
+    "An update from your library couldn't be brought back, as the talk's copy of that component isn't what it was. Update it again if you still want it.";
 /// What a WebAssembly module starts with.
 const WASM_MAGIC: &[u8] = b"\0asm";
 

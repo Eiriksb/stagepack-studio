@@ -25,8 +25,9 @@ impl WorkspaceView {
             .update(cx, |copies, cx| copies.use_recovery(recovery, cx));
     }
 
-    /// Takes back the unsaved changes from last time, as one edit to undo. They're kept as
-    /// this window's own straight away, and last time's copy goes once they are.
+    /// Takes back the unsaved changes from last time: the text and its files as one edit to
+    /// undo, and each update from your library as one more. They're kept as this window's own
+    /// straight away, and last time's copy goes once they are.
     fn bring_back(&mut self, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;

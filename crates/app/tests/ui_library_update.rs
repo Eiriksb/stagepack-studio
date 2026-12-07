@@ -17,6 +17,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use gpui_kit::test::TestWindowExt;
 use slides_components::{BuildEntry, BuildIndex, Origin, component_tag, source_hash};
 use slides_engine::{Fonts, Moment};
+use stagepack_studio::added_files::UPDATE_NOT_BROUGHT_BACK;
 use stagepack_studio::builds::Compile;
 use stagepack_studio::document::Document;
 use stagepack_studio::inspector::{
@@ -595,6 +596,59 @@ fn a_second_update_before_a_save_is_kept_again(cx: &mut TestAppContext) {
     let source = found.files.iter().find(|(path, _)| path == "components/kicker.rs").map(|(_, bytes)| bytes.to_vec());
     assert_eq!(source, Some(library_source(&setup, "Kicker")), "the second update's source is kept");
     assert_eq!(found.replaced, ["build/kicker.wasm", "components/kicker.rs"]);
+}
+
+#[gpui_kit::test]
+fn an_update_that_cant_come_back_says_so(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    update_kicker(&setup, cx);
+    wait(cx, 1_500);
+    typing.settle(cx);
+    let place = typing.document(cx).read_with(cx, |document, _| document.place().clone());
+    let found = Recovery::new(kept.path().to_path_buf()).find(&place).expect("the update is kept");
+
+    // Between the sessions, the talk's Kicker stops being the library's.
+    let index_file = folder.join("build/index.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&index_file).unwrap()).unwrap();
+    for entry in index["components"].as_array_mut().unwrap() {
+        if entry["tag"] == "Kicker" {
+            entry["origin"] = serde_json::Value::Null;
+        }
+    }
+    std::fs::write(&index_file, serde_json::to_vec(&index).unwrap()).unwrap();
+
+    let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
+    back.recover_kept(&found).unwrap();
+    assert_eq!(kicker_words(&mut back), ["size 24"], "the talk's copy stays");
+    assert_eq!(back.take_message(), Some(UPDATE_NOT_BROUGHT_BACK.to_string()));
+}
+
+#[gpui_kit::test]
+fn an_update_undone_before_a_stop_comes_back_as_nothing(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    update_kicker(&setup, cx);
+    wait(cx, 1_500);
+    typing.settle(cx);
+    typing.press(cx, "ctrl-z");
+    assert_eq!(words(typing, cx, "<Kicker"), ["size 24"]);
+    wait(cx, 1_500);
+    typing.settle(cx);
+
+    let place = typing.document(cx).read_with(cx, |document, _| document.place().clone());
+    // Nothing kept is fine; a copy kept must bring back nothing new.
+    if let Some(found) = Recovery::new(kept.path().to_path_buf()).find(&place) {
+        let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
+        back.recover_kept(&found).unwrap();
+        assert_eq!(kicker_words(&mut back), ["size 24"]);
+        let paths: Vec<String> = back.added_files().into_iter().map(|(path, _)| path).collect();
+        assert!(!paths.iter().any(|path| path.starts_with("components/kicker-")), "not added under a new name: {paths:?}");
+    }
 }
 
 #[gpui_kit::test]
