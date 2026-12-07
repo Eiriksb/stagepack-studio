@@ -61,9 +61,13 @@ Today's run (2026-12-05) had two problems:
 
 **Files:**
 - Modify: `scripts/test-all.sh`
+- Modify: `scripts/test-all.ps1`, its Windows twin, which `crates/xtask/tests/test_all.rs` holds to the same steps. Every change below is made in both.
 - Modify: `crates/xtask/tests/linux.rs` (`staged()`, about line 26)
+- Test: `crates/xtask/tests/test_all.rs`
 
 **Interfaces:** none.
+
+- [ ] **Step 0: Write the failing test** `both_scripts_leave_xtask_out_of_the_workspace_step` in `crates/xtask/tests/test_all.rs`. It reads both scripts as text and asserts that each one's workspace step holds `--exclude xtask`, and that each one's quick packaging step names neither `--test linux` nor `--test stage`. Run it with `scripts/cargo-safe.sh test -p xtask --test test_all` and check that it fails.
 
 - [ ] **Step 1: Keep the workspace step off xtask.** Change `step_workspace` to `$CARGO test --workspace --exclude xtask --no-fail-fast -- ${1:+--exact "$@"}`. The packaging step runs xtask's tests.
 
@@ -85,9 +89,10 @@ Today's run (2026-12-05) had two problems:
   - `bash -n scripts/test-all.sh` is clean.
   - `scripts/test-all.sh --quick --only packaging` passes without staging: no `target/staged-app` change. Check that its timestamp is unchanged.
   - `scripts/cargo-safe.sh test -p xtask --test linux --no-run` compiles.
+  - `scripts/cargo-safe.sh test -p xtask --test test_all` passes. The `.ps1` changes are checked only by that test and by the owner on Windows: add them to the hand checks in Task 7.
   - Record the commands and their output in the report.
 
-- [ ] **Step 6: Commit** `scripts/test-all.sh` and `crates/xtask/tests/linux.rs`: `I4 task 1: --quick skips staging, the workspace step leaves out xtask, and the rerun says which tests passed alone`.
+- [ ] **Step 6: Commit** `scripts/test-all.sh`, `scripts/test-all.ps1`, `crates/xtask/tests/test_all.rs` and `crates/xtask/tests/linux.rs`: `I4 task 1: --quick skips staging, the workspace step leaves out xtask, and the rerun says which tests passed alone`.
 
 Ruling (planner): the two timing bounds (`a_guest_that_loops_while_loading_is_stopped`, 5 s; `a_component_placing_its_content_many_times_shows_a_box`, 6 s) stay as they are. Each guards against a hang of 45 s to 100 s, and the script's rerun covers a loaded machine. Cost if wrong: a bound changed in two tests.
 
