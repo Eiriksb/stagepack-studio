@@ -135,6 +135,8 @@ fn the_toolchain_copyright_file_is_found() {
     assert!(notices::toolchain_copyright().unwrap().is_file());
 }
 
+// It copies /bin/true and reads it with objdump, so it runs where those are.
+#[cfg(unix)]
 #[test]
 fn glibc_check_names_each_program_and_the_highest_need() {
     let dir = tempfile::tempdir().unwrap();

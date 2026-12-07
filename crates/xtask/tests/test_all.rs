@@ -108,3 +108,33 @@ fn windows_packaging_step_names_every_xtask_test_file_but_linux() {
         }
     }
 }
+
+/// What only compiles or runs on Unix: its file system calls and its programs.
+const UNIX_ONLY: [&str; 3] = ["std::os::unix", "\"/bin/", "objdump"];
+
+#[test]
+fn xtask_tests_run_on_windows_keep_unix_code_behind_cfg_unix() {
+    for entry in std::fs::read_dir(repo().join("crates/xtask/tests")).unwrap() {
+        let path = entry.unwrap().path();
+        let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
+        if path.extension().is_none_or(|ext| ext != "rs") || stem == "linux" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        if text.contains("#![cfg(unix)]") {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if !UNIX_ONLY.iter().any(|unix| line.contains(unix)) || line.trim_start().starts_with("//") {
+                continue;
+            }
+            // The item it's in starts at the nearest line before it that isn't indented; the
+            // attributes above that item, or a `#[cfg(unix)]` on the line before it, gate it.
+            let item = (0..=at).rev().find(|&i| !lines[i].starts_with(' ') && !lines[i].is_empty()).unwrap_or(0);
+            let attributes = (0..item).rev().take_while(|&i| lines[i].starts_with("#[")).any(|i| lines[i].contains("cfg(unix)"));
+            let just_before = at > 0 && lines[at - 1].contains("cfg(unix)");
+            assert!(attributes || just_before, "{stem}.rs:{}: Unix-only code without #[cfg(unix)]: {line}", at + 1);
+        }
+    }
+}

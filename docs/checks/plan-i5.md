@@ -36,6 +36,10 @@ SOME STEPS FAILED (logs in target/test-all)
 
 The failure was real, and the plan's: `the_example_talk_needs_building_then_builds_and_shows` (`crates/app/tests/builds.rs`) counts the example talk's components, and `Flow` made them 11, where it said 10. It now says 11. Run again alone with the bundle (`STUDIO_BUNDLE=$PWD/target/bundle … --test builds -- --exact the_example_talk_needs_building_then_builds_and_shows --include-ignored`), it passed: all 11 build, and every slide of the example talk, `Flow`'s included, shows with no notices.
 
+## The final review's fix
+
+- `elf.rs`, now run on Windows by Task 1, had two tests that copy `/bin/true` and make a Unix link, with no `#[cfg(unix)]`: on Windows the whole packaging step wouldn't have built. They're behind `#[cfg(unix)]` now, and so is `glibc_check_names_each_program_and_the_highest_need` in `xtask.rs`, which Windows ran before this plan and which would have failed there. A test (`xtask_tests_run_on_windows_keep_unix_code_behind_cfg_unix`) fails when Unix-only code in a test file Windows runs isn't behind `#[cfg(unix)]`. `scripts/test-all.sh --quick --only packaging`: ok, 48 passed. Nothing was compiled for Windows here: the Windows target isn't installed.
+
 ## Hand checks for the owner
 
 - [ ] **`Flow` on a slide.** Copy `fixtures/components/components/flow.rs` into a talk's `components` folder, build it, and put the guide's example on a slide: five boxes of equal width across the region, an arrow between each two, and the words typed in place on the slide. Look at whether boxes with fewer words stretch to the tallest one's height or keep their own; the guide doesn't say.

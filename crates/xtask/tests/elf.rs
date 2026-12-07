@@ -1,7 +1,5 @@
 //! Reading which glibc an ELF file needs, so that the Linux package is held to its ceiling.
 
-use std::path::Path;
-
 #[test]
 fn the_highest_glibc_need_is_found() {
     let out = "0000 DF *UND* 0 (GLIBC_2.2.5) malloc\n0000 DF *UND* 0 (GLIBC_2.34) __libc_start_main\n0000 DF *UND* 0 (GLIBC_2.17) clock_gettime\n0000 DF *UND* 0 (GLIBCXX_3.4.30) _ZSt4cout\n";
@@ -18,6 +16,8 @@ fn two_point_ten_is_above_two_point_nine() {
     assert_eq!(xtask::elf::parse_glibc_needs("(GLIBC_2.9) a\n(GLIBC_2.10) b\n"), Some((2, 10)));
 }
 
+// It copies /bin/true and makes a link, so it runs where those are.
+#[cfg(unix)]
 #[test]
 fn elf_files_finds_only_elf_and_skips_links() {
     let dir = tempfile::tempdir().unwrap();
@@ -28,9 +28,10 @@ fn elf_files_finds_only_elf_and_skips_links() {
     assert_eq!(xtask::elf::elf_files(dir.path()), vec![dir.path().join("sub/true")]);
 }
 
+#[cfg(unix)]
 #[test]
 fn this_machines_true_needs_some_glibc() {
-    assert!(xtask::elf::max_glibc(Path::new("/bin/true")).unwrap().is_some());
+    assert!(xtask::elf::max_glibc(std::path::Path::new("/bin/true")).unwrap().is_some());
 }
 
 #[test]
