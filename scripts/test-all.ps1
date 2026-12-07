@@ -111,9 +111,9 @@ function Invoke-Step([string]$Name, [string[]]$Only, [string]$Log) {
             if ($Only.Count -gt 0) {
                 & $run (@('test', '-p', 'xtask', '--no-fail-fast', '--', '--include-ignored') + $exact)
             } else {
-                # The Linux package's tests (linux.rs) need bash and zstd, so Windows runs the others.
+                # Every xtask test file but the Linux package's (linux.rs), which needs bash and zstd.
                 # test_all's bash test skips itself where bash can't run the script (none, or WSL's launcher).
-                $pk = @('test', '-p', 'xtask', '--no-fail-fast', '--lib', '--test', 'xtask', '--test', 'stage', '--test', 'windows', '--test', 'test_all')
+                $pk = @('test', '-p', 'xtask', '--no-fail-fast', '--lib', '--bins', '--test', 'addon', '--test', 'elf', '--test', 'old_systems', '--test', 'stage', '--test', 'test_all', '--test', 'windows', '--test', 'xtask')
                 & $run $pk
                 if (-not $Quick) {
                     & $run @('test', '-p', 'xtask', '--test', 'stage', '--no-fail-fast', '--', '--ignored')

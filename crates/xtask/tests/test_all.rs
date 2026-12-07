@@ -94,3 +94,17 @@ fn both_scripts_leave_xtask_out_of_the_workspace_step() {
     assert!(!quick.contains("--test linux") && quick.contains("quick"), "{quick}");
     assert!(!part(&ps1, "'packaging' {", "if (-not $Quick)").contains("'linux'"));
 }
+
+#[test]
+fn windows_packaging_step_names_every_xtask_test_file_but_linux() {
+    let ps1 = std::fs::read_to_string(repo().join("scripts/test-all.ps1")).unwrap().replace("\r\n", "\n");
+    let packaging = part(&ps1, "'packaging' {", "if (-not $Quick)");
+    assert!(packaging.contains("'--lib'") && packaging.contains("'--bins'"), "{packaging}");
+    for entry in std::fs::read_dir(repo().join("crates/xtask/tests")).unwrap() {
+        let path = entry.unwrap().path();
+        let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
+        if path.extension().is_some_and(|ext| ext == "rs") && stem != "linux" {
+            assert!(packaging.contains(&format!("'--test', '{stem}'")), "{stem} isn't run on Windows:\n{packaging}");
+        }
+    }
+}
