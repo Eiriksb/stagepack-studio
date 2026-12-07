@@ -124,6 +124,17 @@ impl Document {
         self.message.take()
     }
 
+    /// Adds `said` to what the window will say, after what it says already, unless it says
+    /// that already: for the things bringing back last time's work had to leave out, so that
+    /// each is said, and once.
+    pub(crate) fn add_message(&mut self, said: &str) {
+        self.message = Some(match self.message.take() {
+            Some(before) if before.contains(said) => before,
+            Some(before) => format!("{before} {said}"),
+            None => said.to_string(),
+        });
+    }
+
     /// The layers of slide `index` at `moment`, first to last, drawn at `scale`.
     ///
     /// If laying the slide out goes wrong, it has none: a show goes on.

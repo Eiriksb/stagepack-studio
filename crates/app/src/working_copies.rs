@@ -41,8 +41,9 @@ struct Kept {
     name: String,
     text: String,
     on_disk: String,
-    /// The files added to the talk that the text uses, by their path in it. A file added is only
-    /// replaced as a whole, by an update from your library, and those are in `replaced`.
+    /// The files added to the talk that the text uses, by their path in it. An *Update* replaces
+    /// an added file in place, under the same path; the entry it changes in `builds` tells the
+    /// copy apart.
     files: Vec<String>,
     /// The builds entered in the talk's index with them.
     builds: Vec<BuildEntry>,

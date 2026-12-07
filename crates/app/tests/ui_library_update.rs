@@ -17,7 +17,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use gpui_kit::test::TestWindowExt;
 use slides_components::{BuildEntry, BuildIndex, Origin, component_tag, source_hash};
 use slides_engine::{Fonts, Moment};
-use stagepack_studio::added_files::UPDATE_NOT_BROUGHT_BACK;
+use stagepack_studio::added_files::{KEPT_FILE_CLASH, UPDATE_NOT_BROUGHT_BACK};
 use stagepack_studio::builds::Compile;
 use stagepack_studio::document::Document;
 use stagepack_studio::inspector::{
@@ -566,6 +566,7 @@ fn an_unsaved_update_is_kept_for_recovery(cx: &mut TestAppContext) {
     let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
     assert_eq!(kicker_words(&mut back), ["size 24"]);
     back.recover_kept(&found).unwrap();
+    assert_eq!(back.take_message(), None, "everything came back");
     assert_eq!(kicker_words(&mut back), ["size 30"]);
     assert_eq!(back.source(), TALK);
     let paths: Vec<String> = back.added_files().into_iter().map(|(path, _)| path).collect();
@@ -611,6 +612,17 @@ fn an_update_that_cant_come_back_says_so(cx: &mut TestAppContext) {
     let found = Recovery::new(kept.path().to_path_buf()).find(&place).expect("the update is kept");
 
     // Between the sessions, the talk's Kicker stops being the library's.
+    kicker_not_from_the_library(&folder);
+
+    let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
+    back.recover_kept(&found).unwrap();
+    assert_eq!(kicker_words(&mut back), ["size 24"], "the talk's copy stays");
+    assert_eq!(back.take_message(), Some(UPDATE_NOT_BROUGHT_BACK.to_string()));
+}
+
+/// The talk in `folder` with its Kicker no longer from the library, as if changed on disk
+/// between the sessions.
+fn kicker_not_from_the_library(folder: &Path) {
     let index_file = folder.join("build/index.json");
     let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&index_file).unwrap()).unwrap();
     for entry in index["components"].as_array_mut().unwrap() {
@@ -619,11 +631,58 @@ fn an_update_that_cant_come_back_says_so(cx: &mut TestAppContext) {
         }
     }
     std::fs::write(&index_file, serde_json::to_vec(&index).unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_dropped_update_and_a_large_file_clash_are_both_said(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    update_kicker(&setup, cx);
+    wait(cx, 1_500);
+    typing.settle(cx);
+    let place = typing.document(cx).read_with(cx, |document, _| document.place().clone());
+    let found = Recovery::new(kept.path().to_path_buf()).find(&place).expect("the update is kept");
+    kicker_not_from_the_library(&folder);
+    // The talk now has a video of that name, and last time's is another.
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("assets/clip.mp4"), b"the talk's own").unwrap();
+    std::fs::write(kept.path().join("clip.mp4"), b"last time's").unwrap();
 
     let mut back = Document::open(&folder, Fonts::bundled_only()).unwrap();
     back.recover_kept(&found).unwrap();
-    assert_eq!(kicker_words(&mut back), ["size 24"], "the talk's copy stays");
-    assert_eq!(back.take_message(), Some(UPDATE_NOT_BROUGHT_BACK.to_string()));
+    back.bring_back_large(vec![("assets/clip.mp4".to_string(), kept.path().join("clip.mp4"))]);
+    assert_eq!(back.take_message(), Some(format!("{UPDATE_NOT_BROUGHT_BACK} {KEPT_FILE_CLASH}")));
+    assert_eq!(back.take_message(), None);
+}
+
+#[gpui_kit::test]
+fn bring_back_shows_that_an_update_couldnt_come(cx: &mut TestAppContext) {
+    let kept = tempfile::tempdir().unwrap();
+    let setup = kicker_talk_kept(cx, None, false, false, Some(Recovery::new(kept.path().to_path_buf())));
+    let typing = &setup.typing;
+    let folder = typing.file.parent().unwrap().to_path_buf();
+    update_kicker(&setup, cx);
+    wait(cx, 1_500);
+    typing.settle(cx);
+    // The app stops without saving, and the talk changes on disk before it starts again.
+    let Setup { typing, .. } = setup;
+    let Typing { _folder: _talk, handle, view, .. } = typing;
+    drop(view);
+    cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    kicker_not_from_the_library(&folder);
+
+    let recovery = Recovery::new(kept.path().to_path_buf());
+    let document = Document::open(&folder, Fonts::bundled_only()).unwrap();
+    let reopened = open_document(cx, document, tempfile::tempdir().unwrap(), folder.join("slides.md"), move |view, cx| {
+        view.set_recovery_for_test(recovery, cx);
+    });
+    wait(cx, 500);
+    assert!(shown(&reopened, cx, workspace_view::RECOVERY_ID), "the kept copy is offered");
+    click_on(&reopened, cx, workspace_view::RECOVER_ID);
+    assert_eq!(said(&reopened, cx, workspace_view::STATUS_ID).as_deref(), Some(UPDATE_NOT_BROUGHT_BACK));
 }
 
 #[gpui_kit::test]

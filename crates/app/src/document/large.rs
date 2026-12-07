@@ -1474,7 +1474,7 @@ impl Document {
             }
         }
         if clashed {
-            self.message = Some(added_files::KEPT_FILE_CLASH.to_string());
+            self.add_message(added_files::KEPT_FILE_CLASH);
         }
         if any {
             self.deck.files_added();

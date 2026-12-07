@@ -152,11 +152,7 @@ impl Document {
         let (replacing, files): (Vec<_>, Vec<_>) = found.files.iter().cloned().partition(|(path, _)| found.replaced.contains(path));
         let changed = self.recover_with_builds(found.text.clone(), files, found.builds.clone())?;
         if self.bring_back_replaced(&replacing, &found.builds) > 0 {
-            let said = added_files::UPDATE_NOT_BROUGHT_BACK;
-            self.message = Some(match self.message.take() {
-                Some(before) => format!("{before} {said}"),
-                None => said.to_string(),
-            });
+            self.add_message(added_files::UPDATE_NOT_BROUGHT_BACK);
         }
         Ok(changed)
     }
@@ -242,7 +238,7 @@ impl Document {
             }
         };
         if clashed {
-            self.message = Some(added_files::KEPT_FILE_CLASH.to_string());
+            self.add_message(added_files::KEPT_FILE_CLASH);
         }
         self.recover(text)
     }
