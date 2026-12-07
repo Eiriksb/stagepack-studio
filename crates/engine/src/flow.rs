@@ -1198,7 +1198,9 @@ impl Flow<'_, '_> {
             // Room above the baseline for all of it, the baseline sitting a little below the line's middle.
             line_height = line_height.max(2.0 * h - 0.7 * look.size);
         }
-        // Its words are drawn from its opening marker's offset in the paragraph's text.
+        // Its words are drawn from its opening marker's offset in the paragraph's text. The
+        // drawing's first text is its words: a text is drawn only for the talk's own text, never
+        // for one the component makes, and a component in a line has one paragraph of words.
         let words = laid.drawing.text.texts.into_iter().next().map(|words| DrawnText { base: para_range.start, ..words });
         Some(InlineElement {
             slot: InlineSlot { run: 0, line_height },

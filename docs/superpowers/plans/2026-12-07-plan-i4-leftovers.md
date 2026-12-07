@@ -126,16 +126,16 @@ fn a_chip_whose_words_wrap_has_a_caret_on_each_of_its_lines() {
     let open = "Before ".len();
     let first_word = open + 3;
     let last_word = first_word + words.len();
-    let top = |offset: usize| caret(&layout, 1, at(1, offset)).top;
+    let top = |offset: usize| caret(&layout, 1, at(0, offset)).top;
     // The first and last letters of the words are on different rows, both inside the chip.
     assert!(top(last_word) > top(first_word) + 1.0, "{} {}", top(first_word), top(last_word));
     assert!(chip.y <= top(first_word) && top(last_word) < chip.y + chip.h);
     // Down from the words' start goes one inner line down, still in the words.
-    let down = layout.line_move(1, at(1, first_word), LineMove::Down, None);
+    let down = layout.line_move(1, at(0, first_word), LineMove::Down, None);
     assert!(first_word < down.offset && down.offset < last_word, "{down:?}");
     assert!(top(down.offset) > top(first_word) + 1.0);
     // Up from the words' end comes back up an inner line, not out of the paragraph.
-    let up = layout.line_move(1, at(1, last_word), LineMove::Up, None);
+    let up = layout.line_move(1, at(0, last_word), LineMove::Up, None);
     assert!(first_word <= up.offset && up.offset < last_word, "{up:?}");
     // The text around it keeps its caret: before the chip on a row above its last inner line,
     // after it (the paragraph's end) on a row below its first.
@@ -163,7 +163,7 @@ fn a_chip_that_draws_its_own_text_first_still_types_in_its_words() {
     let words = d.inline_elements(0)[0].words_rect().expect("it has words");
     let layout = d.text_layout(0);
     // "See " is 0..4, the opening marker 4..7, "abc" 7..10.
-    let x = |offset: usize| caret(&layout, 1, at(1, offset)).x;
+    let x = |offset: usize| caret(&layout, 1, at(0, offset)).x;
     assert!(near(x(7), words.x, 0.5) && near(x(10), words.x + words.w, 0.5), "{} {} against {words:?}", x(7), x(10));
 }
 ```

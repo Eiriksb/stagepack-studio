@@ -568,10 +568,35 @@ fn place_inline(lines: &mut ParaLines, range: &Range<usize>, rect: Rect, words: 
     let mut stops: BTreeMap<usize, f32> = line.stops.iter().copied().collect();
     stops.insert(range.start, rect.x);
     stops.insert(range.end, rect.x + rect.w);
-    for words in words.into_iter().flatten() {
-        stops.extend(words.stops.iter().copied());
+    match words {
+        // Words that wrap inside it: each of their lines is a line of the paragraph's, with its
+        // own row, so the caret is drawn where it is and Up and Down go through them. The first
+        // takes what's before the component on its line, and the last what's after it.
+        Some(words) if words.len() > 1 => {
+            let last = words.len() - 1;
+            let placed: Vec<Line> = words
+                .iter()
+                .enumerate()
+                .map(|(at, words)| {
+                    let mut own: BTreeMap<usize, f32> = words.stops.iter().copied().collect();
+                    if at == 0 {
+                        own.extend(stops.range(..=range.start).map(|(&at, &x)| (at, x)));
+                    }
+                    if at == last {
+                        own.extend(stops.range(range.end..).map(|(&at, &x)| (at, x)));
+                    }
+                    Line { top: words.top, height: words.height, stops: own.into_iter().collect() }
+                })
+                .collect();
+            lines.lines.splice(index..=index, placed);
+        }
+        _ => {
+            for words in words.into_iter().flatten() {
+                stops.extend(words.stops.iter().copied());
+            }
+            line.stops = stops.into_iter().collect();
+        }
     }
-    line.stops = stops.into_iter().collect();
 }
 
 impl TextLayout {

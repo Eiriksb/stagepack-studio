@@ -1208,3 +1208,56 @@ fn stops_go_around_and_through_a_chip() {
     let line = caret(&layout, 1, down);
     assert!(line.top <= chip.y && chip.y + chip.h <= line.top + line.height + 0.01, "{line:?} against {chip:?}");
 }
+
+#[test]
+fn a_chip_whose_words_wrap_has_a_caret_on_each_of_its_lines() {
+    // The chip's words are longer than the column, so they wrap inside it.
+    let words = "word ".repeat(40);
+    let words = words.trim_end();
+    let source = format!("# T\n\nBefore <Chip>{words}</Chip> after.\n");
+    let mut d = chip_deck(&source);
+    let chip = d.inline_elements(0)[0].rect;
+    let layout = d.text_layout(0);
+    let open = "Before ".len();
+    let first_word = open + 3;
+    let last_word = first_word + words.len();
+    let top = |offset: usize| caret(&layout, 1, at(0, offset)).top;
+    // The first and last letters of the words are on different rows, both inside the chip.
+    assert!(top(last_word) > top(first_word) + 1.0, "{} {}", top(first_word), top(last_word));
+    assert!(chip.y <= top(first_word) && top(last_word) < chip.y + chip.h);
+    // Down from the words' start goes one inner line down, still in the words.
+    let down = layout.line_move(1, at(0, first_word), LineMove::Down, None);
+    assert!(first_word < down.offset && down.offset < last_word, "{down:?}");
+    assert!(top(down.offset) > top(first_word) + 1.0);
+    // Up from the words' end comes back up an inner line, not out of the paragraph.
+    let up = layout.line_move(1, at(0, last_word), LineMove::Up, None);
+    assert!(first_word <= up.offset && up.offset < last_word, "{up:?}");
+    // The text around it keeps its caret: before the chip on a row above its last inner line,
+    // after it (the paragraph's end) on a row below its first.
+    let end = last_word + 3 + " after.".len();
+    assert!(top(0) < top(last_word));
+    assert!(top(end) > top(first_word));
+}
+
+mod numbered {
+    use toolkit::prelude::*;
+
+    /// Draws a number of its own before its words, as a step would.
+    #[component]
+    pub fn Numbered(children: Children) -> Element {
+        row_of(vec![text("1."), Element::from(children)])
+    }
+}
+
+#[test]
+fn a_chip_that_draws_its_own_text_first_still_types_in_its_words() {
+    let mut registry = builtin_registry();
+    registry.add(numbered::Numbered_component());
+    let source = "# T\n\nSee <Numbered>abc</Numbered> here.\n";
+    let mut d = Deck::with_registry(Box::new(NoFiles), Fonts::bundled_only(), source.to_string(), registry);
+    let words = d.inline_elements(0)[0].words_rect().expect("it has words");
+    let layout = d.text_layout(0);
+    // "See " is 0..4, the opening marker 4..7, "abc" 7..10.
+    let x = |offset: usize| caret(&layout, 1, at(0, offset)).x;
+    assert!(near(x(7), words.x, 0.5) && near(x(10), words.x + words.w, 0.5), "{} {} against {words:?}", x(7), x(10));
+}
