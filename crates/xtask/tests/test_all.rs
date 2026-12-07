@@ -40,11 +40,11 @@ fn test_all_ps1_names_the_same_steps() {
     assert!(text.contains("$ErrorActionPreference = 'Continue'") && text.contains("$LASTEXITCODE"));
     assert!(text.trim_end().ends_with("exit 0") && text.contains("exit 1"));
     // The step function must return the one variable its scriptblock writes (it once didn't, so every
-    // step but one looked ok), and a rerun counts only when a test passed.
+    // step but one looked ok), and a rerun counts a test only when its own line says it passed.
     assert!(text.contains("$script:worst = 0") && text.contains("return $script:worst"));
     assert!(text.contains("{ $script:worst = $LASTEXITCODE }"));
     assert!(!text.contains("$worst") || text.matches("$worst").count() == text.matches("$script:worst").count());
-    assert!(text.contains("-Pattern 'test result: ok\\. [1-9][0-9]* passed'"));
+    assert!(text.contains("\"test $_ ... ok\""));
     // Clippy is strict unless -Lax.
     assert!(text.contains("if ($Lax)") && text.contains("'-D', 'warnings'"));
     // The same release tests and the twin of test-components.sh exist.
@@ -73,4 +73,24 @@ fn test_all_ps1_runs_the_same_everywhere() {
     let at = text.find("$env:STUDIO_BUNDLE = ").expect("the rerun sets STUDIO_BUNDLE");
     let rest = &text[at..];
     assert!(text[..at].contains("$saved = $env:STUDIO_BUNDLE") && rest.contains("$env:STUDIO_BUNDLE = $saved"), "STUDIO_BUNDLE must be put back");
+}
+
+/// The text of `script` from the line holding `from` up to the next line holding `to`.
+fn part<'a>(script: &'a str, from: &str, to: &str) -> &'a str {
+    let start = script.find(from).unwrap_or_else(|| panic!("no {from:?}"));
+    let rest = &script[start..];
+    &rest[..rest[from.len()..].find(to).map_or(rest.len(), |end| end + from.len())]
+}
+
+#[test]
+fn both_scripts_leave_xtask_out_of_the_workspace_step() {
+    let sh = std::fs::read_to_string(repo().join("scripts/test-all.sh")).unwrap();
+    let ps1 = std::fs::read_to_string(repo().join("scripts/test-all.ps1")).unwrap().replace("\r\n", "\n");
+    // The workspace step runs every crate's tests but xtask's, which the packaging step runs.
+    assert!(part(&sh, "step_workspace()", "\n").contains("--exclude xtask"));
+    assert!(part(&ps1, "'workspace' {", "}").contains("'--exclude', 'xtask'"));
+    // A quick run's packaging step never runs the tests that stage the whole app (linux.rs).
+    let quick = part(&sh, "step_packaging()", "if [ \"$quick\" -eq 0 ]");
+    assert!(!quick.contains("--test linux") && quick.contains("quick"), "{quick}");
+    assert!(!part(&ps1, "'packaging' {", "if (-not $Quick)").contains("'linux'"));
 }

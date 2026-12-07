@@ -4,9 +4,10 @@
 #
 #   scripts/test-all.sh            everything
 #   scripts/test-all.sh --quick    skips the release timing step and the packaging tests that
-#                                  build a release or a tarball
+#                                  build a release, a tarball or a staged app (linux.rs)
 #   scripts/test-all.sh --list     prints the steps and stops
-#   scripts/test-all.sh --only release   runs one step (a name from --list) and stops
+#   scripts/test-all.sh --only release   runs one step (a name from --list) and stops; with
+#                                        --quick too, that step as a quick run has it
 #
 # A failed step doesn't stop the later ones. The summary lists each step as ok or FAILED, and
 # the script exits 1 if any failed. A step that fails on a test is rerun once on those tests
@@ -17,10 +18,11 @@ cd "$(dirname "$0")/.."
 CARGO=scripts/cargo-safe.sh
 quick=0
 only=
-case "${1:-}" in
-  "") ;;
+# Options may be given together, as `--quick --only packaging`.
+while [ $# -gt 0 ]; do
+case "$1" in
   --quick) quick=1 ;;
-  --only) only=${2:-}; [ -n "$only" ] || { echo "usage: scripts/test-all.sh --only STEP" >&2; exit 2; } ;;
+  --only) only=${2:-}; [ -n "$only" ] || { echo "usage: scripts/test-all.sh --only STEP" >&2; exit 2; }; shift ;;
   --list)
     printf '%s\t%s\n' \
       clippy "clippy on the workspace, warnings are errors (CLIPPY_LAX=1 only counts them)" \
@@ -29,8 +31,10 @@ case "${1:-}" in
       release "the release-only timing tests" \
       packaging "the packaging tests (xtask)"
     exit 0 ;;
-  *) echo "usage: scripts/test-all.sh [--quick | --list | --only STEP]" >&2; exit 2 ;;
+  *) echo "usage: scripts/test-all.sh [--quick] [--only STEP] | --list" >&2; exit 2 ;;
 esac
+shift
+done
 
 log_dir=target/test-all
 mkdir -p "$log_dir"
@@ -64,7 +68,8 @@ step_clippy() {
   echo "clippy warnings: $(grep '^warning' "$out" | grep -vc 'generated') (CLIPPY_LAX=1: not errors)"
   return $code
 }
-step_workspace() { $CARGO test --workspace --no-fail-fast -- ${1:+--exact "$@"}; }
+# xtask's tests are the packaging step's.
+step_workspace() { $CARGO test --workspace --exclude xtask --no-fail-fast -- ${1:+--exact "$@"}; }
 step_components() {
   if [ $# -eq 0 ]; then
     scripts/test-components.sh
@@ -99,6 +104,17 @@ step_packaging() {
     return
   fi
   local status=0
+  if [ "$quick" -eq 1 ]; then
+    # A quick run leaves out linux.rs, whose tests stage the whole app (about 8 minutes, 560 MB)
+    # when target/staged-app isn't whole.
+    local files=() file
+    for file in crates/xtask/tests/*.rs; do
+      file=$(basename "$file" .rs)
+      [ "$file" = linux ] || files+=(--test "$file")
+    done
+    $CARGO test -p xtask --no-fail-fast --lib --bins "${files[@]}" || status=1
+    return $status
+  fi
   # Every xtask test that isn't ignored, the glibc reader (--test elf) among them.
   $CARGO test -p xtask --no-fail-fast || status=1
   if [ "$quick" -eq 0 ]; then
@@ -149,13 +165,17 @@ for name in "${steps[@]}"; do
   if [ "$name" != clippy ] && [ "${#names[@]}" -gt 0 ]; then
     echo "--- A loaded machine can fail a test that is timed. Rerunning only: ${names[*]}"
     "step_$name" "${names[@]}" 2>&1 | tee "$log_dir/$name-rerun.log"
-    # Passed only if cargo said ok and its log shows at least one test passed (a name that matches nothing exits 0).
-    if [ "${PIPESTATUS[0]}" -eq 0 ] && grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log_dir/$name-rerun.log"; then
-      results+=("$name: FAILED the first time (${#names[@]} tests), ok on the rerun alone: ${names[*]}")
-      echo "--- the rerun passed; both results are in the summary and the step still counts as FAILED"
-    else
-      results+=("$name: FAILED, and not shown to pass alone (failed, or ran no test): ${names[*]}")
-    fi
+    # Each test passed alone only if the rerun's log says "test <name> ... ok" (a name that
+    # matches nothing runs no test, so it isn't shown to pass).
+    passed=() unshown=()
+    for one in "${names[@]}"; do
+      if grep -Fqx "test $one ... ok" "$log_dir/$name-rerun.log"; then passed+=("$one"); else unshown+=("$one"); fi
+    done
+    line="$name: FAILED the first time (${#names[@]} tests)"
+    [ "${#passed[@]}" -gt 0 ] && line+="; ok alone: ${passed[*]}"
+    [ "${#unshown[@]}" -gt 0 ] && line+="; not shown to pass alone: ${unshown[*]}"
+    results+=("$line")
+    echo "--- both results are in the summary, and the step still counts as FAILED"
   else
     results+=("$name: FAILED")
   fi
@@ -165,7 +185,7 @@ done
 echo
 echo "=== summary ==="
 for r in "${results[@]}"; do echo "$r"; done
-[ "$quick" -eq 1 ] && echo "(--quick: the release timing step and the slow packaging tests were skipped)"
+[ "$quick" -eq 1 ] && echo "(--quick: the release timing step and the packaging tests that stage the app were skipped)"
 if [ "$failed" -ne 0 ]; then
   echo "SOME STEPS FAILED (logs in $log_dir)"
   exit 1

@@ -75,7 +75,8 @@ function Invoke-Step([string]$Name, [string[]]$Only, [string]$Log) {
             }
         }
         'workspace' {
-            & $run (@('test', '--workspace', '--no-fail-fast', '--') + $exact)
+            # xtask's tests are the packaging step's.
+            & $run (@('test', '--workspace', '--exclude', 'xtask', '--no-fail-fast', '--') + $exact)
         }
         'components' {
             if ($Only.Count -eq 0) {
@@ -147,13 +148,16 @@ try {
             $rerun = Join-Path $logDir "$name-rerun.log"
             if (Test-Path $rerun) { Remove-Item $rerun }
             $again = Invoke-Step $name $names $rerun
-            # Passed only if cargo said ok and the log shows at least one test passed (a name that matches nothing exits 0).
-            if ($again -eq 0 -and (Select-String -Path $rerun -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)) {
-                $results += "${name}: FAILED the first time ($($names.Count) tests), ok on the rerun alone: $($names -join ' ')"
-                Write-Host '--- the rerun passed; both results are in the summary and the step still counts as FAILED'
-            } else {
-                $results += "${name}: FAILED, and not shown to pass alone (failed, or ran no test): $($names -join ' ')"
-            }
+            # Each test passed alone only if the rerun's log says "test <name> ... ok" (a name that
+            # matches nothing runs no test, so it isn't shown to pass). $again is kept for the log.
+            $rerunLines = @(Get-Content -Path $rerun -ErrorAction SilentlyContinue)
+            $passed = @($names | Where-Object { $rerunLines -contains "test $_ ... ok" })
+            $unshown = @($names | Where-Object { $rerunLines -notcontains "test $_ ... ok" })
+            $line = "${name}: FAILED the first time ($($names.Count) tests)"
+            if ($passed.Count -gt 0) { $line += "; ok alone: $($passed -join ' ')" }
+            if ($unshown.Count -gt 0) { $line += "; not shown to pass alone: $($unshown -join ' ')" }
+            $results += $line
+            Write-Host "--- both results are in the summary, and the step still counts as FAILED (rerun exit $again)"
         } else {
             $results += "${name}: FAILED"
         }
@@ -165,7 +169,7 @@ try {
 Write-Host ''
 Write-Host '=== summary ==='
 foreach ($r in $results) { Write-Host $r }
-if ($Quick) { Write-Host '(-Quick: the release timing step and the slow packaging tests were skipped)' }
+if ($Quick) { Write-Host '(-Quick: the release timing step and the packaging tests that stage the app were skipped)' }
 if ($failed) {
     Write-Host "SOME STEPS FAILED (logs in $logDir)"
     exit 1

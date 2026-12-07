@@ -16,6 +16,10 @@ const TYPE: &str = "application/vnd.stagepack.talk";
 /// The type of a file of components to share.
 const COMPONENTS_TYPE: &str = "application/vnd.stagepack.components";
 
+/// What a staged app must hold before `install.sh` takes it: this mirrors the check in
+/// `packaging/linux/install.sh`'s "must be a whole staged app" loop, for the parts staging makes.
+const STAGED_PARTS: [&str; 3] = ["stagepack-studio", "stagepack-terminal", "bundle/bin/rustc"];
+
 fn staged() -> &'static Path {
     static STAGED: OnceLock<PathBuf> = OnceLock::new();
     STAGED.get_or_init(|| {
@@ -23,7 +27,8 @@ fn staged() -> &'static Path {
             Some(dir) => PathBuf::from(dir),
             None => repo_root().join("target/staged-app"),
         };
-        if !dir.join("stagepack-studio").is_file() {
+        // One left half made (its bundle empty, say) is staged again.
+        if !STAGED_PARTS.iter().all(|part| dir.join(part).exists()) {
             let bundle = repo_root().join("target/bundle");
             xtask::stage::stage(&dir, Some(&bundle)).expect("staging the app");
         }
