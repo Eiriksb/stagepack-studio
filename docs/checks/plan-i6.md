@@ -33,7 +33,7 @@ packaging: ok
 SOME STEPS FAILED (logs in target/test-all)
 ```
 
-The one failure is a time bound, in code no I6 change touches: `a_component_placing_its_content_many_times_shows_a_box` (`crates/engine/tests/talk_components.rs`) allows 6 s and took 6.6 s in the run, then passed alone in the script's rerun. The run took 6433 s, more than twice I5's 2658 s, so the laptop was heavily loaded throughout.
+The one failure is a time bound, in code no I6 change touches: `a_component_placing_its_content_many_times_shows_a_box` (`crates/engine/tests/talk_components.rs`) allows 6 s and took 6.6 s in the run, then passed alone in the script's rerun. The run took 6433 s, more than twice I5's 2658 s, which suggests the laptop was heavily loaded; that wasn't checked.
 
 ## Hand checks for the owner
 
