@@ -425,15 +425,25 @@ impl TextEdit {
             // An element doesn't go inside another's words: what's pasted there is plain words,
             // and, as Enter does nothing there, one paragraph, its lines and paragraphs joined
             // by spaces.
-            let mut spans = Vec::new();
-            for (index, para) in fragment.iter().enumerate() {
-                if index > 0 {
-                    spans.push(Span { text: " ".to_string(), style: Style::default() });
+            // An empty paragraph adds nothing, and each joining space looks as the words before it.
+            let mut spans: Vec<Span> = Vec::new();
+            for para in &fragment {
+                let words: Vec<Span> = para
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        let span = unmarked(span);
+                        Span { text: span.text.replace('\n', " "), style: span.style }
+                    })
+                    .filter(|span| !span.text.is_empty())
+                    .collect();
+                if words.is_empty() {
+                    continue;
                 }
-                spans.extend(para.spans.iter().map(|span| {
-                    let span = unmarked(span);
-                    Span { text: span.text.replace('\n', " "), style: span.style }
-                }));
+                if let Some(last) = spans.last() {
+                    spans.push(Span { text: " ".to_string(), style: last.style.clone() });
+                }
+                spans.extend(words);
             }
             let kind = fragment.first().map_or(ParaKind::Body, |para| para.kind);
             fragment = vec![Para { kind, spans: tidy(spans) }];
@@ -1065,8 +1075,27 @@ fn typing_style_at(para: &Para, offset: usize) -> Option<Style> {
         _ => None,
     };
     let style = match found {
-        Some(start) if start > 0 => style_around(para, start),
-        Some(_) => Some(Style::default()),
+        Some(found) => {
+            // Elements that touch take their look from the text around them all: back over
+            // each earlier one to the text before, or, with none before, on to the text after.
+            let ranges = elements(&text);
+            let mut start = found;
+            while let Some(range) = ranges.iter().find(|range| range.end == start && range.start < start) {
+                start = range.start;
+            }
+            if start > 0 {
+                style_around(para, start)
+            } else {
+                let mut end = ranges.iter().find(|range| range.start == found).map_or(offset, |range| range.end);
+                while let Some(range) = ranges.iter().find(|range| range.start == end && end < range.end) {
+                    end = range.end;
+                }
+                match text[end..].chars().next() {
+                    Some(next) => style_around(para, end + next.len_utf8()),
+                    None => Some(Style::default()),
+                }
+            }
+        }
         None => style_around(para, offset),
     };
     style.map(|style| Style { element: None, ..style })

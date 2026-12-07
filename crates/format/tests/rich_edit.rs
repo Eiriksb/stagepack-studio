@@ -1465,3 +1465,57 @@ fn paragraphs_pasted_into_the_words_join_with_a_space() {
     let edit = at(vec![para], caret(0, AFTER_X)).paste(&[body("one\ntwo")]);
     assert_eq!(texts(&edit), vec![format!("a {O}xone twoy{C} b")]);
 }
+
+/// `style` as a chip's words carry it.
+fn in_chip(style: Style) -> Style {
+    Style { element: Some(Box::new(chip_head())), ..style }
+}
+
+/// The style of the span holding `text`.
+fn style_of(edit: &TextEdit, text: &str) -> Style {
+    edit.paras[0].spans.iter().find(|span| span.text.contains(text)).unwrap_or_else(|| panic!("no {text:?} in {:?}", edit.paras)).style.clone()
+}
+
+#[test]
+fn typing_after_two_touching_chips_takes_the_text_before_them() {
+    // `**Bold ⟨Chip⟩a⟨/Chip⟩⟨Chip⟩b⟨/Chip⟩**`
+    let para = Para {
+        kind: BODY,
+        spans: vec![
+            styled("Bold ", bold()),
+            styled(O, chip_style()),
+            styled("a", in_chip(bold())),
+            styled(C, chip_style()),
+            styled(O, chip_style()),
+            styled("b", in_chip(bold())),
+            styled(C, chip_style()),
+        ],
+    };
+    let after = "Bold ".len() + 2 * (O.len() + 1 + C.len());
+    let edit = at(vec![para], caret(0, after)).insert("z");
+    assert_eq!(style_of(&edit, "z"), bold());
+}
+
+#[test]
+fn typing_after_a_chip_at_the_start_takes_the_text_after_it() {
+    // `⟨Chip⟩a⟨/Chip⟩**bold**`
+    let para = Para {
+        kind: BODY,
+        spans: vec![styled(O, chip_style()), styled("a", chip_style()), styled(C, chip_style()), styled("bold", bold())],
+    };
+    let edit = at(vec![para], caret(0, O.len() + 1 + C.len())).insert("z");
+    assert_eq!(style_of(&edit, "z"), bold());
+}
+
+#[test]
+fn pasted_lines_in_a_chip_are_joined_by_one_space_in_their_look() {
+    let para = Para {
+        kind: BODY,
+        spans: vec![plain("a "), styled(O, chip_style()), styled("xy", in_chip(bold())), styled(C, chip_style()), plain(" b")],
+    };
+    let one = Para { kind: BODY, spans: vec![styled("one", bold())] };
+    let two = Para { kind: BODY, spans: vec![styled("two", bold())] };
+    let edit = at(vec![para], caret(0, AFTER_X)).paste(&[one, body(""), two]);
+    assert_eq!(texts(&edit), vec![format!("a {O}xone twoy{C} b")]);
+    assert_eq!(style_of(&edit, "one two"), in_chip(bold()));
+}
