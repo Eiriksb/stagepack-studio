@@ -93,11 +93,15 @@ The card is <Chip kind="ok">Ready</Chip> to use, in the middle of a sentence.
 
 <Flow>
 
-- **Idea**: what it's for
-- **Draft**: a first try
-- **Review**: others read it
-- **Build**: made for real
-- **Release**: out in the world
+- Plan
+  - Say what it's for
+  - Pick who it's for
+- Make
+  - Write a first try
+  - Others read it <Chip kind="ok">done</Chip>
+- Ship
+  - Build it for real
+  - Put it out in the world
 
 </Flow>
 
