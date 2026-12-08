@@ -650,6 +650,11 @@ impl<'a> Exporter<'a> {
         // How each slide is arrived at. Slidev plays a slide's own transition on leaving it,
         // so each slide is given the next shown slide's. Slides it never shows, hidden ones and
         // those left out, are passed over.
+        let footer = talk.slides.first().and_then(|slide| slide.settings.as_ref()).and_then(|settings| settings.get("footer"));
+        if footer.is_some_and(|name| !name.trim().is_empty()) {
+            self.slide = SlideState::default();
+            self.notice(NoticeKind::Approximation, "The talk's footer, its name and page numbers, isn't carried into Slidev.".to_string());
+        }
         let mut arriving = Vec::with_capacity(talk.slides.len());
         for (index, slide) in talk.slides.iter().enumerate() {
             self.slide = SlideState { number: index + 1, ..SlideState::default() };
@@ -885,6 +890,9 @@ impl<'a> Exporter<'a> {
         // The engine shows a turned region whole, on click 1.
         let click = if click == RegionClick::Each && rotate != 0.0 { RegionClick::Step(1) } else { click };
         let each = click == RegionClick::Each;
+        if line.split_whitespace().filter_map(|pair| pair.strip_prefix("size=")).any(|value| value.parse::<f32>().is_ok()) {
+            self.notice(NoticeKind::Approximation, format!("The {} region's text size isn't carried into Slidev, which shows its text at its own size.", region.name));
+        }
         let write = |this: &mut Self| if each { this.blocks_each(blocks) } else { (this.blocks(blocks), 0) };
         let (content, steps) = if moved { self.inside((rect.x, rect.y), rotate != 0.0, write) } else { write(self) };
         if each {

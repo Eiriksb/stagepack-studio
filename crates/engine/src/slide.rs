@@ -480,7 +480,10 @@ pub(crate) fn footer_layer(talk: &Talk, index: usize, theme: &Theme, fonts: &mut
         let width = (shaped.width.ceil() + 2.0).min(band.w);
         let y = (band.h - shaped.height) / 2.0;
         items.push(DisplayItem::Text { text: shaped, x: band.w - width, y });
-        native.push(footer_element(Rect { x: band.w - width, y: 0.0, w: width, h: band.h }, run(page), Align::Right));
+        // PowerPoint measures text itself, so its box reaches further left, where the number
+        // still ends at the same right edge; the picture and the PDF draw from the items.
+        let native_width = width.max(band.w / 2.0);
+        native.push(footer_element(Rect { x: band.w - native_width, y: 0.0, w: native_width, h: band.h }, run(page), Align::Right));
         taken = width + FOOTER_GAP;
     }
     let room = (band.w - taken).max(0.0);

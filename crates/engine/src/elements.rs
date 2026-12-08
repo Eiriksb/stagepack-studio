@@ -519,7 +519,8 @@ impl Flow<'_, '_> {
                     justify_content: JustifyContent::CENTER,
                     align_items: across,
                     // A shape given a width keeps it in a row, so a round one stays round.
-                    flex_shrink: if *width > 0.0 { 0.0 } else { 1.0 },
+                    // Only the width: a given height still gives way in a short column.
+                    min_size: Size { width: if *width > 0.0 { length(limited(*width, MAX_SIZE)) } else { auto() }, height: auto() },
                     padding: taffy::Rect {
                         left: pad,
                         right: pad,

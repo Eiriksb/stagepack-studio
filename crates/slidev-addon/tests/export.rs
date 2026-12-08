@@ -657,3 +657,17 @@ fn a_fading_box_is_a_css_gradient() {
     assert!(md.contains("background:linear-gradient(to top,#ff0000,#0000ff)"), "{md}");
     assert!(md.contains("<linearGradient") && md.contains("x2=\"0\" y2=\"1\"") && md.contains("fill=\"url(#fade-1)\""), "{md}");
 }
+
+#[test]
+fn a_footer_is_said_to_be_left_out() {
+    let (_, report) = export_with("---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n", Vec::new());
+    assert_eq!(report.notices, vec![Notice { slide: None, kind: NoticeKind::Approximation, text: "The talk's footer, its name and page numbers, isn't carried into Slidev.".to_string() }]);
+    let (_, report) = export_with("# One\n", Vec::new());
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_regions_text_size_is_said_to_be_left_out() {
+    let (_, report) = export_with("---\nregion.body: size=30\n---\n\n# One\n\nWords.\n", Vec::new());
+    assert_eq!(report.notices, vec![notice(1, NoticeKind::Approximation, "The body region's text size isn't carried into Slidev, which shows its text at its own size.")]);
+}

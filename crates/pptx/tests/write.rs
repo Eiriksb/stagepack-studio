@@ -580,3 +580,16 @@ fn the_footer_is_text_in_powerpoint() {
         assert!(xml.contains(&format!("<a:t>{page}</a:t>")), "slide {n}");
     }
 }
+
+#[test]
+fn the_page_number_box_is_wide_enough_not_to_wrap() {
+    let out = export("---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n");
+    let xml = part(&out.bytes, "ppt/slides/slide1.xml");
+    let at = xml.find("<a:t>1 / 2</a:t>").expect("the page number");
+    let start = xml[..at].rfind("<p:sp>").expect("its shape");
+    let shape = &xml[start..at];
+    let ext = shape.split("<a:ext cx=\"").nth(1).expect("its size");
+    let cx: f64 = ext.split('"').next().unwrap().parse().unwrap();
+    // The band is 1728 of the slide's 1920 across, 6350 EMU to a pixel; at least half of it.
+    assert!(cx >= 864.0 * 6350.0, "the page number's box is {} EMU wide: {shape}", cx);
+}

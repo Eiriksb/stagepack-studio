@@ -326,6 +326,14 @@ mod probe {
         row![shape(ShapeKind::Ellipse, 44.0, 44.0).fill(Color::parse("red").unwrap()), Element::Item { index: 0 }]
     }
 
+    /// A card 500 high inside a panel 300 high.
+    #[component]
+    pub fn Cards() -> Element {
+        shape(ShapeKind::Rect, 100.0, 300.0)
+            .fill(Color::parse("red").unwrap())
+            .child(shape(ShapeKind::Rect, 100.0, 500.0).fill(Color::parse("blue").unwrap()))
+    }
+
     /// How many items it has.
     #[component]
     pub fn Counted(children: Children) -> Element {
@@ -409,6 +417,7 @@ fn probe_registry() -> Registry {
     registry.add(probe::Countdown_component());
     registry.add(probe::Counted_component());
     registry.add(probe::Numbered_component());
+    registry.add(probe::Cards_component());
     registry.add(probe::FirstTwice_component());
     registry.add(probe::AllAndFirst_component());
     registry.add(probe::Tenth_component());
@@ -490,6 +499,14 @@ fn a_sized_shape_keeps_its_width_beside_long_text() {
     let (left, top, right, bottom) = bounds(fills(slide.layers.last().unwrap())[0]);
     assert!((right - left - 44.0).abs() < 0.5, "width {}", right - left);
     assert!((bottom - top - 44.0).abs() < 0.5, "height {}", bottom - top);
+}
+
+#[test]
+fn a_sized_shape_with_a_height_still_shrinks_in_a_short_column() {
+    let (slide, _) = lay_out_with("<Cards />\n", &[], &probe_registry());
+    let shapes = fills(slide.layers.last().unwrap());
+    let (_, top, _, bottom) = bounds(shapes[shapes.len() - 1]);
+    assert!(bottom - top <= 300.5, "the card runs {} high in a 300 panel", bottom - top);
 }
 
 #[test]
