@@ -233,7 +233,10 @@ impl Theme {
         let known = self.look.colours.iter().any(|(named, _)| named == name) || OWN_COLOUR_NAMES.contains(&name);
         known.then(|| {
             let colour = self.look.colour(name);
-            format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
+            match colour.a {
+                255 => format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b),
+                a => format!("#{:02x}{:02x}{:02x}{a:02x}", colour.r, colour.g, colour.b),
+            }
         })
     }
 }
@@ -251,7 +254,11 @@ pub fn colour(text: &str) -> Option<String> {
                 out.push(c);
                 out
             })),
-            6 => Some(format!("#{hex}")),
+            6 | 8 => Some(format!("#{hex}")),
+            4 => Some(hex.chars().flat_map(|c| [c, c]).fold(String::from("#"), |mut out, c| {
+                out.push(c);
+                out
+            })),
             _ => None,
         };
     }
@@ -450,7 +457,8 @@ fn talk_theme(talk: &Talk) -> Theme {
     let get = |key: &str| settings.and_then(|settings| settings.get(key));
     let colour_or = |key: &str, default: &str| get(key).and_then(colour).unwrap_or_else(|| default.to_string());
     let font_or = |key: &str, default: &str| get(key).filter(|font| !font.is_empty()).unwrap_or(default).to_string();
-    let background = colour_or("color.background", "#ffffff");
+    // The background is never see-through, as the engine's `talk_theme` has it.
+    let background = colour_or("color.background", "#ffffff").chars().take(7).collect::<String>();
     let text = colour_or("color.text", "#1e293b");
     let accent = colour_or("color.accent", "#2563eb");
     // As the engine's `talk_theme` reads them.

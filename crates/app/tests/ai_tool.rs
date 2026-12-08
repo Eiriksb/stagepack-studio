@@ -927,7 +927,7 @@ fn a_tilted_map_says_nothing_of_tilt() {
     assert!(!text(&output.stdout).to_lowercase().contains("tilt"), "{}", text(&output.stdout));
 }
 
-const OWN_COLOUR: &str = "A colour of your own, as #rrggbb, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.";
+const OWN_COLOUR: &str = "A colour of your own, as #rrggbb, or #rrggbbaa to see through it, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.";
 
 #[test]
 fn describe_lists_the_talks_own_colours() {
@@ -955,7 +955,7 @@ fn check_names_a_colour_it_cant_read() {
     let output = run(&["check", talk.to_str().unwrap()], dir.path());
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
     let printed = text(&output.stdout);
-    assert!(printed.contains("Slide 1: color.brand \"blue-ish\" isn't a colour; use #rrggbb.\n"), "{printed}");
+    assert!(printed.contains("Slide 1: color.brand \"blue-ish\" isn't a colour; use #rrggbb, or #rrggbbaa to see through it.\n"), "{printed}");
     assert!(printed.contains("Slide 1: \"mutd\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
     assert!(printed.contains("Slide 1: \"brandd\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
     assert!(!printed.contains("\"muted\"") && !printed.contains("\"ok\""), "{printed}");
@@ -1006,4 +1006,23 @@ fn the_outline_leaves_out_the_marks_of_a_component_in_a_line() {
     let output = run(&["outline", talk.to_str().unwrap(), "--json"], dir.path());
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json[0]["first_words"], "Hello big there");
+}
+
+#[test]
+fn see_through_colours_are_no_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("see-through");
+    std::fs::create_dir_all(&talk).unwrap();
+    let check = |slides: &str| {
+        std::fs::write(talk.join("slides.md"), slides).unwrap();
+        text(&run(&["check", talk.to_str().unwrap()], dir.path()).stdout)
+    };
+    let printed = check("---\ncolor.shade: #0e1114cc\n---\n\n# Glass\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"shade\" />\n");
+    assert_eq!(printed, "No problems found.\n");
+    let printed = check("# Glass\n\n<Text color=\"#ff000080\">tinted</Text>\n");
+    assert_eq!(printed, "No problems found.\n");
+    let printed = check("---\ncolor.background: #0e111480\n---\n\n# Glass\n");
+    assert!(printed.contains("Slide 1: color.background can't be see-through; its last two digits are ignored.\n"), "{printed}");
+    let printed = check("---\ncolor.panel: #12\n---\n\n# Glass\n");
+    assert!(printed.contains("Slide 1: color.panel \"#12\" isn't a colour; use #rrggbb, or #rrggbbaa to see through it.\n"), "{printed}");
 }

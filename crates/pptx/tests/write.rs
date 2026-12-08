@@ -549,3 +549,10 @@ fn a_title_with_a_chip_is_a_picture_and_still_the_title() {
     // It's under the picture.
     assert!(xml.find("type=\"title\"").unwrap() < xml.find("<p:pic>").unwrap());
 }
+
+#[test]
+fn a_see_through_fill_keeps_its_alpha() {
+    let out = export("# T\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#00000080\" />\n");
+    let xml = part(&out.bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<a:alpha val=\"50196\"/>"), "{xml}");
+}

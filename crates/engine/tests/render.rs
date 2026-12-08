@@ -134,3 +134,18 @@ fn golden_primitives() {
     compose(&mut target, &layers);
     common::assert_golden("primitives", &target);
 }
+
+#[test]
+fn a_see_through_box_lets_the_slide_show_through() {
+    let source = "---\ncolor.background: #ffffff\n---\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#00000080\" />\n";
+    struct NoFiles;
+    impl TalkFiles for NoFiles {
+        fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+    }
+    let mut deck = Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source.to_string());
+    let thumbnail = deck.thumbnail(0, 192).unwrap();
+    let p = thumbnail.pixel(96, 54).unwrap();
+    for channel in [p.red(), p.green(), p.blue()] {
+        assert!((125..=129).contains(&channel), "{channel}");
+    }
+}

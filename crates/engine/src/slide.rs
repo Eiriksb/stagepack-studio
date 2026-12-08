@@ -193,8 +193,12 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
             if !THEMES_OWN.contains(&name) && !toolkit::is_colour_name(name) {
                 problems.push(format!("{} isn't a colour name; use lower-case letters, digits and -.", entry.key));
             }
-            if Color::parse(&entry.value).is_none() {
-                problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb.", entry.key, entry.value));
+            match Color::parse(&entry.value) {
+                None => problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb, or #rrggbbaa to see through it.", entry.key, entry.value)),
+                Some(colour) if name == "background" && colour.a < 255 => {
+                    problems.push("color.background can't be see-through; its last two digits are ignored.".to_string())
+                }
+                Some(_) => {}
             }
         }
     }
@@ -256,7 +260,8 @@ pub fn talk_theme(talk: &Talk) -> Theme {
         return theme;
     };
     let color = |key: &str, default: Color| settings.get(key).and_then(Color::parse).unwrap_or(default);
-    theme.background = color("color.background", theme.background);
+    // The slide's own colour is what everything else is drawn over, so it is never see-through.
+    theme.background = Color { a: 255, ..color("color.background", theme.background) };
     theme.text = color("color.text", theme.text);
     theme.accent = color("color.accent", theme.accent);
     for entry in &settings.entries {

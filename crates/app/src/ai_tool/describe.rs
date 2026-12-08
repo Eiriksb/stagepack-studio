@@ -73,11 +73,11 @@ fn talk_setting(name: &str) -> SettingInfo {
     let meaning = match name {
         "title" => "The talk's name, set in the first slide's settings.",
         "color.background" => "The colour behind every slide, as `#rrggbb`, set in the first slide's settings.",
-        "color.text" => "The colour of text, as `#rrggbb`, set in the first slide's settings.",
-        "color.accent" => "The colour charts and other accents use, as `#rrggbb`, set in the first slide's settings.",
+        "color.text" => "The colour of text, as `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings.",
+        "color.accent" => "The colour charts and other accents use, as `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings.",
         "font" => "The name of the font text is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
         "font.mono" => "The name of the font code is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
-        "color.NAME" => "A colour of your own, as #rrggbb, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
+        "color.NAME" => "A colour of your own, as #rrggbb, or #rrggbbaa to see through it, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
         _ => "A setting of the whole talk, set in the first slide's settings.",
     };
     setting(name, meaning, None)

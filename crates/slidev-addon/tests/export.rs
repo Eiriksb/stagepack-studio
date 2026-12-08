@@ -635,3 +635,15 @@ fn a_text_style_slidev_cant_show_is_a_notice() {
         vec![notice(1, NoticeKind::Approximation, "Text with a weight, capitals or letter spacing is shown in Slidev without them.")]
     );
 }
+
+#[test]
+fn see_through_colours_are_written_with_their_alpha() {
+    let mut source = String::from("---\nlayout: blank\ncolor.background: #ffffff80\ncolor.shade: #0e1114cc\n---\n\n");
+    source += "<Box x=\"100\" y=\"100\" w=\"400\" h=\"200\" fill=\"#00000080\" outline=\"shade\" />\n";
+    let (bundle, report) = export_with(&source, Vec::new());
+    let markdown = slides_md(&bundle);
+    assert!(markdown.contains("#00000080"), "{markdown}");
+    assert!(markdown.contains("#0e1114cc"), "{markdown}");
+    assert!(!markdown.contains("#ffffff80"), "{markdown}");
+    assert_eq!(report.notices, Vec::new());
+}

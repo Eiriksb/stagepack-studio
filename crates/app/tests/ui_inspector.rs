@@ -1091,3 +1091,12 @@ fn a_named_swatch_writes_its_name(cx: &mut TestAppContext) {
     slide(&typing, cx, 0x0000ff);
     assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"#0000ff\""));
 }
+
+#[gpui_kit::test]
+fn editing_the_outline_keeps_a_see_through_fill(cx: &mut TestAppContext) {
+    let source = "# Glass\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#0e1114cc\" outline=\"#000000\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Box");
+    pick(&typing, cx, "outline", rgb(0x0000ff).into());
+    assert_eq!(typing.source(cx), source.replace("outline=\"#000000\"", "outline=\"#0000ff\""));
+}
