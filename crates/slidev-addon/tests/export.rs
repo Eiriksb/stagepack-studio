@@ -647,3 +647,13 @@ fn see_through_colours_are_written_with_their_alpha() {
     assert!(!markdown.contains("#ffffff80"), "{markdown}");
     assert_eq!(report.notices, Vec::new());
 }
+
+#[test]
+fn a_fading_box_is_a_css_gradient() {
+    let source = "---\nlayout: blank\n---\n\n<Box x=\"100\" y=\"100\" w=\"600\" h=\"300\" fill=\"#ff0000\" fill-to=\"#0000ff\" />\n\n<Box x=\"100\" y=\"500\" w=\"600\" h=\"300\" fill=\"#ff0000\" fill-to=\"#0000ff\" fill-direction=\"up\" />\n\n<Shape kind=\"ellipse\" x=\"100\" y=\"100\" w=\"200\" h=\"200\" fill=\"#ff0000\" fill-to=\"#0000ff\" fill-direction=\"down\" />\n";
+    let (bundle, _) = export_with(source, Vec::new());
+    let md = slides_md(&bundle);
+    assert!(md.contains("background:linear-gradient(to right,#ff0000,#0000ff)"), "{md}");
+    assert!(md.contains("background:linear-gradient(to top,#ff0000,#0000ff)"), "{md}");
+    assert!(md.contains("<linearGradient") && md.contains("x2=\"0\" y2=\"1\"") && md.contains("fill=\"url(#fade-1)\""), "{md}");
+}

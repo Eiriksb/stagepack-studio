@@ -420,3 +420,13 @@ fn a_component_in_a_sentence_leaves_no_invisible_characters_in_the_text() {
     assert!(odd.is_empty(), "{odd:?} in {text:?}");
     assert!(text.contains("Uses AGPL here."), "{text}");
 }
+
+#[test]
+fn a_fading_box_is_a_gradient_on_the_page() {
+    let source = "---\ncolor.background: #ffffff\n---\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#000000\" fill-to=\"#ffffff\" />\n";
+    let mut deck = open_source(source);
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = write_to(&mut deck, dir.path(), "fade.pdf");
+    let Some(difference) = page_difference(&mut deck, &pdf, 1, dir.path()) else { return };
+    assert!(difference < 6.0, "the page differs from the engine's drawing by {difference}");
+}

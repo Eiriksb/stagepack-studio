@@ -18,6 +18,8 @@ pub struct Rect {
 #[derive(Clone)]
 pub enum DisplayItem {
     Fill { path: tiny_skia::Path, color: Color },
+    /// A fill that runs from `from` at `start` to `to` at `end`, in the coordinates of a `Fill`.
+    Fade { path: tiny_skia::Path, from: Color, to: Color, start: (f32, f32), end: (f32, f32) },
     Stroke { path: tiny_skia::Path, color: Color, width: f32 },
     Text { text: ShapedText, x: f32, y: f32 },
     /// `src` is the file of the talk it was read from. An icon or a path has none.

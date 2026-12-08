@@ -7,7 +7,7 @@ use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
-use krilla::paint::{Fill, FillRule, Stroke};
+use krilla::paint::{Fill, FillRule, LinearGradient, SpreadMethod, Stop, Stroke};
 use krilla::surface::Surface;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::image::Image;
@@ -90,6 +90,13 @@ fn draw_layer(surface: &mut Surface, spec: &LayerSpec, drawing: &mut Drawing) {
                     surface.draw_path(&path);
                 }
             }
+            DisplayItem::Fade { path, from, to, start, end } => {
+                if let Some(path) = convert_path(path) {
+                    surface.set_stroke(None);
+                    surface.set_fill(Some(Fill { paint: fade(*from, *to, *start, *end).into(), opacity: NormalizedF32::ONE, rule: Default::default() }));
+                    surface.draw_path(&path);
+                }
+            }
             DisplayItem::Stroke { path, color, width } => {
                 if let Some(path) = convert_path(path) {
                     surface.set_fill(None);
@@ -114,6 +121,21 @@ fn opacity(alpha: u8) -> NormalizedF32 {
 
 fn fill(color: Color) -> Fill {
     Fill { paint: rgb::Color::new(color.r, color.g, color.b).into(), opacity: opacity(color.a), rule: Default::default() }
+}
+
+/// A fill that fades from `from` at `start` to `to` at `end`, each with its own opacity.
+fn fade(from: Color, to: Color, start: (f32, f32), end: (f32, f32)) -> LinearGradient {
+    let stop = |offset: f32, c: Color| Stop { offset: NormalizedF32::new(offset).unwrap(), color: rgb::Color::new(c.r, c.g, c.b).into(), opacity: opacity(c.a) };
+    LinearGradient {
+        x1: start.0,
+        y1: start.1,
+        x2: end.0,
+        y2: end.1,
+        transform: Transform::default(),
+        spread_method: SpreadMethod::Pad,
+        stops: vec![stop(0.0, from), stop(1.0, to)],
+        anti_alias: false,
+    }
 }
 
 fn stroke(color: Color, width: f32) -> Stroke {

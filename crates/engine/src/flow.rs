@@ -1282,6 +1282,9 @@ fn moved_item(item: &DisplayItem, dx: f32, dy: f32) -> Option<DisplayItem> {
     let along = tiny_skia::Transform::from_translate(dx, dy);
     Some(match item {
         DisplayItem::Fill { path, color } => DisplayItem::Fill { path: path.clone().transform(along)?, color: *color },
+        DisplayItem::Fade { path, from, to, start, end } => {
+            DisplayItem::Fade { path: path.clone().transform(along)?, from: *from, to: *to, start: (start.0 + dx, start.1 + dy), end: (end.0 + dx, end.1 + dy) }
+        }
         DisplayItem::Stroke { path, color, width } => DisplayItem::Stroke { path: path.clone().transform(along)?, color: *color, width: *width },
         DisplayItem::Text { text, x, y } => DisplayItem::Text { text: text.clone(), x: x + dx, y: y + dy },
         DisplayItem::Picture { pixmap, src, rect } => DisplayItem::Picture { pixmap: pixmap.clone(), src: src.clone(), rect: Rect { x: rect.x + dx, y: rect.y + dy, ..*rect } },

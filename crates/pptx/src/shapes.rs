@@ -3,10 +3,10 @@
 //! per-part counter so they stay unique within a slide.
 
 use slides_engine::{Align, NativeContent, NativeParagraph, PathStep, Rect};
-use toolkit::{Color, ShapeKind};
+use toolkit::{Color, Fade, FadeDirection, ShapeKind};
 
 use crate::text::{Anchor, BodyOptions, TextCtx, tx_body_xml};
-use crate::xml::{NS_PML, XML_DECL, emu_from_units, esc, round_half_up, solid_fill_of};
+use crate::xml::{NS_PML, XML_DECL, color_xml_of, emu_from_units, esc, round_half_up, solid_fill_of};
 
 pub const SP_TREE_HEADER: &str = concat!(
     "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>",
@@ -117,6 +117,7 @@ fn line_xml(outline: Option<(Color, f32)>, arrow: bool) -> String {
 struct Sp<'a> {
     kind: ShapeKind,
     fill: Option<Color>,
+    fade: Option<Fade>,
     outline: Option<(Color, f32)>,
     radius: f32,
     paragraphs: &'a [NativeParagraph],
@@ -126,11 +127,29 @@ struct Sp<'a> {
     anchor: Anchor,
 }
 
+/// A fill that fades from `from` to the fade's colour, each with its own alpha.
+fn gradient_fill_xml(from: Color, fade: Fade) -> String {
+    let angle = match fade.direction {
+        FadeDirection::Right => 0,
+        FadeDirection::Down => 5_400_000,
+        FadeDirection::Left => 10_800_000,
+        FadeDirection::Up => 16_200_000,
+    };
+    format!(
+        "<a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\">{}</a:gs><a:gs pos=\"100000\">{}</a:gs></a:gsLst><a:lin ang=\"{angle}\" scaled=\"0\"/></a:gradFill>",
+        color_xml_of(from),
+        color_xml_of(fade.to),
+    )
+}
+
 fn sp_xml(id: u32, rect: Rect, rotate: f32, sp: &Sp, ctx: &mut TextCtx) -> String {
     let text_box = sp.kind == ShapeKind::Rect && sp.fill.is_none() && sp.outline.is_none();
     let (name, tx_box) = if text_box { ("TextBox", " txBox=\"1\"") } else { ("Shape", "") };
     // spPr child order: xfrm, geometry, fill, ln.
-    let fill = sp.fill.map_or("<a:noFill/>".to_string(), solid_fill_of);
+    let fill = match (sp.fill, sp.fade) {
+        (Some(from), Some(fade)) => gradient_fill_xml(from, fade),
+        (fill, _) => fill.map_or("<a:noFill/>".to_string(), solid_fill_of),
+    };
     let options = BodyOptions { inset: Some(sp.inset), inset_y: sp.inset_y, anchor: Some(sp.anchor), ..BodyOptions::default() };
     format!(
         "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/><p:cNvSpPr{tx_box}/><p:nvPr/></p:nvSpPr>\
@@ -152,10 +171,10 @@ pub fn shape_xml(id: u32, rect: Rect, content: &NativeContent, ctx: &mut TextCtx
 pub fn shape_xml_rotated(id: u32, rect: Rect, rotate: f32, content: &NativeContent, ctx: &mut TextCtx) -> Option<String> {
     match content {
         NativeContent::Text { paragraphs, fill, inset } => {
-            let sp = Sp { kind: ShapeKind::Rect, fill: *fill, outline: None, radius: 0.0, paragraphs, inset: *inset, inset_y: None, anchor: Anchor::Top };
+            let sp = Sp { kind: ShapeKind::Rect, fill: *fill, fade: None, outline: None, radius: 0.0, paragraphs, inset: *inset, inset_y: None, anchor: Anchor::Top };
             Some(sp_xml(id, rect, rotate, &sp, ctx))
         }
-        NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, inset_y, centered } => {
+        NativeContent::Shape { kind, fill, fade, outline, outline_width, radius, paragraphs, inset, inset_y, centered } => {
             let outline = outline.filter(|_| outline_width.is_finite() && *outline_width > 0.0).map(|c| (c, *outline_width));
             // A shape that centres its text centres every paragraph in it.
             let centred: Vec<NativeParagraph>;
@@ -166,7 +185,7 @@ pub fn shape_xml_rotated(id: u32, rect: Rect, rotate: f32, content: &NativeConte
                 paragraphs
             };
             let anchor = if *centered { Anchor::Center } else { Anchor::Top };
-            let sp = Sp { kind: *kind, fill: *fill, outline, radius: *radius, paragraphs, inset: *inset, inset_y: Some(*inset_y), anchor };
+            let sp = Sp { kind: *kind, fill: *fill, fade: *fade, outline, radius: *radius, paragraphs, inset: *inset, inset_y: Some(*inset_y), anchor };
             Some(sp_xml(id, rect, rotate, &sp, ctx))
         }
         NativeContent::Table { .. } | NativeContent::Picture { .. } | NativeContent::Path { .. } => None,

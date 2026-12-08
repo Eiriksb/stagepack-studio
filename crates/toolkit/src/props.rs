@@ -232,6 +232,20 @@ impl Prop for DataFile {
     }
 }
 
+impl Prop for crate::FadeDirection {
+    fn kind() -> PropKind {
+        PropKind::Choice(["right", "left", "down", "up"].map(String::from).to_vec())
+    }
+    fn from_attr(value: Option<&str>) -> Self {
+        match value {
+            Some("left") => Self::Left,
+            Some("down") => Self::Down,
+            Some("up") => Self::Up,
+            _ => Self::Right,
+        }
+    }
+}
+
 impl<T: Prop> Prop for Option<T> {
     fn kind() -> PropKind {
         T::kind()

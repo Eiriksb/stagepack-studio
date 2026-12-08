@@ -14,6 +14,8 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         &[
             ("kind", "Shape", "Which shape to draw."),
             ("fill", "Fill", "The colour inside the shape, as `#rrggbb`, or `#rrggbbaa` to see through it."),
+            ("fill-to", "Fade to", "A second colour the fill fades to, as `#rrggbb`, or `#rrggbbaa` to see through it. It needs a fill to start from."),
+            ("fill-direction", "Fade direction", "Which way the fade runs: right, left, down or up."),
             ("outline", "Outline", "The colour of the line round the shape, as `#rrggbb`, or `#rrggbbaa` to see through it."),
             ("outline-width", "Outline width", "How thick the outline is, in slide units."),
         ],
@@ -22,6 +24,8 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         "Box",
         &[
             ("fill", "Fill", "The colour inside the box, as `#rrggbb`, or `#rrggbbaa` to see through it."),
+            ("fill-to", "Fade to", "A second colour the fill fades to, as `#rrggbb`, or `#rrggbbaa` to see through it. It needs a fill to start from."),
+            ("fill-direction", "Fade direction", "Which way the fade runs: right, left, down or up."),
             ("outline", "Outline", "The colour of the line round the box, as `#rrggbb`, or `#rrggbbaa` to see through it."),
             ("outline-width", "Outline width", "How thick the outline is, in slide units."),
             ("radius", "Corner radius", "How round the box's corners are, in slide units."),
@@ -137,7 +141,7 @@ const FLAGS: [(&str, &str); 1] = [("Model", "turn")];
 
 /// The built-ins' arguments that are colours, though they take them as text, so that one the
 /// toolkit can't read is no colour rather than black: `(tag, argument)`.
-const COLOURS: [(&str, &str); 7] = [("Shape", "fill"), ("Shape", "outline"), ("Box", "fill"), ("Box", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line")];
+const COLOURS: [(&str, &str); 9] = [("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line")];
 
 /// What a choice of a built-in is called where its own name won't do: `(tag, argument, value,
 /// label)`.

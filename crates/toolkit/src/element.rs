@@ -12,6 +12,24 @@ pub enum ShapeKind {
     Callout,
 }
 
+/// The way a fade runs, from the fill's colour to the second one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FadeDirection {
+    #[default]
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+/// A fill that fades from the shape's fill to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fade {
+    pub to: Color,
+    pub direction: FadeDirection,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Element {
@@ -45,6 +63,9 @@ pub enum Element {
         /// Space kept clear at the left and right, where it isn't `padding`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         padding_x: Option<f32>,
+        /// A fill that fades to a second colour, in place of the plain one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade: Option<Fade>,
         child: Option<Box<Element>>,
     },
     Picture { src: String, width: f32, height: f32 },
@@ -169,7 +190,7 @@ pub fn text(text: impl Into<String>) -> Element {
 }
 
 pub fn shape(kind: ShapeKind, width: f32, height: f32) -> Element {
-    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, padding_x: None, child: None }
+    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, padding_x: None, fade: None, child: None }
 }
 
 pub fn picture(src: impl Into<String>, width: f32, height: f32) -> Element {
@@ -421,6 +442,17 @@ impl Element {
         }
         if let Element::Shape { child, .. } = &mut self {
             *child = Some(Box::new(inside));
+        }
+        self
+    }
+
+    /// The colour a shape's fill fades to, running in `direction`. Other elements are unchanged.
+    pub fn fill_to(mut self, to: Color, direction: FadeDirection) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.fill_to(to, direction));
+        }
+        if let Element::Shape { fade, .. } = &mut self {
+            *fade = Some(Fade { to, direction });
         }
         self
     }

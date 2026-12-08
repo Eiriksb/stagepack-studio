@@ -27,11 +27,11 @@ fn holds<T: Serialize + DeserializeOwned + PartialEq + Debug>(literal: &str, val
     assert_eq!(serde_json::to_string(&parsed).unwrap(), literal);
 }
 
-/// The app speaks version 3 now, and what it sends a version-1 module, and reads back from one,
+/// The app speaks version 4 now, and what it sends a version-1 module, and reads back from one,
 /// is the same text as before: no state, no events, and no `interactive` in its schema.
 #[test]
 fn a_v1_module_still_runs() {
-    assert_eq!(ABI_VERSION, 3);
+    assert_eq!(ABI_VERSION, 4);
     let input: RenderInput = serde_json::from_str(INPUT).unwrap();
     assert_eq!(input.state, None);
     assert!(input.events.is_empty());
@@ -74,6 +74,7 @@ fn a_shape_holds() {
             radius: 4.0,
             padding: 0.0,
             padding_x: None,
+            fade: None,
             child: None,
         },
     );

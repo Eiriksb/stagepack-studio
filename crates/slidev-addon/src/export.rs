@@ -387,6 +387,8 @@ struct Exporter<'a> {
     public_names: BTreeMap<String, String>,
     /// How many arrows have been drawn, for each head's id.
     arrows: usize,
+    /// How many fades have been drawn, for each gradient's id.
+    fades: usize,
     /// The notices given so far, to give each once.
     seen: HashSet<(Option<usize>, NoticeKind, String)>,
     /// How many notices there were past the most a report holds.
@@ -432,6 +434,7 @@ pub fn export(args: &ExportArgs, files: &Bundle) -> Result<(Bundle, Report), Str
         public: Vec::new(),
         public_names: BTreeMap::new(),
         arrows: 0,
+        fades: 0,
         seen: HashSet::new(),
         dropped: 0,
         style: None,
@@ -614,6 +617,19 @@ impl<'a> Exporter<'a> {
             self.notice(NoticeKind::Approximation, format!("The colour {} isn't a colour or one of the talk's colour names, so it was left out.", shortened(value.trim(), 80)));
         }
         resolved
+    }
+
+    /// What a `Box` or `Shape`'s fill fades to, and the side of the box it runs towards, as CSS
+    /// writes it: `fill-to`, and `fill-direction` which is `right` where it is anything else.
+    fn fade(&mut self, tag: &Tag) -> Option<(String, &'static str)> {
+        let to = self.colour(tag.attr("fill-to"))?;
+        let side = match tag.attr("fill-direction").map(str::trim) {
+            Some("left") => "left",
+            Some("down") => "bottom",
+            Some("up") => "top",
+            _ => "right",
+        };
+        Some((to, side))
     }
 
     /// A notice if `style` has a weight, capitals or letter spacing, which Slidev isn't given.
@@ -1140,7 +1156,12 @@ impl<'a> Exporter<'a> {
                 let padding = number(tag.attr("padding"))
                     .unwrap_or(if fill.is_some() || outline.is_some() { DEFAULT_BOX_PADDING } else { 0.0 })
                     .clamp(0.0, MAX_SIZE);
-                css.extend(fill.map(|fill| format!("background:{fill}")));
+                let fade = fill.as_ref().and_then(|_| self.fade(tag));
+                css.extend(match (&fill, fade) {
+                    (Some(fill), Some((to, side))) => Some(format!("background:linear-gradient(to {side},{fill},{to})")),
+                    (Some(fill), None) => Some(format!("background:{fill}")),
+                    _ => None,
+                });
                 css.extend(outline.as_ref().map(|outline| format!("border:{}px solid {outline}", px(outline_width))));
                 if radius > 0.0 {
                     css.push(format!("border-radius:{}px", px(radius)));
@@ -1162,7 +1183,10 @@ impl<'a> Exporter<'a> {
                 if outline.is_some() && outline_width == 0.0 {
                     outline_width = 1.0;
                 }
-                let look = shapes::Look { kind, fill: self.colour(tag.attr("fill")), outline, outline_width, text: self.theme.text.clone() };
+                let fill = self.colour(tag.attr("fill"));
+                let fade = fill.as_ref().and_then(|_| self.fade(tag));
+                self.fades += usize::from(fade.is_some());
+                let look = shapes::Look { kind, fill, fade, fade_id: format!("fade-{}", self.fades), outline, outline_width, text: self.theme.text.clone() };
                 let (w, h) = (place.w.unwrap_or(DEFAULT_SHAPE.0), place.h.unwrap_or(DEFAULT_SHAPE.1));
                 self.arrows += usize::from(kind == shapes::Kind::Arrow);
                 let id = format!("arrow-{}", self.arrows);

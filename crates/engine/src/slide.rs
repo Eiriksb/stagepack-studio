@@ -176,8 +176,8 @@ pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
 }
 
 /// The colour attributes of the built-in tags and of `<Text>`.
-const COLOUR_ATTRS: [(&str, &str); 8] =
-    [("Box", "fill"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
+const COLOUR_ATTRS: [(&str, &str); 10] =
+    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
 /// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and
@@ -209,7 +209,25 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
         }
     };
     colours_in(&slide.blocks, &mut check, colour_args);
+    fades_without_fill(&slide.blocks, &mut problems);
     problems
+}
+
+/// A sentence for each `Box` and `Shape`, at any depth, that fades to a colour but has no fill to start from.
+fn fades_without_fill(blocks: &[Block], problems: &mut Vec<String>) {
+    for block in blocks {
+        match block {
+            Block::List { items, .. } => items.iter().for_each(|item| fades_without_fill(item, problems)),
+            Block::Tag(tag) => {
+                let has = |name: &str| tag.attrs.iter().any(|attr| attr.name == name && !attr.value.trim().is_empty());
+                if matches!(tag.name.as_str(), "Box" | "Shape") && has("fill-to") && !has("fill") {
+                    problems.push("fill-to needs a fill to start from.".to_string());
+                }
+                fades_without_fill(&tag.children, problems);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The name of each tag among `blocks`, at any depth, once each.

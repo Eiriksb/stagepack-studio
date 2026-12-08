@@ -280,12 +280,12 @@ fn something_that_is_not_webassembly_is_refused() {
 }
 
 #[test]
-fn a_version_3_module_loads_and_a_version_4_is_newer() {
-    let three = wat(Wat { abi_version: Some(3), render: "(i64.const 0)", ..Wat::default() });
-    assert!(WasmComponent::load(&three).is_ok());
-    let wasm = wat(Wat { abi_version: Some(4), render: "(i64.const 0)", ..Wat::default() });
+fn a_version_4_module_loads_and_a_version_5_is_newer() {
+    let four = wat(Wat { abi_version: Some(4), render: "(i64.const 0)", ..Wat::default() });
+    assert!(WasmComponent::load(&four).is_ok());
+    let wasm = wat(Wat { abi_version: Some(5), render: "(i64.const 0)", ..Wat::default() });
     let error = WasmComponent::load(&wasm).err().unwrap();
-    assert_eq!(error, ComponentError::NewerVersion(4));
+    assert_eq!(error, ComponentError::NewerVersion(5));
     assert_eq!(error.short(), "built by a newer version of this app");
 }
 
@@ -452,6 +452,7 @@ fn a_v1_module_still_runs() {
         radius: 0.0,
         padding: 8.0,
         padding_x: None,
+        fade: None,
         child: Some(Box::new(points)),
     };
     let team = Element::Text { text: "Oslo".into(), size: Some(48.0), bold: false, color: None, weight: None, caps: false, spacing: None };
@@ -569,8 +570,8 @@ fn render_with(wasm: &[u8]) -> Result<RenderOutput, ComponentError> {
 
 #[test]
 fn a_toolkit_function_of_a_newer_version_says_so() {
-    let wasm = wat(Wat { abi_version: Some(4), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
-    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(4)));
+    let wasm = wat(Wat { abi_version: Some(5), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
+    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(5)));
 }
 
 #[test]

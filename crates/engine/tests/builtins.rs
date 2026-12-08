@@ -1236,6 +1236,7 @@ fn described(layer: &LayerSpec) -> String {
     for item in layer.items.iter() {
         out += &match item {
             DisplayItem::Fill { path, color } => format!("fill {color:?} {:?}\n", path.segments().collect::<Vec<_>>()),
+            DisplayItem::Fade { path, from, to, start, end } => format!("fade {from:?} {to:?} {start:?} {end:?} {:?}\n", path.segments().collect::<Vec<_>>()),
             DisplayItem::Stroke { path, color, width } => format!("stroke {color:?} {width} {:?}\n", path.segments().collect::<Vec<_>>()),
             DisplayItem::Text { x, y, .. } => format!("text at {x} {y}\n"),
             DisplayItem::Picture { rect, .. } => format!("picture {rect:?}\n"),

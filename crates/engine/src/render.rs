@@ -18,6 +18,19 @@ fn paint(color: Color) -> Paint<'static> {
     }
 }
 
+/// The paint of a fill that fades from `from` at `start` to `to` at `end`.
+fn fade_paint(from: Color, to: Color, start: (f32, f32), end: (f32, f32)) -> Option<Paint<'static>> {
+    let stop = |at: f32, c: Color| tiny_skia::GradientStop::new(at, tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a));
+    let shader = tiny_skia::LinearGradient::new(
+        Point::from_xy(start.0, start.1),
+        Point::from_xy(end.0, end.1),
+        vec![stop(0.0, from), stop(1.0, to)],
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    )?;
+    Some(Paint { shader, anti_alias: true, ..Paint::default() })
+}
+
 /// The longest side a layer's pixmap can have. What doesn't fit isn't drawn.
 const MAX_SIDE: u32 = 16384;
 
@@ -44,7 +57,7 @@ fn extent(spec: &LayerSpec) -> (f32, f32, f32, f32) {
     }
     for item in spec.items.iter() {
         let (l, t, r, b) = match item {
-            DisplayItem::Fill { path, .. } => {
+            DisplayItem::Fill { path, .. } | DisplayItem::Fade { path, .. } => {
                 let b = path.bounds();
                 (b.left(), b.top(), b.right(), b.bottom())
             }
@@ -305,6 +318,11 @@ fn draw_layer(spec: &LayerSpec, scale: f32, mut text: impl FnMut(&mut PixmapMut,
             DisplayItem::Fill { path, color } => {
                 if !(cells && fill_cells(&mut target, path, *color, at)) {
                     target.fill_path(path, &paint(*color), FillRule::Winding, at, None);
+                }
+            }
+            DisplayItem::Fade { path, from, to, start, end } => {
+                if let Some(paint) = fade_paint(*from, *to, *start, *end) {
+                    target.fill_path(path, &paint, FillRule::Winding, at, None);
                 }
             }
             // A terminal's underlines too thin to see, as its text is.

@@ -58,6 +58,7 @@ mod probe {
                 radius: 0.0,
                 padding: 0.0,
                 padding_x: None,
+                fade: None,
                 child: Some(Box::new(path("M0 0 L10 0 L10 10 Z", 10.0, 10.0))),
             },
             other => other,

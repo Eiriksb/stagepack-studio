@@ -1,5 +1,6 @@
 //! What crosses between the app and a talk's own components, as JSON. Components already
 //! built depend on this, so `tests/interface_v1.rs` and `tests/interface_v2.rs` hold it fixed.
+//! What version 4 added, a shape's fade, is left out the same way, and `tests/interface_v4.rs` holds it.
 //! What version 2 added is left out of the text when it's empty. What version 3 added is left
 //! out in the same way when it holds its default, and `tests/interface_v3.rs` holds it. A tag
 //! now always carries its text size and colour, so an older module is sent fields it doesn't
@@ -11,7 +12,7 @@ use crate::element::Element;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// The moment a component is drawn at, and the room it has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -168,6 +168,10 @@ fn drawing_fingerprint(spec: &LayerSpec, version: Option<&crate::pictures::FileV
                 let b = path.bounds();
                 (0u8, [b.left(), b.top(), b.right(), b.bottom()].map(f32::to_bits)).hash(&mut hasher);
             }
+            DisplayItem::Fade { path, start, end, .. } => {
+                let b = path.bounds();
+                (4u8, [b.left(), b.top(), b.right(), b.bottom(), start.0, start.1, end.0, end.1].map(f32::to_bits)).hash(&mut hasher);
+            }
             DisplayItem::Text { text, x, y } => {
                 (1u8, [*x, *y, text.width, text.height].map(f32::to_bits)).hash(&mut hasher);
                 // Where each line starts, which aligning the text moves and nothing above sees.

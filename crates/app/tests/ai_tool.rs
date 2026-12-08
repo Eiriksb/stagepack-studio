@@ -1026,3 +1026,17 @@ fn see_through_colours_are_no_problem() {
     let printed = check("---\ncolor.panel: #12\n---\n\n# Glass\n");
     assert!(printed.contains("Slide 1: color.panel \"#12\" isn't a colour; use #rrggbb, or #rrggbbaa to see through it.\n"), "{printed}");
 }
+
+#[test]
+fn fill_to_without_fill_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("fades");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "# Fades\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill-to=\"#ffffff\" />\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"#000000\" fill-to=\"nope\" />\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: fill-to needs a fill to start from.\n"), "{printed}");
+    assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+    assert_eq!(printed.lines().last(), Some("2 problems on 1 slide."), "{printed}");
+}

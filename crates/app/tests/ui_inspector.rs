@@ -254,7 +254,7 @@ fn a_shape_shows_its_fields_with_its_values(cx: &mut TestAppContext) {
     select(&typing, cx, ELLIPSE);
     assert_eq!(
         labels(&typing, cx),
-        ["Shape", "Fill", "Outline", "Outline width", "Left", "Top", "Width", "Height", "Turn"]
+        ["Shape", "Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Left", "Top", "Width", "Height", "Turn"]
     );
     for (name, value) in [
         ("kind", "Ellipse"),
@@ -290,7 +290,7 @@ fn a_shape_shows_its_fields_with_its_values(cx: &mut TestAppContext) {
     select(&typing, cx, "<Box");
     assert_eq!(
         labels(&typing, cx),
-        ["Fill", "Outline", "Outline width", "Corner radius", "Padding", "Left", "Top", "Width", "Height", "Turn"]
+        ["Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Corner radius", "Padding", "Left", "Top", "Width", "Height", "Turn"]
     );
     assert_eq!(shown(&typing, cx, "radius").as_deref(), Some("32"));
     assert_eq!(label_of(&typing, cx, INSPECTOR_HEADING_ID).as_deref(), Some("Text box"));
@@ -355,6 +355,9 @@ fn emptying_an_optional_field_removes_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_number_out_of_range_is_held_to_the_range(cx: &mut TestAppContext) {
     let typing = open(cx, SHOWCASE);
+    // Tall enough for every field of a shape, which the fade's two make longer.
+    cx.simulate_window_resize(typing.handle, gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(1200.)));
+    typing.settle(cx);
     go_to(&typing, cx, THINGS);
     select(&typing, cx, ELLIPSE);
     enter(&typing, cx, "x", "9000");
