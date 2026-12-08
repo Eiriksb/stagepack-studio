@@ -116,6 +116,7 @@ These change an element, written after it with a dot:
 - `.caps()`: text drawn in capitals. What's written stays as it is: only the drawing changes.
 - `.spacing(0.16)`: room added after each letter, as a share of the text's size, so `0.16` is 16% of it. From `-0.5` to `2.0`.
 - `.fill(colour)`: the colour of text or an icon, or the inside of a shape or path.
+- `.fill_to(colour, FadeDirection::Right)`: a fill that fades from `.fill`'s colour to this one, to the `Right` (or `Left`, `Down` or `Up`). It needs a `.fill` to start from, and either colour can be see-through (`#rrggbbaa`).
 - `.outline(colour)`: a line around a shape. It is 1 unit wide, unless `.outline_width` says otherwise.
 - `.outline_width(2.0)`: how wide a shape's outline is, from 0 to 64.
 - `.stroke(colour, width)`: the line along a path.
@@ -251,6 +252,8 @@ On a slide:
 </Steps>
 ```
 
+A shape given a width keeps it when it shares a row with long words, so `Steps`' circles stay round beside a long item; a shape with no width still shrinks to fit.
+
 What `items()` gives depends on what's between the tags:
 
 - **One list:** one element for each of its items. An item's own nested list, picture or bold words stay in it.
@@ -258,6 +261,10 @@ What `items()` gives depends on what's between the tags:
 - **Nothing:** no elements.
 
 Each item, like the content as a whole, can be placed once. Placing one item twice, or both `children.into()` and an item, shows *A component places the tag's content more than once* in its place. An item past the last is nothing.
+
+An item with a list of its own has two parts, and a component can place them apart. `children.lead(i)` is the item's own words, without its list, and `children.sub_items(i)` is one element for each item of its list, as `children.items()` gives them for the whole. An item whose list isn't its last block has no sub-items, and its whole content is its lead. Placing an item and one of its parts, or the same part twice, is the same problem as placing an item twice.
+
+`Children` can be copied only by asking: it is `Clone`, not `Copy`. To use `children` twice, such as to call `children.items()` and then `children.lead(i)`, write `children.clone()` for the first. A component that used it twice by value now stops compiling, and says so.
 
 The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
 

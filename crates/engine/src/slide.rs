@@ -836,7 +836,7 @@ fn region_size(slide: &Slide, region: &RegionDef) -> f32 {
         .split_whitespace()
         .filter_map(|pair| pair.strip_prefix("size="))
         .filter_map(|value| value.parse::<f32>().ok().filter(|value| value.is_finite()))
-        .last();
+        .next_back();
     size.map_or(region.size, limited_size)
 }
 

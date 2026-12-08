@@ -37,6 +37,7 @@ fn fade(fill: Option<Color>, fill_to: Option<String>, direction: Option<FadeDire
 }
 
 /// A shape that takes its size from the box it's placed in.
+#[allow(clippy::too_many_arguments)]
 fn shape_element(
     kind: ShapeKind,
     fill: Option<Color>,

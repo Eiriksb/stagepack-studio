@@ -75,7 +75,7 @@ transition: fade
 # A new part
 ```
 
-The talk's settings, in the first slide's block: `title`, `color.background`, `color.text`, `color.accent` (all colours are `#rrggbb`), `color.NAME` (a colour of the talk's own, below), `font` and `font.mono` (a font the talk carries in `fonts/`). The slide's settings: `layout`, `transition` (`none`, `fade` or `push`) and `hidden: true` (the slide stays in the text, but is left out of the show and the exports). `describe` lists them all.
+The talk's settings, in the first slide's block: `title`, `color.background`, `color.text`, `color.accent` (a colour is `#rrggbb`, or `#rrggbbaa` or `#rgba` to see through it; `color.background` stays solid, and `check` says so if you give it an alpha), `color.NAME` (a colour of the talk's own, below), `font` and `font.mono` (a font the talk carries in `fonts/`). `footer` is a line of text drawn at the foot of every slide, with the number `n / total` at the right, counted over the slides that are shown; its colour is `faint` if the talk names it, else `muted`. The slide's settings: `layout`, `transition` (`none`, `fade` or `push`) and `hidden: true` (the slide stays in the text, but is left out of the show and the exports). `footer.hidden: true` leaves the footer's name and number off one slide; a slide that is `hidden` still shows the name, but no number, and the rest are numbered without it. `describe` lists them all.
 
 ### Named colours
 
@@ -101,7 +101,7 @@ The left side's words.
 The right side's words.
 ```
 
-A region's text can be placed and animated as a placed thing is. In the settings block write `region.NAME: x=… y=… w=… h=… rotate=… click=… enter=… align=…` with the words you need. For example, `region.body: click=each enter=fly-up` shows a list one line at a time.
+A region's text can be placed and animated as a placed thing is. In the settings block write `region.NAME: x=… y=… w=… h=… rotate=… click=… enter=… align=…` with the words you need. For example, `region.body: click=each enter=fly-up` shows a list one line at a time. `size=N` sets the text size of everything in the region, tables included; headings keep their ratio to it, and it is held to the text-size limits, as `region.left: size=24`.
 
 ### Tables, code, notes
 
@@ -161,6 +161,10 @@ A note, in a box.
 
 </Box>
 ```
+
+### See-through colours and fades
+
+A colour with two more digits, as `fill="#0e1114f7"`, is see-through: the last two say how much shows, `ff` all and `00` none. A `<Box>` or `<Shape>` can fade its fill into a second colour with `fill-to` and `fill-direction` (`right`, the default, `left`, `down` or `up`), as `fill="#0e1114f7" fill-to="#0e111433"`: put one over a picture and the picture shows through where the fill is faint. `fill-to` with no `fill` is a problem: *fill-to needs a fill to start from.* The editor's colour picker shows a see-through colour's RGB and leaves it alone unless you pick; a colour picked from it is solid.
 
 ### Clicks
 
