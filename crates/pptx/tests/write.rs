@@ -570,3 +570,13 @@ fn a_fading_box_is_a_gradient_fill() {
     let down = part(&export(&box_with("fill-direction=\"down\"")).bytes, "ppt/slides/slide1.xml");
     assert!(down.contains("<a:lin ang=\"5400000\""), "{down}");
 }
+
+#[test]
+fn the_footer_is_text_in_powerpoint() {
+    let out = export("---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n");
+    for (n, page) in [(1, "1 / 2"), (2, "2 / 2")] {
+        let xml = part(&out.bytes, &format!("ppt/slides/slide{n}.xml"));
+        assert!(xml.contains("<a:t>Example talk</a:t>"), "slide {n}: {xml}");
+        assert!(xml.contains(&format!("<a:t>{page}</a:t>")), "slide {n}");
+    }
+}

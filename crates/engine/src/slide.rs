@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target};
+use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target, is_hidden};
 use tiny_skia::PathBuilder;
 use toolkit::{Color, Registry, Theme};
 
@@ -14,7 +14,7 @@ use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
 use crate::{
-    Align, ComponentAsks, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
+    Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
     Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
 };
 use crate::maps::read_map_tag;
@@ -431,9 +431,84 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             texts.push(LayerText { whole: true, ..text });
         }
     }
+    if let Some(footer) = footer_layer(talk, index, &theme, env.fonts) {
+        layers.push(footer);
+        texts.push(LayerText::default());
+    }
     named_notices(&layers, steps_of(&layers, env.asks.steps), &mut notices);
     let notices = notices.into_iter().map(|notice| Notice(shortened(&notice.0, MAX_NOTICE_CHARS))).collect();
     LaidOutSlide { layers, notices, transition, asks: std::mem::take(&mut env.asks), texts, empty_regions, regions, each_steps, each_regions }
+}
+
+/// The footer's band: the talk's name on its left and the page on its right.
+const FOOTER_BAND: Rect = Rect { x: 96.0, y: 1024.0, w: 1728.0, h: 32.0 };
+const FOOTER_SIZE: f32 = 20.0;
+const FOOTER_SPACING: f32 = 0.04;
+/// The room kept between the talk's name and the page.
+const FOOTER_GAP: f32 = 24.0;
+
+/// What slide `index`'s footer says: the talk's name, and the page as `{n} / {total}` if the
+/// slide is shown. `None` when the talk has no footer or this slide hides it.
+pub(crate) fn footer_words(talk: &Talk, index: usize) -> Option<(String, Option<String>)> {
+    let name = talk.slides.first()?.settings.as_ref()?.get("footer").map(str::trim).filter(|name| !name.is_empty())?;
+    let slide = talk.slides.get(index)?;
+    if slide.settings.as_ref().and_then(|settings| settings.get("footer.hidden")) == Some("true") {
+        return None;
+    }
+    let shown = crate::deck::shown_slides_of(talk);
+    let page = shown
+        .iter()
+        .position(|&at| at == index)
+        .filter(|_| !is_hidden(slide))
+        .map(|place| format!("{} / {}", place + 1, shown.len()));
+    Some((name.to_string(), page))
+}
+
+/// The talk's footer on slide `index`, drawn above everything else, or `None` if there is none.
+pub(crate) fn footer_layer(talk: &Talk, index: usize, theme: &Theme, fonts: &mut Fonts) -> Option<LayerSpec> {
+    let (name, page) = footer_words(talk, index)?;
+    let colour = if theme.colours.iter().any(|(named, _)| named == "faint") { theme.colour("faint") } else { theme.colour("muted") };
+    let run = |text: &str| TextRun { text: text.to_string(), size: FOOTER_SIZE, weight: 400, italic: false, underline: false, color: colour, family: theme.font.clone(), caps: false, spacing: FOOTER_SPACING };
+    let band = FOOTER_BAND;
+    let mut items = Vec::new();
+    let mut native = Vec::new();
+    let mut taken = 0.0;
+    if let Some(page) = &page {
+        let shaped = shape_text(fonts, &[run(page)], None, Align::Right);
+        let width = (shaped.width.ceil() + 2.0).min(band.w);
+        let y = (band.h - shaped.height) / 2.0;
+        items.push(DisplayItem::Text { text: shaped, x: band.w - width, y });
+        native.push(footer_element(Rect { x: band.w - width, y: 0.0, w: width, h: band.h }, run(page), Align::Right));
+        taken = width + FOOTER_GAP;
+    }
+    let room = (band.w - taken).max(0.0);
+    let shaped = shape_text(fonts, &[run(&name)], Some(room), Align::Left);
+    let y = (band.h - shaped.height) / 2.0;
+    items.insert(0, DisplayItem::Text { text: shaped, x: 0.0, y });
+    native.insert(0, footer_element(Rect { x: 0.0, y: 0.0, w: room, h: band.h }, run(&name), Align::Left));
+    Some(LayerSpec {
+        source: None,
+        rect: band,
+        rotate: 0.0,
+        items: items.into(),
+        click: None,
+        enter: Enter::Appear,
+        native,
+        is_title: false,
+        varies: false,
+        video: None,
+        model: None,
+        terminal: None,
+        button: None,
+        component: None,
+        map: None,
+        id: None,
+    })
+}
+
+fn footer_element(rect: Rect, run: TextRun, align: Align) -> NativeElement {
+    let paragraphs = vec![NativeParagraph::new(vec![NativeRun::new(&run, None)], align)];
+    NativeElement { rect, content: NativeContent::Text { paragraphs, fill: None, inset: 0.0 } }
 }
 
 /// The layer of the placed tag at the top level of slide `index` whose source is `range`,

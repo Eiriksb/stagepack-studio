@@ -164,3 +164,51 @@ fn the_last_letters_spacing_is_not_measured() {
     // Spacing of 0.5 em at size 20 is 10 after each letter but the last.
     assert!((spaced - (plain + 10.0)).abs() < 0.01, "{plain} to {spaced}");
 }
+
+/// The words drawn in the native text of slide `index`'s last layer, with each run's size and colour.
+fn footer_runs(source: &str, index: usize) -> Vec<(String, f32, Color)> {
+    let mut deck = Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source.to_string());
+    let specs = deck.specs(index).to_vec();
+    let Some(layer) = specs.last().filter(|layer| layer.source.is_none() && layer.rect.y == 1024.0) else { return Vec::new() };
+    assert_eq!((layer.rect.x, layer.rect.w, layer.rect.h), (96.0, 1728.0, 32.0));
+    layer
+        .native
+        .iter()
+        .flat_map(|element| match &element.content {
+            NativeContent::Text { paragraphs, .. } => paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| (r.text.clone(), r.size, r.color))).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+struct NoFiles;
+impl TalkFiles for NoFiles { fn read(&self, _: &str) -> Option<Vec<u8>> { None } }
+
+fn words(runs: &[(String, f32, Color)]) -> Vec<&str> { runs.iter().map(|(text, _, _)| text.as_str()).collect() }
+
+#[test]
+fn the_footer_says_the_name_and_the_page() {
+    let talk = "---\nfooter: Example talk\n---\n# One\n\n---\n\n# Two\n\n---\n\n# Three\n";
+    assert_eq!(words(&footer_runs(talk, 1)), ["Example talk", "2 / 3"]);
+    let hidden = "---\nfooter: Example talk\nfooter.hidden: true\n---\n# One\n\n---\n\n# Two\n";
+    assert!(footer_runs(hidden, 0).is_empty());
+    assert_eq!(words(&footer_runs(hidden, 1)), ["Example talk", "2 / 2"]);
+    assert!(footer_runs("# One\n\n---\n\n# Two\n", 0).is_empty());
+}
+
+#[test]
+fn a_hidden_slide_is_not_counted() {
+    let talk = "---\nfooter: Example talk\n---\n# One\n\n---\nhidden: true\n---\n\n# Two\n\n---\n\n# Three\n\n---\n\n# Four\n";
+    assert_eq!(words(&footer_runs(talk, 2)), ["Example talk", "2 / 3"]);
+    assert_eq!(words(&footer_runs(talk, 1)), ["Example talk"]);
+    assert_eq!(words(&footer_runs(talk, 3)), ["Example talk", "3 / 3"]);
+}
+
+#[test]
+fn the_footer_is_faint_or_muted() {
+    let plain = footer_runs("---\nfooter: Example talk\n---\n# One\n", 0);
+    let muted = toolkit::Theme::default().colour("muted");
+    assert!(plain.iter().all(|(_, size, color)| *size == 20.0 && *color == muted), "{plain:?}");
+    let faint = footer_runs("---\nfooter: Example talk\ncolor.faint: #123456\n---\n# One\n", 0);
+    assert!(!faint.is_empty() && faint.iter().all(|(_, size, color)| *size == 20.0 && *color == Color::rgb(0x12, 0x34, 0x56)), "{faint:?}");
+}
