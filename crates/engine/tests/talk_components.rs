@@ -594,7 +594,7 @@ mod probes {
     /// Places what's between its tags twice.
     #[component]
     pub fn Twice(children: Children) -> Element {
-        toolkit::col![Element::from(children), Element::from(children)]
+        toolkit::col![Element::from(children.clone()), Element::from(children)]
     }
 
     /// Shows what `assets/a.txt` says.

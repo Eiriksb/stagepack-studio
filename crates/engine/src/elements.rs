@@ -53,6 +53,26 @@ pub(crate) fn tag_items(children: &[Block]) -> Vec<&[Block]> {
     }
 }
 
+/// Item `blocks`, split as a component places it: its lead, which is the blocks before its list,
+/// and the items of that list. The list counts only when it is the item's last block; an item
+/// with no such list is all lead, and has no sub-items.
+pub(crate) fn item_parts(blocks: &[Block]) -> (&[Block], Vec<&[Block]>) {
+    match blocks.iter().position(|block| matches!(block, Block::List { .. })) {
+        Some(at) if at + 1 == blocks.len() => {
+            let Block::List { items, .. } = &blocks[at] else { unreachable!("it was found to be a list") };
+            (&blocks[..at], items.iter().map(Vec::as_slice).collect())
+        }
+        _ => (blocks, Vec::new()),
+    }
+}
+
+/// How many items the list of each item of `children` has.
+fn sub_item_counts(children: &[Block]) -> Vec<u32> {
+    let counts: Vec<u32> = tag_items(children).iter().map(|item| u32::try_from(item_parts(item).1.len()).unwrap_or(u32::MAX)).collect();
+    // Left out when none has a list, as the interface leaves out what holds its default.
+    if counts.iter().all(|&count| count == 0) { Vec::new() } else { counts }
+}
+
 /// The tag of a 3D model on a slide.
 pub(crate) const MODEL_TAG: &str = "Model";
 /// The size a model is drawn at when no size is written.
@@ -332,6 +352,7 @@ impl Flow<'_, '_> {
         let moment = self.env.moment;
         let mut data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
         data.items = u32::try_from(tag_items(&tag.children).len()).unwrap_or(u32::MAX);
+        data.sub_items = sub_item_counts(&tag.children);
         // A component in a line sits in that line's text, and one in the flow in its region's.
         data = match self.inline_text {
             Some((size, colour)) => data.with_text(size, colour, true),
@@ -538,7 +559,16 @@ impl Flow<'_, '_> {
             Element::Item { index } if self.place_item(*index) => {
                 tag_items(blocks).get(*index as usize).and_then(|item| self.child_blocks(item, align))
             }
-            Element::Children | Element::Item { .. } => {
+            Element::ItemLead { index } if self.place_lead(*index) => {
+                let item = tag_items(blocks).get(*index as usize).copied()?;
+                self.child_blocks(item_parts(item).0, align)
+            }
+            Element::SubItem { index, sub } if self.place_sub_item(*index, *sub) => {
+                let item = tag_items(blocks).get(*index as usize).copied()?;
+                let sub_item = item_parts(item).1.get(*sub as usize).copied()?;
+                self.child_blocks(sub_item, align)
+            }
+            Element::Children | Element::Item { .. } | Element::ItemLead { .. } | Element::SubItem { .. } => {
                 self.notice(PLACED_TWICE.to_string());
                 Some(self.placeholder(PLACED_TWICE.to_string(), size_when_empty(0.0, 0.0, boxed)))
             }

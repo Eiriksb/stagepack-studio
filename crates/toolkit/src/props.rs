@@ -141,7 +141,7 @@ impl<'a> Ctx<'a> {
 /// What the `#[component]` macro gives a component for the content between its tags.
 #[doc(hidden)]
 pub fn children_of(ctx: &Ctx) -> Children {
-    Children::new(ctx.data.items)
+    Children::new(ctx.data.items).with_sub_items(ctx.data.sub_items.clone())
 }
 
 /// A type a component argument can have. Bad or missing values never fail.

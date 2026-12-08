@@ -93,6 +93,11 @@ pub enum Element {
     Styled { style: TextStyle, child: Box<Element> },
     /// Where one item of the list between a component's tags goes, the first being 0.
     Item { index: u32 },
+    /// Where an item's own words go, before its list of sub-items, the first item being 0. An
+    /// item with no such list is all lead.
+    ItemLead { index: u32 },
+    /// Where one item of item `index`'s list goes, the first of each list being 0.
+    SubItem { index: u32, sub: u32 },
     /// `child`, which in a line of text sits with its bottom on the line's baseline. Anywhere
     /// else it is just `child`.
     OnBaseline { child: Box<Element> },
@@ -161,15 +166,33 @@ impl Placed {
 
 /// What a component's body receives for the content between its tags. As an element, it is
 /// all of that content; `items` gives each item of the list written there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Children {
     items: u32,
+    sub_items: Vec<u32>,
 }
 
 impl Children {
     /// Content with `items` items.
     pub fn new(items: u32) -> Children {
-        Children { items }
+        Children { items, sub_items: Vec::new() }
+    }
+
+    /// The same content, told how many items each item's list has.
+    pub fn with_sub_items(self, sub_items: Vec<u32>) -> Children {
+        Children { sub_items, ..self }
+    }
+
+    /// What item `item` says before its list of sub-items: all of it if it has no such list.
+    pub fn lead(&self, item: u32) -> Element {
+        Element::ItemLead { index: item }
+    }
+
+    /// One element for each item of item `item`'s list, first to last: none if it has no list.
+    /// A list counts only when it is the last thing in the item.
+    pub fn sub_items(&self, item: u32) -> Vec<Element> {
+        let count = self.sub_items.get(item as usize).copied().unwrap_or(0);
+        (0..count).map(|sub| Element::SubItem { index: item, sub }).collect()
     }
 
     /// One element for each item of the list between the tags, first to last: none if there is

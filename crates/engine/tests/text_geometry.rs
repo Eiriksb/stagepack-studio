@@ -1261,3 +1261,30 @@ fn a_chip_that_draws_its_own_text_first_still_types_in_its_words() {
     let x = |offset: usize| caret(&layout, 1, at(0, offset)).x;
     assert!(near(x(7), words.x, 0.5) && near(x(10), words.x + words.w, 0.5), "{} {} against {words:?}", x(7), x(10));
 }
+
+mod parted {
+    use toolkit::prelude::*;
+
+    /// The first item's lead, then its sub-items, last first.
+    #[component]
+    pub fn Parts(children: Children) -> Element {
+        let mut parts = vec![children.lead(0)];
+        parts.extend(children.sub_items(0).into_iter().rev());
+        toolkit::stack(false, parts)
+    }
+}
+
+#[test]
+fn a_sub_items_words_are_its_own_bytes() {
+    let mut registry = builtin_registry();
+    registry.add(parted::Parts_component());
+    let source = "# T\n\n<Parts>\n\n- A\n  - one\n  - two\n- B\n\n</Parts>\n";
+    let mut d = Deck::with_registry(Box::new(NoFiles), Fonts::bundled_only(), source.to_string(), registry);
+    let sources = d.drawn_text_sources(0);
+    let two = source.find("two").unwrap();
+    // Every range drawn around `two` but the tag's own, the paragraph's, its content's and its
+    // block's, is `two` and nothing else.
+    let tag = source.find("<Parts>").unwrap()..source.find("</Parts>").unwrap() + "</Parts>".len();
+    let own: Vec<&str> = sources.iter().filter(|range| **range != tag && range.start <= two && two < range.end).map(|range| &source[range.clone()]).collect();
+    assert!(!own.is_empty() && own.iter().all(|text| *text == "two"), "{own:?} of {sources:?}");
+}

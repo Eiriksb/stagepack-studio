@@ -495,6 +495,24 @@ fn a_styled_wrapper_and_items_count_as_placing_the_content() {
 }
 
 #[test]
+fn an_item_and_its_parts_count_as_placing_it_twice() {
+    let stack = |children: &[&str]| format!(r#"{{"element":{{"Stack":{{"horizontal":false,"gap":0,"children":[{}]}}}}}}"#, children.join(","));
+    let item = |index: u32| format!(r#"{{"Item":{{"index":{index}}}}}"#);
+    let lead = |index: u32| format!(r#"{{"ItemLead":{{"index":{index}}}}}"#);
+    let sub = |index: u32, sub: u32| format!(r#"{{"SubItem":{{"index":{index},"sub":{sub}}}}}"#);
+    // Each part once, and the parts of one item or of different items together, are fine.
+    assert!(render(&answering(&stack(&[&lead(0), &sub(0, 0), &sub(0, 1), &item(1), &lead(2)]))).is_ok());
+    assert_bad_output(render(&answering(&stack(&[&item(0), &lead(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&lead(0), &item(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&lead(0), &lead(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 1), &sub(0, 1)]))));
+    assert_bad_output(render(&answering(&stack(&[&item(0), &sub(0, 0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 0), &item(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 0), r#""Children""#]))));
+    assert_bad_output(render(&answering(&stack(&[r#""Children""#, &lead(0)]))));
+}
+
+#[test]
 fn an_answer_with_too_much_text_is_refused() {
     let limit = 256 * 1024;
     assert!(render(&answering_at_length(&text_answer(&"a".repeat(limit)))).is_ok());

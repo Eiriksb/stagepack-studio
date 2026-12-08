@@ -30,6 +30,9 @@ pub struct CtxData {
     /// How many items the list between the component's tags has, as `Children::items` gives them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub items: u32,
+    /// For each item, how many items its list has, as `Children::sub_items` gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_items: Vec<u32>,
     /// The size of the text the tag sits in, or 0 if it isn't said: `Ctx::text_size` gives 40.
     #[serde(default, skip_serializing_if = "is_zero_size")]
     pub text_size: f32,
@@ -145,7 +148,7 @@ pub enum PropKind {
 impl CtxData {
     #[allow(clippy::too_many_arguments)]
     pub fn new(click_step: u32, time: f32, slide_width: f32, slide_height: f32, width: f32, height: f32, theme: Theme) -> CtxData {
-        CtxData { click_step, time, slide_width, slide_height, width, height, theme, items: 0, text_size: 0.0, text_colour: None, inline: false }
+        CtxData { click_step, time, slide_width, slide_height, width, height, theme, items: 0, sub_items: Vec::new(), text_size: 0.0, text_colour: None, inline: false }
     }
 
     /// This, in text of `size` and `colour`, in a line of text if `inline`.
