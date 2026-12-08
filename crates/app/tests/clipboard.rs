@@ -283,6 +283,20 @@ fn copied_words_in_a_named_colour_paste_with_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn copied_words_in_a_see_through_colour_paste_with_it(cx: &mut TestAppContext) {
+    let source = "# Hello\n\nSome <Text color=\"#ff000080\">**bold**</Text> words\n";
+    let talk = open(cx, source);
+    talk.click_text(cx, 1, pos(0, 5));
+    talk.press(cx, "shift-end");
+    talk.press(cx, "ctrl-c");
+    talk.press(cx, "end");
+    talk.press(cx, "ctrl-v");
+    let flows = talk.flows(cx, 0);
+    let colours: Vec<Option<&str>> = flows[1].paras[0].spans.iter().map(|span| span.style.color.as_deref()).collect();
+    assert_eq!(colours, [None, Some("#ff000080"), None, Some("#ff000080"), None]);
+}
+
+#[gpui_kit::test]
 fn text_from_another_program_pastes_plain(cx: &mut TestAppContext) {
     let talk = open(cx, STYLED);
     // Inside the bold word: what's pasted takes the style there, and its stars stay stars.
@@ -565,7 +579,7 @@ fn one_bad_field() -> Vec<(String, String)> {
         span("link", "data:text/html,x".into()),
         span("link", "a\u{1}b".into()),
         span("color", "red\" x=\"".into()),
-        span("color", "#ffff".into()),
+        span("color", "#fffff".into()),
         span("color", "url(x)".into()),
         span("color", "<b>".into()),
         span("size", 0.into()),
@@ -1150,10 +1164,10 @@ fn link_rule(link: &str) -> bool {
 
 #[test]
 fn the_colour_and_link_rules_are_exact() {
-    for color in ["#abc", "#ABCDEF", "#00ff7f", "red", "gray", "muted", "brand-2"] {
+    for color in ["#abc", "#abcd", "#ABCDEF", "#00ff7f", "#ff000080", "red", "gray", "muted", "brand-2"] {
         assert!(clipboard::color_allowed(color), "{color}");
     }
-    for color in ["", "#ab", "#abcd", "#12345g", "Red", "Muted", "a b", " red", "red;", "#fff\"", "<b>", "rgb(1,2,3)", "#ｆｆｆ"] {
+    for color in ["", "#ab", "#abcde", "#ff00008", "#ff0000800", "#ff00008g", "#12345g", "Red", "Muted", "a b", " red", "red;", "#fff\"", "<b>", "rgb(1,2,3)", "#ｆｆｆ"] {
         assert!(!clipboard::color_allowed(color), "{color}");
     }
     for link in ["https://example.com/a?b=c", "http://x", "HTTPS://X.Y", "mailto:a@b.c", "#next", "notes/more.html", "a/b..c/d", "?q=1", "page#x:y"] {

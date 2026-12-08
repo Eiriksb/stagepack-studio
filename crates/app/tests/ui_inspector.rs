@@ -1100,3 +1100,14 @@ fn editing_the_outline_keeps_a_see_through_fill(cx: &mut TestAppContext) {
     pick(&typing, cx, "outline", rgb(0x0000ff).into());
     assert_eq!(typing.source(cx), source.replace("outline=\"#000000\"", "outline=\"#0000ff\""));
 }
+
+#[gpui_kit::test]
+fn the_picker_shows_a_see_through_fill_and_leaves_it_alone(cx: &mut TestAppContext) {
+    let source = "# Glass\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#0e1114cc\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Box");
+    let fill = picker(&typing, cx, "fill");
+    let shown = cx.read(|cx| fill.read(cx).value());
+    assert_eq!(shown, Some(rgb(0x0e1114).into()));
+    assert_eq!(typing.source(cx), source, "showing it writes nothing");
+}

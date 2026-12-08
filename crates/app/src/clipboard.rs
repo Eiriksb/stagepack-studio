@@ -63,7 +63,7 @@ const WASM_MAGIC: &[u8] = b"\0asm";
 const MAX_LINK: usize = 2048;
 /// The sizes text can have.
 const SIZES: std::ops::RangeInclusive<u32> = 1..=512;
-/// The colours the talk's text takes by name, besides `#rgb` and `#rrggbb`.
+/// The colours the talk's text takes by name, besides `#rgb`, `#rgba`, `#rrggbb` and `#rrggbbaa`.
 const NAMED_COLORS: [&str; 9] = ["black", "white", "red", "green", "blue", "yellow", "orange", "purple", "gray"];
 
 /// What the window says when there's too much on the clipboard to paste.
@@ -1052,13 +1052,13 @@ fn model_head(head: JsonHead) -> Option<InlineHead> {
 }
 
 /// Whether `color` is one a pasted span may have: one the talk's text takes, written as the app
-/// writes it or as a talk can: `#rgb` or `#rrggbb` in ASCII hex digits, one of the names
+/// writes it or as a talk can: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in ASCII hex digits, one of the names
 /// `black`, `white`, `red`, `green`, `blue`, `yellow`, `orange`, `purple` and `gray`, exactly, or
 /// a name a talk can give a colour (`toolkit::is_colour_name`: lower-case ASCII letters, digits
 /// and `-`, so nothing in it can break out of where it's written).
 pub fn color_allowed(color: &str) -> bool {
     match color.strip_prefix('#') {
-        Some(hex) => matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        Some(hex) => matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
         None => NAMED_COLORS.contains(&color) || toolkit::is_colour_name(color),
     }
 }

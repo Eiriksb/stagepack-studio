@@ -221,7 +221,8 @@ impl<T: PartialEq> SharedOf<T> for Shared<T> {
     }
 }
 
-/// `color` as the colour picker holds it: one written as `#rgb` or `#rrggbb`, or a colour name
+/// `color` as the colour picker holds it: one written as `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`
+/// (the picker shows its colour, not how see-through it is), or a colour name
 /// as the talk whose look is `theme` reads it.
 pub(crate) fn picker_color_in(color: &str, theme: &toolkit::Theme) -> Option<Hsla> {
     picker_color(color).or_else(|| slides_engine::resolve_colour(color, theme).map(hsla_of))
@@ -254,19 +255,22 @@ pub(crate) fn chosen_color(swatches: &[(String, Hsla)], color: Hsla) -> String {
     swatches.iter().find(|(_, swatch)| written_color(*swatch) == written).map_or(written, |(name, _)| name.clone())
 }
 
-/// `color` as the colour picker holds it, if it's one written as `#rgb` or `#rrggbb`.
+/// `color` as the colour picker holds it, if it's one written as `#rgb`, `#rgba`, `#rrggbb` or
+/// `#rrggbbaa`; the last digits, which say how see-through it is, are left out.
 pub(crate) fn picker_color(color: &str) -> Option<Hsla> {
-    let hex = color.strip_prefix('#')?;
+    let hex = color.strip_prefix('#').filter(|hex| hex.is_ascii())?;
     let hex = match hex.len() {
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        4 => hex.chars().take(3).flat_map(|c| [c, c]).collect(),
         6 => hex.to_string(),
+        8 => hex[..6].to_string(),
         _ => return None,
     };
     let value = u32::from_str_radix(&hex, 16).ok()?;
     Some(rgb(value).into())
 }
 
-/// `color` as the talk writes it: `#rrggbb`.
+/// `color` as the talk writes it: `#rrggbb`, solid; a pick from the picker has no see-through part.
 pub(crate) fn written_color(color: Hsla) -> String {
     let Rgba { r, g, b, .. } = color.into();
     let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
