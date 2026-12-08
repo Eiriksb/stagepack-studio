@@ -518,6 +518,8 @@ impl Flow<'_, '_> {
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::CENTER,
                     align_items: across,
+                    // A shape given a width keeps it in a row, so a round one stays round.
+                    flex_shrink: if *width > 0.0 { 0.0 } else { 1.0 },
                     padding: taffy::Rect {
                         left: pad,
                         right: pad,

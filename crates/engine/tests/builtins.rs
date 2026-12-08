@@ -320,6 +320,12 @@ mod probe {
         toolkit::stack(false, rows.collect())
     }
 
+    /// A round marker of 44 beside the first item.
+    #[component]
+    pub fn Numbered() -> Element {
+        row![shape(ShapeKind::Ellipse, 44.0, 44.0).fill(Color::parse("red").unwrap()), Element::Item { index: 0 }]
+    }
+
     /// How many items it has.
     #[component]
     pub fn Counted(children: Children) -> Element {
@@ -402,6 +408,7 @@ fn probe_registry() -> Registry {
     registry.add(probe::StyledWords_component());
     registry.add(probe::Countdown_component());
     registry.add(probe::Counted_component());
+    registry.add(probe::Numbered_component());
     registry.add(probe::FirstTwice_component());
     registry.add(probe::AllAndFirst_component());
     registry.add(probe::Tenth_component());
@@ -473,6 +480,16 @@ fn items_are_laid_out_where_the_component_places_them() {
     let (slide, _) = lay_out_with("<Countdown>\n\n- one\n- two\n- three\n\n</Countdown>\n", &[], &probe_registry());
     assert_eq!(lines_of(slide.layers.last().unwrap()), ["3", "three", "2", "two", "1", "one"]);
     assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_sized_shape_keeps_its_width_beside_long_text() {
+    let words = vec!["word"; 200].join(" ");
+    let src = format!("<Box x=\"0\" y=\"0\" w=\"600\">\n\n<Numbered>\n\n- {words}\n\n</Numbered>\n\n</Box>\n");
+    let (slide, _) = lay_out_with(&src, &[], &probe_registry());
+    let (left, top, right, bottom) = bounds(fills(slide.layers.last().unwrap())[0]);
+    assert!((right - left - 44.0).abs() < 0.5, "width {}", right - left);
+    assert!((bottom - top - 44.0).abs() < 0.5, "height {}", bottom - top);
 }
 
 #[test]
