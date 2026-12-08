@@ -622,9 +622,9 @@ impl<'a, 'env> Flow<'a, 'env> {
             return self.region_look();
         }
         let size = match level {
-            1 => 64.0,
-            2 => 48.0,
-            3 => 40.0,
+            1 => 64.0 * self.region.scale,
+            2 => 48.0 * self.region.scale,
+            3 => 40.0 * self.region.scale,
             _ => self.region.size,
         };
         TextLook { size, bold: true }

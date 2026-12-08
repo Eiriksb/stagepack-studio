@@ -12,6 +12,7 @@ use slides_components::shortened;
 use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timing, read_transition};
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
+use crate::text::limited_size;
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
@@ -355,7 +356,8 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             empty: blocks.is_empty(),
             is_list: blocks.len() > 1 || blocks.iter().any(|block| matches!(block, Block::List { .. })),
         });
-        let region = &RegionDef { align: region_align(slide, region, &mut notices), ..*region };
+        let size = region_size(slide, region);
+        let region = &RegionDef { align: region_align(slide, region, &mut notices), size, scale: size / region.size, ..*region };
         let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
             let RegionDef { name, size, bold, align, .. } = *region;
             empty_regions.push(EmptyRegion { name, rect, rotate, align, size, bold });
@@ -826,6 +828,18 @@ fn read_align(value: &str, what: &str, notices: &mut Vec<Notice>) -> Option<Alig
     }
 }
 
+/// How big a region's text is on this slide: as its `region.<name>` settings line's `size`
+/// says, held to the limits of text, or as the layout has it. A word that isn't a finite
+/// number is ignored.
+fn region_size(slide: &Slide, region: &RegionDef) -> f32 {
+    let size = region_line(slide, region)
+        .split_whitespace()
+        .filter_map(|pair| pair.strip_prefix("size="))
+        .filter_map(|value| value.parse::<f32>().ok().filter(|value| value.is_finite()))
+        .last();
+    size.map_or(region.size, limited_size)
+}
+
 /// How a region's text is aligned on this slide: as its `region.<name>` settings line's
 /// `align` says, or as the layout has it.
 fn region_align(slide: &Slide, region: &RegionDef, notices: &mut Vec<Notice>) -> Align {
@@ -1094,10 +1108,10 @@ mod region_words {
     use super::*;
 
     /// Words a person might write on a region's line, with what the engine ignores.
-    const WORDS: [&str; 26] = [
+    const WORDS: [&str; 29] = [
         "x=10", "x=-5", "x=abc", "x=1e3", "x=inf", "x=", "x==5", "y=20.5", "w=500", "h=7", "rotate=3", "rotate=NaN", "click=each", "click=2",
         "click=0", "click=1000", "click=+1", "click=zz", "enter=fade", "enter=fly-up", "enter=zoom", "align=center", "align=right",
-        "align=middle", "foo=bar", "bare",
+        "align=middle", "foo=bar", "bare", "size=24", "size=abc", "size=0",
     ];
 
     proptest! {
@@ -1143,6 +1157,9 @@ mod region_words {
                 Some(other) => panic!("the engine has no alignment {other}"),
             };
             prop_assert_eq!(region_align(slide, region, &mut notices), align);
+
+            let size = value("size").map_or(region.size, |value| limited_size(value.parse::<f32>().expect("a number")));
+            prop_assert_eq!(region_size(slide, region), size);
         }
     }
 }

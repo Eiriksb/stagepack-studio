@@ -206,7 +206,7 @@ pub(crate) struct RegionWord<'a> {
 /// it doesn't know it reads as anything.
 fn engine_reads(name: &str, value: &str) -> bool {
     match name {
-        "x" | "y" | "w" | "h" | "rotate" => value.parse::<f32>().is_ok_and(f32::is_finite),
+        "x" | "y" | "w" | "h" | "rotate" | "size" => value.parse::<f32>().is_ok_and(f32::is_finite),
         "click" => value == "each" || (value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<u32>().is_ok_and(|click| (1..=999).contains(&click))),
         "enter" => matches!(value, "appear" | "fade" | "fly-up"),
         "align" => matches!(value, "left" | "center" | "right"),

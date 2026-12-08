@@ -570,3 +570,50 @@ fn a_paragraph_with_an_element_wraps_where_one_with_a_word_as_wide_would() {
         }
     }
 }
+
+/// A slide of two columns whose `left` region has the settings `line`.
+fn sized_left(line: &str, body: &str) -> String {
+    format!("---\nlayout: two-columns\nregion.left: {line}\n---\n# T\n\n<Region name=\"left\" />\n\n{body}\n")
+}
+
+/// The sizes of every native run of the layer whose text starts with `first`.
+fn run_sizes(source: &str, first: &str) -> Vec<f32> {
+    let (slide, _) = lay_out(source);
+    let layer = slide.layers.iter().find(|layer| layer.source.as_ref().is_some_and(|range| source[range.clone()].starts_with(first))).expect("a layer");
+    let cells = layer.native.iter().flat_map(|element| match &element.content {
+        NativeContent::Table { rows, .. } => rows.iter().flatten().flatten().flat_map(|p| p.runs.clone()).collect(),
+        _ => Vec::new(),
+    });
+    native_runs(layer).into_iter().chain(cells).map(|run| run.size).collect()
+}
+
+#[test]
+fn a_regions_size_sets_its_table() {
+    let source = sized_left("size=24", "| A | B |\n|---|---|\n| 1 | 2 |");
+    let sizes = run_sizes(&source, "| A");
+    assert_eq!(sizes.len(), 4);
+    assert!(sizes.iter().all(|size| *size == 24.0), "{sizes:?}");
+}
+
+#[test]
+fn a_regions_size_sets_its_words_and_headings() {
+    let body = "words here\n\n## Sub";
+    let at = |line: &str| run_sizes(&sized_left(line, body), "words");
+    let (plain, sized) = (at("click=1"), at("size=24"));
+    assert_eq!(plain, [40.0, 48.0]);
+    assert_eq!(sized[0], 24.0);
+    assert!((sized[1] / sized[0] - 48.0 / 40.0).abs() < 1e-4, "{sized:?}");
+}
+
+#[test]
+fn size_is_held_to_its_limits() {
+    for (word, size) in [("size=0", 1.0), ("size=9999", 512.0)] {
+        assert_eq!(run_sizes(&sized_left(word, "words"), "words"), [size], "{word}");
+    }
+}
+
+#[test]
+fn the_title_regions_size_can_be_set() {
+    let source = "---\nregion.title: size=48\n---\n# Big\n";
+    assert_eq!(run_sizes(source, "# Big"), [48.0]);
+}

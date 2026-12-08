@@ -93,7 +93,7 @@ fn slide_settings() -> Vec<SettingInfo> {
         setting("footer.hidden", "`true` leaves the talk's footer off this slide.", Some(&["true"])),
         setting(
             "region.NAME",
-            "Places the text of the region called NAME by the words `x=`, `y=`, `w=`, `h=`, `rotate=`, `click=`, `enter=` and `align=`, as a placed thing's settings do.",
+            "Places the text of the region called NAME by the words `x=`, `y=`, `w=`, `h=`, `rotate=`, `click=`, `enter=`, `align=` and `size=` (the text size of everything in the region, tables included), as a placed thing's settings do.",
             None,
         ),
     ]
