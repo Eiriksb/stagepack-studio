@@ -345,6 +345,26 @@ fn words_placed_by_an_item_keep_their_source_range() {
 }
 
 #[test]
+fn words_placed_by_a_sub_item_keep_their_own_source_range() {
+    // The lead last, the sub-items first, the second sub-item before the first.
+    let answer = r#"{"element":{"Stack":{"horizontal":false,"gap":0.0,"children":[{"SubItem":{"index":0,"sub":1}},{"SubItem":{"index":0,"sub":0}},{"ItemLead":{"index":0}}]}}}"#;
+    let source = "# T\n\n<Hello x=\"100\" y=\"300\" w=\"700\" h=\"500\">\n\n- lead\n  - first\n  - second\n\n</Hello>\n";
+    let files = talk_with_hello(source, answering("Hello", answer));
+    let mut deck = open(&files);
+    assert_eq!(texts(&mut deck, 0), ["T", "second", "first", "lead"]);
+    let layout = deck.text_layout(0);
+    let flows = slides_format::text_flows_with(&slides_format::parse_talk(source), 0, &|name| deck.takes_content(name));
+    let boxed = flows.iter().position(|flow| matches!(flow.place, slides_format::FlowPlace::Tag(_))).expect("its words are a flow");
+    for (para, word) in [(0, "lead"), (1, "first"), (2, "second")] {
+        let at = source.find(word).unwrap();
+        assert_eq!(flows[boxed].source[para].inline, at..at + word.len(), "{word}");
+        let caret = layout.caret(boxed, slides_format::Pos { para, offset: 1 }).expect("placed where it's drawn");
+        let hit = hit_in(&mut deck, caret.x + 1.0, caret.top + caret.height / 2.0);
+        assert_eq!(hit, Hit::Text { flow: boxed, pos: slides_format::Pos { para, offset: 1 } }, "{word}");
+    }
+}
+
+#[test]
 fn a_component_with_no_build_shows_that_it_needs_building() {
     let files = Files::default();
     files.put("slides.md", "<Hello />\n");
@@ -594,7 +614,7 @@ mod probes {
     /// Places what's between its tags twice.
     #[component]
     pub fn Twice(children: Children) -> Element {
-        toolkit::col![Element::from(children), Element::from(children)]
+        toolkit::col![Element::from(children.clone()), Element::from(children)]
     }
 
     /// Shows what `assets/a.txt` says.

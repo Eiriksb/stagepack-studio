@@ -12,6 +12,24 @@ pub enum ShapeKind {
     Callout,
 }
 
+/// The way a fade runs, from the fill's colour to the second one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FadeDirection {
+    #[default]
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+/// A fill that fades from the shape's fill to `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fade {
+    pub to: Color,
+    pub direction: FadeDirection,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Element {
@@ -45,6 +63,9 @@ pub enum Element {
         /// Space kept clear at the left and right, where it isn't `padding`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         padding_x: Option<f32>,
+        /// A fill that fades to a second colour, in place of the plain one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade: Option<Fade>,
         child: Option<Box<Element>>,
     },
     Picture { src: String, width: f32, height: f32 },
@@ -72,6 +93,11 @@ pub enum Element {
     Styled { style: TextStyle, child: Box<Element> },
     /// Where one item of the list between a component's tags goes, the first being 0.
     Item { index: u32 },
+    /// Where an item's own words go, before its list of sub-items, the first item being 0. An
+    /// item with no such list is all lead.
+    ItemLead { index: u32 },
+    /// Where one item of item `index`'s list goes, the first of each list being 0.
+    SubItem { index: u32, sub: u32 },
     /// `child`, which in a line of text sits with its bottom on the line's baseline. Anywhere
     /// else it is just `child`.
     OnBaseline { child: Box<Element> },
@@ -140,15 +166,33 @@ impl Placed {
 
 /// What a component's body receives for the content between its tags. As an element, it is
 /// all of that content; `items` gives each item of the list written there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Children {
     items: u32,
+    sub_items: Vec<u32>,
 }
 
 impl Children {
     /// Content with `items` items.
     pub fn new(items: u32) -> Children {
-        Children { items }
+        Children { items, sub_items: Vec::new() }
+    }
+
+    /// The same content, told how many items each item's list has.
+    pub fn with_sub_items(self, sub_items: Vec<u32>) -> Children {
+        Children { sub_items, ..self }
+    }
+
+    /// What item `item` says before its list of sub-items: all of it if it has no such list.
+    pub fn lead(&self, item: u32) -> Element {
+        Element::ItemLead { index: item }
+    }
+
+    /// One element for each item of item `item`'s list, first to last: none if it has no list.
+    /// A list counts only when it is the last thing in the item.
+    pub fn sub_items(&self, item: u32) -> Vec<Element> {
+        let count = self.sub_items.get(item as usize).copied().unwrap_or(0);
+        (0..count).map(|sub| Element::SubItem { index: item, sub }).collect()
     }
 
     /// One element for each item of the list between the tags, first to last: none if there is
@@ -169,7 +213,7 @@ pub fn text(text: impl Into<String>) -> Element {
 }
 
 pub fn shape(kind: ShapeKind, width: f32, height: f32) -> Element {
-    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, padding_x: None, child: None }
+    Element::Shape { kind, width, height, fill: None, outline: None, outline_width: 0.0, radius: 0.0, padding: 0.0, padding_x: None, fade: None, child: None }
 }
 
 pub fn picture(src: impl Into<String>, width: f32, height: f32) -> Element {
@@ -421,6 +465,17 @@ impl Element {
         }
         if let Element::Shape { child, .. } = &mut self {
             *child = Some(Box::new(inside));
+        }
+        self
+    }
+
+    /// The colour a shape's fill fades to, running in `direction`. Other elements are unchanged.
+    pub fn fill_to(mut self, to: Color, direction: FadeDirection) -> Element {
+        if let Element::Styled { .. } = self {
+            return self.through_style(|child| child.fill_to(to, direction));
+        }
+        if let Element::Shape { fade, .. } = &mut self {
+            *fade = Some(Fade { to, direction });
         }
         self
     }

@@ -134,3 +134,45 @@ fn golden_primitives() {
     compose(&mut target, &layers);
     common::assert_golden("primitives", &target);
 }
+
+#[test]
+fn a_see_through_box_lets_the_slide_show_through() {
+    let source = "---\ncolor.background: #ffffff\n---\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#00000080\" />\n";
+    struct NoFiles;
+    impl TalkFiles for NoFiles {
+        fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+    }
+    let mut deck = Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source.to_string());
+    let thumbnail = deck.thumbnail(0, 192).unwrap();
+    let p = thumbnail.pixel(96, 54).unwrap();
+    for channel in [p.red(), p.green(), p.blue()] {
+        assert!((125..=129).contains(&channel), "{channel}");
+    }
+}
+
+fn thumbnail_of(attrs: &str) -> std::sync::Arc<tiny_skia::Pixmap> {
+    let source = format!("---\ncolor.background: #ffffff\n---\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#000000\" fill-to=\"#ffffff\" {attrs} />\n");
+    struct NoFiles;
+    impl TalkFiles for NoFiles {
+        fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+    }
+    let mut deck = Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source);
+    deck.thumbnail(0, 192).unwrap()
+}
+
+#[test]
+fn a_fill_fades_to_the_right() {
+    let thumbnail = thumbnail_of("");
+    let channels = |x, y| { let p = thumbnail.pixel(x, y).unwrap(); [p.red(), p.green(), p.blue()] };
+    assert!(channels(2, 54).iter().all(|c| *c < 20), "{:?}", channels(2, 54));
+    assert!(channels(189, 54).iter().all(|c| *c > 235), "{:?}", channels(189, 54));
+    assert!(channels(96, 54).iter().all(|c| (116..=140).contains(c)), "{:?}", channels(96, 54));
+}
+
+#[test]
+fn a_fill_fades_up() {
+    let thumbnail = thumbnail_of("fill-direction=\"up\"");
+    let channels = |x, y| { let p = thumbnail.pixel(x, y).unwrap(); [p.red(), p.green(), p.blue()] };
+    assert!(channels(96, 106).iter().all(|c| *c < 20), "{:?}", channels(96, 106));
+    assert!(channels(96, 1).iter().all(|c| *c > 235), "{:?}", channels(96, 1));
+}

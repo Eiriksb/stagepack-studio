@@ -116,6 +116,7 @@ These change an element, written after it with a dot:
 - `.caps()`: text drawn in capitals. What's written stays as it is: only the drawing changes.
 - `.spacing(0.16)`: room added after each letter, as a share of the text's size, so `0.16` is 16% of it. From `-0.5` to `2.0`.
 - `.fill(colour)`: the colour of text or an icon, or the inside of a shape or path.
+- `.fill_to(colour, FadeDirection::Right)`: a fill that fades from `.fill`'s colour to this one, to the `Right` (or `Left`, `Down` or `Up`). It needs a `.fill` to start from, and either colour can be see-through (`#rrggbbaa`).
 - `.outline(colour)`: a line around a shape. It is 1 unit wide, unless `.outline_width` says otherwise.
 - `.outline_width(2.0)`: how wide a shape's outline is, from 0 to 64.
 - `.stroke(colour, width)`: the line along a path.
@@ -251,6 +252,8 @@ On a slide:
 </Steps>
 ```
 
+A shape given a width keeps it when it shares a row with long words, so `Steps`' circles stay round beside a long item; a shape with no width still shrinks to fit.
+
 What `items()` gives depends on what's between the tags:
 
 - **One list:** one element for each of its items. An item's own nested list, picture or bold words stay in it.
@@ -259,52 +262,61 @@ What `items()` gives depends on what's between the tags:
 
 Each item, like the content as a whole, can be placed once. Placing one item twice, or both `children.into()` and an item, shows *A component places the tag's content more than once* in its place. An item past the last is nothing.
 
+An item with a list of its own has two parts, and a component can place them apart. `children.lead(i)` is the item's own words, without its list, and `children.sub_items(i)` is one element for each item of its list, as `children.items()` gives them for the whole. An item whose list isn't its last block has no sub-items, and its whole content is its lead. Placing an item and one of its parts, or the same part twice, is the same problem as placing an item twice.
+
+`Children` can be copied only by asking: it is `Clone`, not `Copy`. To use `children` twice, such as to call `children.items()` and then `children.lead(i)`, write `children.clone()` for the first. A component that used it twice by value now stops compiling, and says so.
+
 The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
 
 ## A flow of steps, side by side
 
-`Flow` puts the items of a list side by side, each in a box, with an arrow from each box to the next: a way of showing how work moves from one stage to another. It isn't in the starter set, so it isn't in your library. To use it, copy `components/flow.rs` from the example talk into your talk's `components` folder, or into your library's.
+`Flow` puts the items of a list side by side, with a level arrow from each to the next: a way of showing how work moves from one stage to another. An item on its own is one box. Give an item a list of its own, nested under it, and it becomes a column: the item's words as a small heading, then a box for each sub-item. It isn't in the starter set, so it isn't in your library. To use it, copy `components/flow.rs` from the example talk into your talk's `components` folder, or into your library's.
 
 ```rust
 use toolkit::prelude::*;
 
-/// The items of the list between the tags, side by side in boxes of equal width, with an
-/// arrow from each box to the next.
+/// The items of the list between the tags, side by side in columns of equal width, with an
+/// arrow from each to the next. An item with a list of its own makes a box for each sub-item.
 #[component]
 fn Flow(children: Children, ctx: &Ctx) -> Element {
     let items = children.items();
     if items.is_empty() {
         return problem("Write a list between the Flow tags, one item for each column.");
     }
-    // Each arrow takes 64 units: 40 for itself and 12 on either side. The boxes share the rest.
+    // An arrow takes 64 units: 40 and 12 either side. The columns share the rest.
     let n = items.len() as f32;
     let width = (ctx.width() - (n - 1.0) * 64.0) / n;
-    // 20 units of padding each side, and 80 for the words: any less, and the row runs past its box.
+    // 20 units of padding each side, and 80 for the words: less, and the row runs past its box.
     if width < 120.0 {
         return problem("There isn't room here for these columns: each needs 120 units. Give Flow a wider box, or fewer items.");
     }
     let mut parts = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
-        if i > 0 {
-            parts.push(arrow(ctx));
-        }
-        parts.push(column(item, width, ctx));
+        if i > 0 { parts.push(arrow(ctx)); }
+        let subs = children.sub_items(i as u32);
+        parts.push(if subs.is_empty() { column(item, width, ctx) } else { stacked(children.lead(i as u32), subs, width, ctx) });
     }
     row_of(parts).gap(12.0)
+}
+
+/// An item with a list of its own: its words in small capitals, then a box for each sub-item,
+/// all held to `width` by a shape with no fill, so a long heading wraps rather than widening it.
+fn stacked(lead: Element, subs: Vec<Element>, width: f32, ctx: &Ctx) -> Element {
+    let title = lead.size(22.0).weight(650).caps().spacing(0.14).fill(ctx.colour("muted"));
+    let boxes = subs.into_iter().map(|sub| column(sub, width, ctx));
+    shape(ShapeKind::Rect, width, 0.0).child(col_of(std::iter::once(title).chain(boxes).collect()).gap(12.0))
 }
 
 /// `item` in a box `width` wide, as tall as what's in it, coloured as a card is.
 fn column(item: Element, width: f32, ctx: &Ctx) -> Element {
     let panel = ctx.colour("panel");
     let edge = ctx.colour("text").mix(panel, 0.12);
-    let card = shape(ShapeKind::Rounded, width, 0.0).fill(panel).outline(edge).outline_width(2.0).radius(16.0).padding(20.0);
-    // In a column, the item starts at the top left.
-    card.child(col![item])
+    shape(ShapeKind::Rounded, width, 0.0).fill(panel).outline(edge).outline_width(2.0).radius(16.0).padding(20.0).child(col![item])
 }
 
-/// An arrow pointing right, 40 by 24, in the accent colour.
+/// A level arrow, 40 by 24, in the accent colour: a shaft 4 units thick and a head 16 tall.
 fn arrow(ctx: &Ctx) -> Element {
-    shape(ShapeKind::Arrow, 40.0, 24.0).fill(ctx.colour("accent"))
+    path("M0 10 H28 V4 L40 12 L28 20 V14 H0 Z", 40.0, 24.0).fill(ctx.colour("accent"))
 }
 ```
 
@@ -313,16 +325,20 @@ On a slide:
 ```markdown
 <Flow>
 
-- **Idea**: what it's for
-- **Draft**: a first try
-- **Review**: others read it
-- **Build**: made for real
-- **Release**: out in the world
+- Plan
+  - Say what it's for
+  - Pick who it's for
+- Make
+  - Write a first try
+  - Others read it <Chip kind="ok">done</Chip>
+- Ship
+  - Build it for real
+  - Put it out in the world
 
 </Flow>
 ```
 
-`ctx.width()` is the width of the box the tag sits in, such as a region. `Flow` takes 64 units from it for each arrow and gives the boxes equal shares of the rest, so five items make five boxes and four arrows, and two make two wider boxes and one arrow. Each box needs at least 120 units, 20 of padding on each side and 80 for its words, so five items need a box at least 856 wide: a full-width region is, half a slide isn't. With less room, or nothing between the tags, `Flow` says so in its labelled box, with `problem`.
+`ctx.width()` is the width of the box the tag sits in, such as a region. `Flow` takes 64 units from it for each arrow and gives the boxes equal shares of the rest, so five items make five columns and four arrows, and two make two wider columns and one arrow. Each box needs at least 120 units, 20 of padding on each side and 80 for its words, so five items need a box at least 856 wide: a full-width region is, half a slide isn't. With less room, or nothing between the tags, `Flow` says so in its labelled box, with `problem`.
 
 ## A component inside a sentence
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target};
+use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target, is_hidden};
 use tiny_skia::PathBuilder;
 use toolkit::{Color, Registry, Theme};
 
@@ -12,9 +12,10 @@ use slides_components::shortened;
 use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timing, read_transition};
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
+use crate::text::limited_size;
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
 use crate::{
-    Align, ComponentAsks, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
+    Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
     Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
 };
 use crate::maps::read_map_tag;
@@ -176,8 +177,8 @@ pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
 }
 
 /// The colour attributes of the built-in tags and of `<Text>`.
-const COLOUR_ATTRS: [(&str, &str); 8] =
-    [("Box", "fill"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
+const COLOUR_ATTRS: [(&str, &str); 10] =
+    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
 /// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and
@@ -193,8 +194,12 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
             if !THEMES_OWN.contains(&name) && !toolkit::is_colour_name(name) {
                 problems.push(format!("{} isn't a colour name; use lower-case letters, digits and -.", entry.key));
             }
-            if Color::parse(&entry.value).is_none() {
-                problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb.", entry.key, entry.value));
+            match Color::parse(&entry.value) {
+                None => problems.push(format!("{} \"{}\" isn't a colour; use #rrggbb, or #rrggbbaa to see through it.", entry.key, entry.value)),
+                Some(colour) if name == "background" && colour.a < 255 => {
+                    problems.push("color.background can't be see-through; its last two digits are ignored.".to_string())
+                }
+                Some(_) => {}
             }
         }
     }
@@ -205,7 +210,25 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
         }
     };
     colours_in(&slide.blocks, &mut check, colour_args);
+    fades_without_fill(&slide.blocks, &mut problems);
     problems
+}
+
+/// A sentence for each `Box` and `Shape`, at any depth, that fades to a colour but has no fill to start from.
+fn fades_without_fill(blocks: &[Block], problems: &mut Vec<String>) {
+    for block in blocks {
+        match block {
+            Block::List { items, .. } => items.iter().for_each(|item| fades_without_fill(item, problems)),
+            Block::Tag(tag) => {
+                let has = |name: &str| tag.attrs.iter().any(|attr| attr.name == name && !attr.value.trim().is_empty());
+                if matches!(tag.name.as_str(), "Box" | "Shape") && has("fill-to") && !has("fill") {
+                    problems.push("fill-to needs a fill to start from.".to_string());
+                }
+                fades_without_fill(&tag.children, problems);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The name of each tag among `blocks`, at any depth, once each.
@@ -256,7 +279,8 @@ pub fn talk_theme(talk: &Talk) -> Theme {
         return theme;
     };
     let color = |key: &str, default: Color| settings.get(key).and_then(Color::parse).unwrap_or(default);
-    theme.background = color("color.background", theme.background);
+    // The slide's own colour is what everything else is drawn over, so it is never see-through.
+    theme.background = Color { a: 255, ..color("color.background", theme.background) };
     theme.text = color("color.text", theme.text);
     theme.accent = color("color.accent", theme.accent);
     for entry in &settings.entries {
@@ -332,7 +356,8 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             empty: blocks.is_empty(),
             is_list: blocks.len() > 1 || blocks.iter().any(|block| matches!(block, Block::List { .. })),
         });
-        let region = &RegionDef { align: region_align(slide, region, &mut notices), ..*region };
+        let size = region_size(slide, region);
+        let region = &RegionDef { align: region_align(slide, region, &mut notices), size, scale: size / region.size, ..*region };
         let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
             let RegionDef { name, size, bold, align, .. } = *region;
             empty_regions.push(EmptyRegion { name, rect, rotate, align, size, bold });
@@ -408,9 +433,87 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             texts.push(LayerText { whole: true, ..text });
         }
     }
+    if let Some(footer) = footer_layer(talk, index, &theme, env.fonts) {
+        layers.push(footer);
+        texts.push(LayerText::default());
+    }
     named_notices(&layers, steps_of(&layers, env.asks.steps), &mut notices);
     let notices = notices.into_iter().map(|notice| Notice(shortened(&notice.0, MAX_NOTICE_CHARS))).collect();
     LaidOutSlide { layers, notices, transition, asks: std::mem::take(&mut env.asks), texts, empty_regions, regions, each_steps, each_regions }
+}
+
+/// The footer's band: the talk's name on its left and the page on its right.
+const FOOTER_BAND: Rect = Rect { x: 96.0, y: 1024.0, w: 1728.0, h: 32.0 };
+const FOOTER_SIZE: f32 = 20.0;
+const FOOTER_SPACING: f32 = 0.04;
+/// The room kept between the talk's name and the page.
+const FOOTER_GAP: f32 = 24.0;
+
+/// What slide `index`'s footer says: the talk's name, and the page as `{n} / {total}` if the
+/// slide is shown. `None` when the talk has no footer or this slide hides it.
+pub(crate) fn footer_words(talk: &Talk, index: usize) -> Option<(String, Option<String>)> {
+    let name = talk.slides.first()?.settings.as_ref()?.get("footer").map(str::trim).filter(|name| !name.is_empty())?;
+    let slide = talk.slides.get(index)?;
+    if slide.settings.as_ref().and_then(|settings| settings.get("footer.hidden")) == Some("true") {
+        return None;
+    }
+    let shown = crate::deck::shown_slides_of(talk);
+    let page = shown
+        .iter()
+        .position(|&at| at == index)
+        .filter(|_| !is_hidden(slide))
+        .map(|place| format!("{} / {}", place + 1, shown.len()));
+    Some((name.to_string(), page))
+}
+
+/// The talk's footer on slide `index`, drawn above everything else, or `None` if there is none.
+pub(crate) fn footer_layer(talk: &Talk, index: usize, theme: &Theme, fonts: &mut Fonts) -> Option<LayerSpec> {
+    let (name, page) = footer_words(talk, index)?;
+    let colour = if theme.colours.iter().any(|(named, _)| named == "faint") { theme.colour("faint") } else { theme.colour("muted") };
+    let run = |text: &str| TextRun { text: text.to_string(), size: FOOTER_SIZE, weight: 400, italic: false, underline: false, color: colour, family: theme.font.clone(), caps: false, spacing: FOOTER_SPACING };
+    let band = FOOTER_BAND;
+    let mut items = Vec::new();
+    let mut native = Vec::new();
+    let mut taken = 0.0;
+    if let Some(page) = &page {
+        let shaped = shape_text(fonts, &[run(page)], None, Align::Right);
+        let width = (shaped.width.ceil() + 2.0).min(band.w);
+        let y = (band.h - shaped.height) / 2.0;
+        items.push(DisplayItem::Text { text: shaped, x: band.w - width, y });
+        // PowerPoint measures text itself, so its box reaches further left, where the number
+        // still ends at the same right edge; the picture and the PDF draw from the items.
+        let native_width = width.max(band.w / 2.0);
+        native.push(footer_element(Rect { x: band.w - native_width, y: 0.0, w: native_width, h: band.h }, run(page), Align::Right));
+        taken = width + FOOTER_GAP;
+    }
+    let room = (band.w - taken).max(0.0);
+    let shaped = shape_text(fonts, &[run(&name)], Some(room), Align::Left);
+    let y = (band.h - shaped.height) / 2.0;
+    items.insert(0, DisplayItem::Text { text: shaped, x: 0.0, y });
+    native.insert(0, footer_element(Rect { x: 0.0, y: 0.0, w: room, h: band.h }, run(&name), Align::Left));
+    Some(LayerSpec {
+        source: None,
+        rect: band,
+        rotate: 0.0,
+        items: items.into(),
+        click: None,
+        enter: Enter::Appear,
+        native,
+        is_title: false,
+        varies: false,
+        video: None,
+        model: None,
+        terminal: None,
+        button: None,
+        component: None,
+        map: None,
+        id: None,
+    })
+}
+
+fn footer_element(rect: Rect, run: TextRun, align: Align) -> NativeElement {
+    let paragraphs = vec![NativeParagraph::new(vec![NativeRun::new(&run, None)], align)];
+    NativeElement { rect, content: NativeContent::Text { paragraphs, fill: None, inset: 0.0 } }
 }
 
 /// The layer of the placed tag at the top level of slide `index` whose source is `range`,
@@ -728,6 +831,18 @@ fn read_align(value: &str, what: &str, notices: &mut Vec<Notice>) -> Option<Alig
     }
 }
 
+/// How big a region's text is on this slide: as its `region.<name>` settings line's `size`
+/// says, held to the limits of text, or as the layout has it. A word that isn't a finite
+/// number is ignored.
+fn region_size(slide: &Slide, region: &RegionDef) -> f32 {
+    let size = region_line(slide, region)
+        .split_whitespace()
+        .filter_map(|pair| pair.strip_prefix("size="))
+        .filter_map(|value| value.parse::<f32>().ok().filter(|value| value.is_finite()))
+        .next_back();
+    size.map_or(region.size, limited_size)
+}
+
 /// How a region's text is aligned on this slide: as its `region.<name>` settings line's
 /// `align` says, or as the layout has it.
 fn region_align(slide: &Slide, region: &RegionDef, notices: &mut Vec<Notice>) -> Align {
@@ -996,10 +1111,10 @@ mod region_words {
     use super::*;
 
     /// Words a person might write on a region's line, with what the engine ignores.
-    const WORDS: [&str; 26] = [
+    const WORDS: [&str; 29] = [
         "x=10", "x=-5", "x=abc", "x=1e3", "x=inf", "x=", "x==5", "y=20.5", "w=500", "h=7", "rotate=3", "rotate=NaN", "click=each", "click=2",
         "click=0", "click=1000", "click=+1", "click=zz", "enter=fade", "enter=fly-up", "enter=zoom", "align=center", "align=right",
-        "align=middle", "foo=bar", "bare",
+        "align=middle", "foo=bar", "bare", "size=24", "size=abc", "size=0",
     ];
 
     proptest! {
@@ -1045,6 +1160,9 @@ mod region_words {
                 Some(other) => panic!("the engine has no alignment {other}"),
             };
             prop_assert_eq!(region_align(slide, region, &mut notices), align);
+
+            let size = value("size").map_or(region.size, |value| limited_size(value.parse::<f32>().expect("a number")));
+            prop_assert_eq!(region_size(slide, region), size);
         }
     }
 }

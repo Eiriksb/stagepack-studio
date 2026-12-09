@@ -320,6 +320,20 @@ mod probe {
         toolkit::stack(false, rows.collect())
     }
 
+    /// A round marker of 44 beside the first item.
+    #[component]
+    pub fn Numbered() -> Element {
+        row![shape(ShapeKind::Ellipse, 44.0, 44.0).fill(Color::parse("red").unwrap()), Element::Item { index: 0 }]
+    }
+
+    /// A card 500 high inside a panel 300 high.
+    #[component]
+    pub fn Cards() -> Element {
+        shape(ShapeKind::Rect, 100.0, 300.0)
+            .fill(Color::parse("red").unwrap())
+            .child(shape(ShapeKind::Rect, 100.0, 500.0).fill(Color::parse("blue").unwrap()))
+    }
+
     /// How many items it has.
     #[component]
     pub fn Counted(children: Children) -> Element {
@@ -336,6 +350,51 @@ mod probe {
     #[component]
     pub fn AllAndFirst(children: Children) -> Element {
         col![children.into(), Element::Item { index: 0 }]
+    }
+
+    /// Each item's sub-item count, joined by commas.
+    #[component]
+    pub fn SubCounted(children: Children) -> Element {
+        let counts: Vec<String> = (0..children.items().len() as u32).map(|item| children.sub_items(item).len().to_string()).collect();
+        text(counts.join(","))
+    }
+
+    /// The first item's lead, then its sub-items, last first.
+    #[component]
+    pub fn Parts(children: Children) -> Element {
+        let mut parts = vec![children.lead(0)];
+        parts.extend(children.sub_items(0).into_iter().rev());
+        toolkit::stack(false, parts)
+    }
+
+    /// Places the first item and its lead.
+    #[component]
+    pub fn ItemAndLead() -> Element {
+        col![Element::Item { index: 0 }, Element::ItemLead { index: 0 }]
+    }
+
+    /// Places the first sub-item of the first item twice.
+    #[component]
+    pub fn SubTwice() -> Element {
+        col![Element::SubItem { index: 0, sub: 0 }, Element::SubItem { index: 0, sub: 0 }]
+    }
+
+    /// Places the first item's sub-item, and the whole content.
+    #[component]
+    pub fn SubAndAll(children: Children) -> Element {
+        col![Element::SubItem { index: 0, sub: 0 }, children.into()]
+    }
+
+    /// Places the first item's lead twice.
+    #[component]
+    pub fn LeadTwice() -> Element {
+        col![Element::ItemLead { index: 0 }, Element::ItemLead { index: 0 }]
+    }
+
+    /// Places the first item, then one of its sub-items.
+    #[component]
+    pub fn ItemAndSub() -> Element {
+        col![Element::Item { index: 0 }, Element::SubItem { index: 0, sub: 0 }]
     }
 
     /// Places the tenth item, after a word.
@@ -357,9 +416,18 @@ fn probe_registry() -> Registry {
     registry.add(probe::StyledWords_component());
     registry.add(probe::Countdown_component());
     registry.add(probe::Counted_component());
+    registry.add(probe::Numbered_component());
+    registry.add(probe::Cards_component());
     registry.add(probe::FirstTwice_component());
     registry.add(probe::AllAndFirst_component());
     registry.add(probe::Tenth_component());
+    registry.add(probe::SubCounted_component());
+    registry.add(probe::Parts_component());
+    registry.add(probe::ItemAndLead_component());
+    registry.add(probe::SubTwice_component());
+    registry.add(probe::SubAndAll_component());
+    registry.add(probe::LeadTwice_component());
+    registry.add(probe::ItemAndSub_component());
     registry
 }
 
@@ -424,6 +492,24 @@ fn items_are_laid_out_where_the_component_places_them() {
 }
 
 #[test]
+fn a_sized_shape_keeps_its_width_beside_long_text() {
+    let words = vec!["word"; 200].join(" ");
+    let src = format!("<Box x=\"0\" y=\"0\" w=\"600\">\n\n<Numbered>\n\n- {words}\n\n</Numbered>\n\n</Box>\n");
+    let (slide, _) = lay_out_with(&src, &[], &probe_registry());
+    let (left, top, right, bottom) = bounds(fills(slide.layers.last().unwrap())[0]);
+    assert!((right - left - 44.0).abs() < 0.5, "width {}", right - left);
+    assert!((bottom - top - 44.0).abs() < 0.5, "height {}", bottom - top);
+}
+
+#[test]
+fn a_sized_shape_with_a_height_still_shrinks_in_a_short_column() {
+    let (slide, _) = lay_out_with("<Cards />\n", &[], &probe_registry());
+    let shapes = fills(slide.layers.last().unwrap());
+    let (_, top, _, bottom) = bounds(shapes[shapes.len() - 1]);
+    assert!(bottom - top <= 300.5, "the card runs {} high in a 300 panel", bottom - top);
+}
+
+#[test]
 fn items_follow_the_rule() {
     let count = |src: &str| text_of(lay_out_with(src, &[], &probe_registry()).0.layers.last().unwrap());
     assert_eq!(count("<Counted />\n"), "0");
@@ -456,6 +542,38 @@ fn placing_an_item_twice_or_with_children_is_a_problem() {
     let (slide, _) = lay_out_with("<Tenth>\n\n- one\n- two\n- three\n\n</Tenth>\n", &[], &probe_registry());
     assert_eq!(lines_of(slide.layers.last().unwrap()), ["before"]);
     assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn sub_items_follow_the_rule() {
+    let count = |src: &str| text_of(lay_out_with(src, &[], &probe_registry()).0.layers.last().unwrap());
+    assert_eq!(count("<SubCounted>\n\n- **A**\n  - one\n  - two\n- B\n\n</SubCounted>\n"), "2,0");
+    // The list isn't the item's last block.
+    assert_eq!(count("<SubCounted>\n\n- A\n\n  - one\n\n  after\n\n</SubCounted>\n"), "0");
+}
+
+#[test]
+fn a_lead_and_its_sub_items_are_placed() {
+    let (slide, _) = lay_out_with("<Parts>\n\n- A\n  - one\n  - two\n- B\n\n</Parts>\n", &[], &probe_registry());
+    assert_eq!(lines_of(slide.layers.last().unwrap()), ["A", "two", "one"]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_lead_with_no_list_is_the_whole_item() {
+    let (slide, _) = lay_out_with("<Parts>\n\n- A\n\n  after\n\n</Parts>\n", &[], &probe_registry());
+    let lines = lines_of(slide.layers.last().unwrap());
+    assert!(lines.contains(&"A".to_string()) && lines.contains(&"after".to_string()), "{lines:?}");
+}
+
+#[test]
+fn placing_an_item_and_its_part_is_a_problem() {
+    for tag in ["ItemAndLead", "SubTwice", "LeadTwice", "ItemAndSub"] {
+        let (slide, _) = lay_out_with(&format!("<{tag}>\n\n- A\n  - one\n- B\n\n</{tag}>\n"), &[], &probe_registry());
+        assert!(notice_about(&slide, PLACED_TWICE), "{tag}: {:?}", slide.notices);
+    }
+    let (slide, _) = lay_out_with("<SubAndAll>\n\n- A\n  - one\n- B\n\n</SubAndAll>\n", &[], &probe_registry());
+    assert!(notice_about(&slide, PLACED_TWICE), "{:?}", slide.notices);
 }
 
 #[test]
@@ -1236,6 +1354,7 @@ fn described(layer: &LayerSpec) -> String {
     for item in layer.items.iter() {
         out += &match item {
             DisplayItem::Fill { path, color } => format!("fill {color:?} {:?}\n", path.segments().collect::<Vec<_>>()),
+            DisplayItem::Fade { path, from, to, start, end } => format!("fade {from:?} {to:?} {start:?} {end:?} {:?}\n", path.segments().collect::<Vec<_>>()),
             DisplayItem::Stroke { path, color, width } => format!("stroke {color:?} {width} {:?}\n", path.segments().collect::<Vec<_>>()),
             DisplayItem::Text { x, y, .. } => format!("text at {x} {y}\n"),
             DisplayItem::Picture { rect, .. } => format!("picture {rect:?}\n"),

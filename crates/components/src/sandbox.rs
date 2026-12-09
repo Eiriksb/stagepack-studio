@@ -401,6 +401,17 @@ struct Measure {
     children: bool,
     /// The items of the tag's content that have been placed.
     items: BTreeSet<u32>,
+    /// The items whose lead has been placed.
+    leads: BTreeSet<u32>,
+    /// The sub-items placed, as (item, sub-item).
+    subs: BTreeSet<(u32, u32)>,
+}
+
+impl Measure {
+    /// Whether any of the content has been placed.
+    fn any_placed(&self) -> bool {
+        !self.items.is_empty() || !self.leads.is_empty() || !self.subs.is_empty()
+    }
 }
 
 impl Measure {
@@ -422,13 +433,29 @@ impl Measure {
             Element::Path { data, .. } => self.text(data),
             // The content as a whole, and each item of it, is placed once, and never both: as the
             // engine holds a built-in to.
-            Element::Children if self.children || !self.items.is_empty() => Err(placed_twice()),
+            Element::Children if self.children || self.any_placed() => Err(placed_twice()),
             Element::Children => {
                 self.children = true;
                 Ok(())
             }
-            Element::Item { index } if self.children || !self.items.insert(*index) => Err(placed_twice()),
-            Element::Item { .. } => Ok(()),
+            Element::Item { index }
+                if self.children
+                    || self.items.contains(index)
+                    || self.leads.contains(index)
+                    || self.subs.iter().any(|(item, _)| item == index) =>
+            {
+                Err(placed_twice())
+            }
+            Element::Item { index } => {
+                self.items.insert(*index);
+                Ok(())
+            }
+            Element::ItemLead { index } if self.children || self.items.contains(index) || !self.leads.insert(*index) => Err(placed_twice()),
+            Element::ItemLead { .. } => Ok(()),
+            Element::SubItem { index, sub } if self.children || self.items.contains(index) || !self.subs.insert((*index, *sub)) => {
+                Err(placed_twice())
+            }
+            Element::SubItem { .. } => Ok(()),
             Element::Styled { child, .. } | Element::OnBaseline { child } => self.element(child, depth + 1),
             Element::Stack { children, .. } => children.iter().try_for_each(|child| self.element(child, depth + 1)),
             Element::Shape { child: Some(child), .. } => self.element(child, depth + 1),

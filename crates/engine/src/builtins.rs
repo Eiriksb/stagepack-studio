@@ -14,12 +14,13 @@ mod boxed {
     use toolkit::prelude::*;
 
     #[component]
-    pub fn Box(fill: Option<String>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, children: Children, ctx: &Ctx) -> Element {
+    pub fn Box(fill: Option<String>, fill_to: Option<String>, fill_direction: Option<FadeDirection>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, children: Children, ctx: &Ctx) -> Element {
         let padding = padding.unwrap_or(if fill.is_some() || outline.is_some() { super::DEFAULT_BOX_PADDING } else { 0.0 });
         let kind = if radius > 0.0 { ShapeKind::Rounded } else { ShapeKind::Rect };
         // In a stack, so that they start at the corner as in a text box. A shape centres anything else.
         let (fill, outline) = (super::colour(fill, ctx), super::colour(outline, ctx));
-        super::shape_element(kind, fill, outline, outline_width, radius, padding, col![children.into()])
+        let fade = super::fade(fill, fill_to, fill_direction, ctx);
+        super::shape_element(kind, fill, fade, outline, outline_width, radius, padding, col![children.into()])
     }
 }
 
@@ -29,10 +30,18 @@ fn colour(value: Option<String>, ctx: &Ctx) -> Option<Color> {
     value.as_deref().and_then(|value| crate::resolve_colour(value, ctx.theme()))
 }
 
+/// The fade a `fill-to` asks for, when there is a fill for it to start from.
+fn fade(fill: Option<Color>, fill_to: Option<String>, direction: Option<FadeDirection>, ctx: &Ctx) -> Option<Fade> {
+    fill?;
+    colour(fill_to, ctx).map(|to| Fade { to, direction: direction.unwrap_or_default() })
+}
+
 /// A shape that takes its size from the box it's placed in.
+#[allow(clippy::too_many_arguments)]
 fn shape_element(
     kind: ShapeKind,
     fill: Option<Color>,
+    fade: Option<Fade>,
     outline: Option<Color>,
     outline_width: f32,
     radius: f32,
@@ -49,6 +58,7 @@ fn shape_element(
         radius,
         padding,
         padding_x: None,
+        fade,
         child: Some(Box::new(child)),
     }
 }
@@ -65,7 +75,7 @@ enum Kind {
 }
 
 #[component]
-fn Shape(kind: Kind, fill: Option<String>, outline: Option<String>, outline_width: f32, children: Children, ctx: &Ctx) -> Element {
+fn Shape(kind: Kind, fill: Option<String>, fill_to: Option<String>, fill_direction: Option<FadeDirection>, outline: Option<String>, outline_width: f32, children: Children, ctx: &Ctx) -> Element {
     let kind = match kind {
         Kind::Rect => ShapeKind::Rect,
         Kind::Rounded => ShapeKind::Rounded,
@@ -74,7 +84,9 @@ fn Shape(kind: Kind, fill: Option<String>, outline: Option<String>, outline_widt
         Kind::Arrow => ShapeKind::Arrow,
         Kind::Callout => ShapeKind::Callout,
     };
-    shape_element(kind, colour(fill, ctx), colour(outline, ctx), outline_width, 0.0, 0.0, children.into())
+    let fill = colour(fill, ctx);
+    let fade = fade(fill, fill_to, fill_direction, ctx);
+    shape_element(kind, fill, fade, colour(outline, ctx), outline_width, 0.0, 0.0, children.into())
 }
 
 #[component]

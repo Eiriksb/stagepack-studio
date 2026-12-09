@@ -41,6 +41,11 @@ pub struct Look {
     pub kind: Kind,
     /// As `#rrggbb`.
     pub fill: Option<String>,
+    /// What the fill fades to, as a colour, and the way it runs, as a side of the box in CSS's
+    /// `to right`.
+    pub fade: Option<(String, &'static str)>,
+    /// What the fade's gradient is called, unique in the talk.
+    pub fade_id: String,
     pub outline: Option<String>,
     /// As given, with 1 for an outline that gives none.
     pub outline_width: f32,
@@ -59,8 +64,25 @@ pub fn svg(look: &Look, w: f32, h: f32, id: &str) -> String {
     format!("{open}{}</svg>", drawing(look, w, h, id))
 }
 
+/// The `<defs>` of a fade, which the shape's fill refers to by `id`.
+fn fade_defs(look: &Look) -> Option<String> {
+    let (from, (to, side)) = look.fill.as_deref().zip(look.fade.as_ref())?;
+    let (x1, y1, x2, y2) = match *side {
+        "left" => (1, 0, 0, 0),
+        "bottom" => (0, 0, 0, 1),
+        "top" => (0, 1, 0, 0),
+        _ => (0, 0, 1, 0),
+    };
+    Some(format!(
+        "<defs><linearGradient id=\"{}\" x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\"><stop offset=\"0\" stop-color=\"{from}\"/><stop offset=\"1\" stop-color=\"{to}\"/></linearGradient></defs>",
+        look.fade_id
+    ))
+}
+
 fn paint(look: &Look) -> String {
-    let fill = look.fill.as_deref().unwrap_or("none");
+    let faded = look.fill.is_some() && look.fade.is_some();
+    let fill = if faded { format!("url(#{})", look.fade_id) } else { look.fill.clone().unwrap_or_else(|| "none".to_string()) };
+    let fill = fill.as_str();
     let width = look.outline_width.clamp(0.0, MAX_LINE_WIDTH);
     match look.outline.as_deref().filter(|_| width > 0.0) {
         Some(outline) => format!("fill=\"{fill}\" stroke=\"{outline}\" stroke-width=\"{}\"", px(width)),
@@ -76,12 +98,14 @@ fn drawing(look: &Look, w: f32, h: f32, id: &str) -> String {
         return String::new();
     }
     let paint = paint(look);
-    match look.kind {
+    let defs = fade_defs(look).unwrap_or_default();
+    let shape = match look.kind {
         Kind::Rounded => format!("<path d=\"{}\" {paint}/>", rounded_path(w, h, false)),
         Kind::Ellipse => format!("<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" {paint}/>", px(w / 2.0), px(h / 2.0), px(w / 2.0), px(h / 2.0)),
         Kind::Callout => format!("<path d=\"{}\" {paint}/>", rounded_path(w, h, true)),
         _ => format!("<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" {paint}/>", px(w), px(h)),
-    }
+    };
+    format!("{defs}{shape}")
 }
 
 /// A rectangle with corners curved as the engine's `rounded_rect` curves them, and for a

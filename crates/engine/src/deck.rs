@@ -168,11 +168,18 @@ fn drawing_fingerprint(spec: &LayerSpec, version: Option<&crate::pictures::FileV
                 let b = path.bounds();
                 (0u8, [b.left(), b.top(), b.right(), b.bottom()].map(f32::to_bits)).hash(&mut hasher);
             }
+            DisplayItem::Fade { path, start, end, .. } => {
+                let b = path.bounds();
+                (4u8, [b.left(), b.top(), b.right(), b.bottom(), start.0, start.1, end.0, end.1].map(f32::to_bits)).hash(&mut hasher);
+            }
             DisplayItem::Text { text, x, y } => {
                 (1u8, [*x, *y, text.width, text.height].map(f32::to_bits)).hash(&mut hasher);
                 // Where each line starts, which aligning the text moves and nothing above sees.
                 for line in text.buffer.layout_runs() {
                     line.glyphs.first().map(|glyph| glyph.x.to_bits()).hash(&mut hasher);
+                    // And the words, which a layer with no source text of its own, the footer, is
+                    // told apart by: "1 / 2" and "1 / 3" are as wide as each other.
+                    line.text.hash(&mut hasher);
                 }
             }
             // Which still, for a map's: one drawn again, as when tiles of its background have come,
@@ -233,6 +240,9 @@ impl Drawn {
 
 struct SlideState {
     text: String,
+    /// What the slide's footer says, which no slide's own text holds: the number moves as
+    /// slides come and go.
+    footer: Footer,
     /// The slide laid out at `Moment::START`.
     laid: Option<Laid>,
     /// The slide laid out at the one other moment it was last asked for, which differs from the start.
@@ -422,9 +432,16 @@ fn theme_key(talk: &Talk) -> String {
     format!("{:?}", talk_theme(talk))
 }
 
+/// What a slide's footer says: the talk's name and the page, if it has a footer.
+type Footer = Option<(String, Option<String>)>;
+
+fn footers_of(talk: &Talk) -> Vec<Footer> {
+    (0..talk.slides.len()).map(|index| crate::slide::footer_words(talk, index)).collect()
+}
+
 /// All but the hidden slides of `talk`, or all of them if every slide is hidden, so that a
 /// show is never empty.
-fn shown_slides_of(talk: &Talk) -> Vec<usize> {
+pub(crate) fn shown_slides_of(talk: &Talk) -> Vec<usize> {
     let shown: Vec<usize> = (0..talk.slides.len()).filter(|&index| !is_hidden(&talk.slides[index])).collect();
     if shown.is_empty() { (0..talk.slides.len()).collect() } else { shown }
 }
@@ -457,9 +474,11 @@ impl Deck {
         let components = TalkComponents::scan_for(files.clone(), &registry);
         let slides: Vec<SlideState> = slide_texts(&talk)
             .into_iter()
+            .zip(footers_of(&talk))
             .zip(1..)
-            .map(|(text, version)| SlideState {
+            .map(|((text, footer), version)| SlideState {
                 text,
+                footer,
                 laid: None,
                 at_moment: None,
                 placed: None,
@@ -531,8 +550,9 @@ impl Deck {
             && settings_pairs(self.talk.slides.first().and_then(|s| s.settings.as_ref()))
                 == settings_pairs(talk.slides.first().and_then(|s| s.settings.as_ref()));
         let texts = slide_texts(&talk);
+        let footers = footers_of(&talk);
         let changed: Vec<usize> = (0..texts.len())
-            .filter(|&index| !same_look || self.slides.get(index).is_none_or(|old| old.text != texts[index]))
+            .filter(|&index| !same_look || self.slides.get(index).is_none_or(|old| old.text != texts[index] || old.footer != footers[index]))
             .collect();
         let old_starts: Vec<usize> = self.talk.slides.iter().map(|slide| slide.range.start).collect();
         let (old_count, new_count) = (self.slides.len(), texts.len());
@@ -540,14 +560,15 @@ impl Deck {
         let from_end = match matching {
             Matching::FromBothEnds if same_look => {
                 let most = old_count.min(new_count);
-                let from_start = (0..most).take_while(|&index| self.slides[index].text == texts[index]).count();
-                (0..most - from_start).take_while(|&back| self.slides[old_count - 1 - back].text == texts[new_count - 1 - back]).count()
+                let same = |old: usize, new: usize| self.slides[old].text == texts[new] && self.slides[old].footer == footers[new];
+                let from_start = (0..most).take_while(|&index| same(index, index)).count();
+                (0..most - from_start).take_while(|&back| same(old_count - 1 - back, new_count - 1 - back)).count()
             }
             _ => 0,
         };
         let mut old: Vec<Option<SlideState>> = std::mem::take(&mut self.slides).into_iter().map(Some).collect();
         let mut slides = Vec::with_capacity(new_count);
-        for (index, text) in texts.into_iter().enumerate() {
+        for (index, (text, footer)) in texts.into_iter().zip(footers).enumerate() {
             let came_from = if index >= new_count - from_end {
                 Some(index + old_count - new_count)
             } else {
@@ -556,7 +577,7 @@ impl Deck {
             let previous = came_from.and_then(|from| Some((from, old[from].take()?)));
             let start = talk.slides[index].range.start;
             match previous {
-                Some((from, mut previous)) if same_look && previous.text == text => {
+                Some((from, mut previous)) if same_look && previous.text == text && previous.footer == footer => {
                     previous.moved(old_starts[from], start);
                     slides.push(previous);
                 }
@@ -569,7 +590,7 @@ impl Deck {
                     }
                     self.versions_made += 1;
                     let version = self.versions_made;
-                    slides.push(SlideState { text, laid: None, at_moment: None, placed: None, drawn, thumbnail: None, last_used, thumbnail_used, version });
+                    slides.push(SlideState { text, footer, laid: None, at_moment: None, placed: None, drawn, thumbnail: None, last_used, thumbnail_used, version });
                 }
             }
         }
@@ -1616,8 +1637,10 @@ impl Deck {
         let mut ordered = Vec::with_capacity(laid.specs.len());
         let aside = self.pictures.makes_aside();
         let mut wanted = false;
-        for (spec, key) in laid.specs.iter().zip(&laid.keys) {
-            let layer = if spec.source.is_some() {
+        for (at, (spec, key)) in laid.specs.iter().zip(&laid.keys).enumerate() {
+            // The background, the first layer, is the one with no text of the talk's and is shared;
+            // the footer has none either, but is its own.
+            let layer = if spec.source.is_some() || at > 0 {
                 match by_key.get(key).or_else(|| drawn.by_key.get(key)).cloned() {
                     Some(layer) => {
                         by_key.insert(key.clone(), layer.clone());
@@ -1927,8 +1950,8 @@ impl Deck {
         let mut by_key = HashMap::new();
         let mut ordered = Vec::with_capacity(placed.specs.len());
         let (aside, mut wanted) = (self.pictures.makes_aside(), false);
-        for (spec, key) in placed.specs.iter().zip(&placed.keys) {
-            let layer = if spec.source.is_none() {
+        for (at, (spec, key)) in placed.specs.iter().zip(&placed.keys).enumerate() {
+            let layer = if spec.source.is_none() && at == 0 {
                 self.backgrounds
                     .entry((self.theme.clone(), scale.to_bits()))
                     .or_insert_with(|| Arc::new(render_layer(spec, scale, &mut self.fonts)))

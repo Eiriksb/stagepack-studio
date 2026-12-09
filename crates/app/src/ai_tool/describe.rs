@@ -73,11 +73,12 @@ fn talk_setting(name: &str) -> SettingInfo {
     let meaning = match name {
         "title" => "The talk's name, set in the first slide's settings.",
         "color.background" => "The colour behind every slide, as `#rrggbb`, set in the first slide's settings.",
-        "color.text" => "The colour of text, as `#rrggbb`, set in the first slide's settings.",
-        "color.accent" => "The colour charts and other accents use, as `#rrggbb`, set in the first slide's settings.",
+        "color.text" => "The colour of text, as `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings.",
+        "color.accent" => "The colour charts and other accents use, as `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings.",
         "font" => "The name of the font text is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
         "font.mono" => "The name of the font code is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
-        "color.NAME" => "A colour of your own, as #rrggbb, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
+        "footer" => "Words at the foot of every slide, at the left, with the slide's number over the shown slides, as `2 / 5`, at the right; set in the first slide's settings. A slide leaves it out with `footer.hidden: true`.",
+        "color.NAME" => "A colour of your own, as #rrggbb, or #rrggbbaa to see through it, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
         _ => "A setting of the whole talk, set in the first slide's settings.",
     };
     setting(name, meaning, None)
@@ -89,9 +90,10 @@ fn slide_settings() -> Vec<SettingInfo> {
         setting("layout", &format!("Which layout the slide has; `{DEFAULT_LAYOUT}` when it names none."), Some(&names)),
         setting("transition", "How the slide arrives when presenting.", Some(&["none", "fade", "push"])),
         setting("hidden", "`true` leaves the slide out of the show and the exports; it stays in the text.", Some(&["true"])),
+        setting("footer.hidden", "`true` leaves the talk's footer off this slide.", Some(&["true"])),
         setting(
             "region.NAME",
-            "Places the text of the region called NAME by the words `x=`, `y=`, `w=`, `h=`, `rotate=`, `click=`, `enter=` and `align=`, as a placed thing's settings do.",
+            "Places the text of the region called NAME by the words `x=`, `y=`, `w=`, `h=`, `rotate=`, `click=`, `enter=`, `align=` and `size=` (the text size of everything in the region, tables included), as a placed thing's settings do.",
             None,
         ),
     ]

@@ -234,6 +234,17 @@ impl AskedStyle {
 struct ContentPlaced {
     all: bool,
     items: HashSet<u32>,
+    /// The items whose lead is placed.
+    leads: HashSet<u32>,
+    /// The sub-items placed, as (item, sub-item).
+    subs: HashSet<(u32, u32)>,
+}
+
+impl ContentPlaced {
+    /// Whether any of item `index` is placed, whole or in part.
+    fn any_of(&self, index: u32) -> bool {
+        self.items.contains(&index) || self.leads.contains(&index) || self.subs.iter().any(|(item, _)| *item == index)
+    }
 }
 
 /// The size and weight text takes before its spans have their say.
@@ -559,7 +570,7 @@ impl<'a, 'env> Flow<'a, 'env> {
     /// Whether the tag being laid out can place all its content, which it can if none of it is
     /// placed yet. It's placed from now on.
     pub(crate) fn place_children(&mut self) -> bool {
-        let free = !self.placed.all && self.placed.items.is_empty();
+        let free = !self.placed.all && self.placed.items.is_empty() && self.placed.leads.is_empty() && self.placed.subs.is_empty();
         self.placed.all = true;
         free
     }
@@ -567,7 +578,26 @@ impl<'a, 'env> Flow<'a, 'env> {
     /// Whether the tag being laid out can place item `index` of its content, which it can if
     /// neither that item nor the whole content is placed yet. It's placed from now on.
     pub(crate) fn place_item(&mut self, index: u32) -> bool {
-        self.placed.items.insert(index) && !self.placed.all
+        let free = !self.placed.all && !self.placed.any_of(index);
+        self.placed.items.insert(index);
+        free
+    }
+
+    /// Whether the tag being laid out can place the lead of item `index`, which it can if neither
+    /// the lead, nor the item, nor the whole content is placed yet. It's placed from now on.
+    pub(crate) fn place_lead(&mut self, index: u32) -> bool {
+        let free = !self.placed.all && !self.placed.items.contains(&index) && !self.placed.leads.contains(&index);
+        self.placed.leads.insert(index);
+        free
+    }
+
+    /// Whether the tag being laid out can place sub-item `sub` of item `index`, which it can if
+    /// neither that sub-item, nor the item, nor the whole content is placed yet. It's placed from
+    /// now on.
+    pub(crate) fn place_sub_item(&mut self, index: u32, sub: u32) -> bool {
+        let free = !self.placed.all && !self.placed.items.contains(&index) && !self.placed.subs.contains(&(index, sub));
+        self.placed.subs.insert((index, sub));
+        free
     }
 
     /// Says `text` to the user, once however often it comes up.
@@ -592,9 +622,9 @@ impl<'a, 'env> Flow<'a, 'env> {
             return self.region_look();
         }
         let size = match level {
-            1 => 64.0,
-            2 => 48.0,
-            3 => 40.0,
+            1 => 64.0 * self.region.scale,
+            2 => 48.0 * self.region.scale,
+            3 => 40.0 * self.region.scale,
             _ => self.region.size,
         };
         TextLook { size, bold: true }
@@ -1282,6 +1312,9 @@ fn moved_item(item: &DisplayItem, dx: f32, dy: f32) -> Option<DisplayItem> {
     let along = tiny_skia::Transform::from_translate(dx, dy);
     Some(match item {
         DisplayItem::Fill { path, color } => DisplayItem::Fill { path: path.clone().transform(along)?, color: *color },
+        DisplayItem::Fade { path, from, to, start, end } => {
+            DisplayItem::Fade { path: path.clone().transform(along)?, from: *from, to: *to, start: (start.0 + dx, start.1 + dy), end: (end.0 + dx, end.1 + dy) }
+        }
         DisplayItem::Stroke { path, color, width } => DisplayItem::Stroke { path: path.clone().transform(along)?, color: *color, width: *width },
         DisplayItem::Text { text, x, y } => DisplayItem::Text { text: text.clone(), x: x + dx, y: y + dy },
         DisplayItem::Picture { pixmap, src, rect } => DisplayItem::Picture { pixmap: pixmap.clone(), src: src.clone(), rect: Rect { x: rect.x + dx, y: rect.y + dy, ..*rect } },

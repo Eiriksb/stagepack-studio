@@ -13,16 +13,20 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         "Shape",
         &[
             ("kind", "Shape", "Which shape to draw."),
-            ("fill", "Fill", "The colour inside the shape, as `#rrggbb`."),
-            ("outline", "Outline", "The colour of the line round the shape, as `#rrggbb`."),
+            ("fill", "Fill", "The colour inside the shape, as `#rrggbb`, or `#rrggbbaa` to see through it."),
+            ("fill-to", "Fade to", "A second colour the fill fades to, as `#rrggbb`, or `#rrggbbaa` to see through it. It needs a fill to start from."),
+            ("fill-direction", "Fade direction", "Which way the fade runs: right, left, down or up."),
+            ("outline", "Outline", "The colour of the line round the shape, as `#rrggbb`, or `#rrggbbaa` to see through it."),
             ("outline-width", "Outline width", "How thick the outline is, in slide units."),
         ],
     ),
     (
         "Box",
         &[
-            ("fill", "Fill", "The colour inside the box, as `#rrggbb`."),
-            ("outline", "Outline", "The colour of the line round the box, as `#rrggbb`."),
+            ("fill", "Fill", "The colour inside the box, as `#rrggbb`, or `#rrggbbaa` to see through it."),
+            ("fill-to", "Fade to", "A second colour the fill fades to, as `#rrggbb`, or `#rrggbbaa` to see through it. It needs a fill to start from."),
+            ("fill-direction", "Fade direction", "Which way the fade runs: right, left, down or up."),
+            ("outline", "Outline", "The colour of the line round the box, as `#rrggbb`, or `#rrggbbaa` to see through it."),
             ("outline-width", "Outline width", "How thick the outline is, in slide units."),
             ("radius", "Corner radius", "How round the box's corners are, in slide units."),
             ("padding", "Padding", "How much room is left between the box's edge and what is inside it, in slide units."),
@@ -33,7 +37,7 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
         &[
             ("name", "Icon", "The name of the icon to draw."),
             ("size", "Size", "How big the icon is, in slide units."),
-            ("color", "Colour", "The icon's colour, as `#rrggbb`."),
+            ("color", "Colour", "The icon's colour, as `#rrggbb`, or `#rrggbbaa` to see through it."),
         ],
     ),
     ("Picture", &[("src", "Picture", "The picture to show, a picture file in the talk, such as `assets/logo.png`.")]),
@@ -52,7 +56,7 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
             ("basemap", "Background map", "The background map drawn under the data: `streets`, `light`, `dark` or `none`."),
             ("online", "Load online", "Lets the map load its background map from OpenFreeMap while it's on screen, once you've said yes for this talk. Off unless it's `true`."),
             ("fill", "Fill", "The colour inside every layer's shapes, as `#rrggbb`. A layer's `.style.json` can give its own."),
-            ("line", "Line", "The colour of every layer's lines and outlines, as `#rrggbb`."),
+            ("line", "Line", "The colour of every layer's lines and outlines, as `#rrggbb`, or `#rrggbbaa` to see through it."),
             ("width", "Line width", "How thick lines are, in slide units, from 0.5 to 24. It is 3 if left out."),
             ("point-size", "Point size", "How wide each point is, in slide units, from 2 to 64. It is 10 if left out."),
             ("label", "Label field", "The field whose value is written by each feature. There are no labels if left out."),
@@ -137,7 +141,7 @@ const FLAGS: [(&str, &str); 1] = [("Model", "turn")];
 
 /// The built-ins' arguments that are colours, though they take them as text, so that one the
 /// toolkit can't read is no colour rather than black: `(tag, argument)`.
-const COLOURS: [(&str, &str); 7] = [("Shape", "fill"), ("Shape", "outline"), ("Box", "fill"), ("Box", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line")];
+const COLOURS: [(&str, &str); 9] = [("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line")];
 
 /// What a choice of a built-in is called where its own name won't do: `(tag, argument, value,
 /// label)`.

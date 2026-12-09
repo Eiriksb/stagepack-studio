@@ -254,7 +254,7 @@ fn a_shape_shows_its_fields_with_its_values(cx: &mut TestAppContext) {
     select(&typing, cx, ELLIPSE);
     assert_eq!(
         labels(&typing, cx),
-        ["Shape", "Fill", "Outline", "Outline width", "Left", "Top", "Width", "Height", "Turn"]
+        ["Shape", "Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Left", "Top", "Width", "Height", "Turn"]
     );
     for (name, value) in [
         ("kind", "Ellipse"),
@@ -290,7 +290,7 @@ fn a_shape_shows_its_fields_with_its_values(cx: &mut TestAppContext) {
     select(&typing, cx, "<Box");
     assert_eq!(
         labels(&typing, cx),
-        ["Fill", "Outline", "Outline width", "Corner radius", "Padding", "Left", "Top", "Width", "Height", "Turn"]
+        ["Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Corner radius", "Padding", "Left", "Top", "Width", "Height", "Turn"]
     );
     assert_eq!(shown(&typing, cx, "radius").as_deref(), Some("32"));
     assert_eq!(label_of(&typing, cx, INSPECTOR_HEADING_ID).as_deref(), Some("Text box"));
@@ -355,6 +355,9 @@ fn emptying_an_optional_field_removes_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_number_out_of_range_is_held_to_the_range(cx: &mut TestAppContext) {
     let typing = open(cx, SHOWCASE);
+    // Tall enough for every field of a shape, which the fade's two make longer.
+    cx.simulate_window_resize(typing.handle, gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(1200.)));
+    typing.settle(cx);
     go_to(&typing, cx, THINGS);
     select(&typing, cx, ELLIPSE);
     enter(&typing, cx, "x", "9000");
@@ -1090,4 +1093,24 @@ fn a_named_swatch_writes_its_name(cx: &mut TestAppContext) {
     assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"#112233\""));
     slide(&typing, cx, 0x0000ff);
     assert_eq!(typing.source(cx), source.replace("fill=\"#ff0000\"", "fill=\"#0000ff\""));
+}
+
+#[gpui_kit::test]
+fn editing_the_outline_keeps_a_see_through_fill(cx: &mut TestAppContext) {
+    let source = "# Glass\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#0e1114cc\" outline=\"#000000\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Box");
+    pick(&typing, cx, "outline", rgb(0x0000ff).into());
+    assert_eq!(typing.source(cx), source.replace("outline=\"#000000\"", "outline=\"#0000ff\""));
+}
+
+#[gpui_kit::test]
+fn the_picker_shows_a_see_through_fill_and_leaves_it_alone(cx: &mut TestAppContext) {
+    let source = "# Glass\n\n<Box x=\"100\" y=\"100\" w=\"400\" h=\"300\" fill=\"#0e1114cc\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Box");
+    let fill = picker(&typing, cx, "fill");
+    let shown = cx.read(|cx| fill.read(cx).value());
+    assert_eq!(shown, Some(rgb(0x0e1114).into()));
+    assert_eq!(typing.source(cx), source, "showing it writes nothing");
 }

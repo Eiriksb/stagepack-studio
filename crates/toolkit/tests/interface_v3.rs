@@ -8,7 +8,7 @@ const THEME: &str = r#"{"background":{"r":255,"g":255,"b":255,"a":255},"text":{"
 
 #[test]
 fn a_version_3_answer_reads_back() {
-    assert_eq!(ABI_VERSION, 3);
+    assert_eq!(ABI_VERSION, 4);
     let output = r#"{"element":{"Stack":{"horizontal":false,"gap":0.0,"children":[{"Styled":{"style":{"size":20.0,"weight":600,"bold":false,"caps":true,"spacing":0.16,"color":null},"child":"Children"}},{"Item":{"index":2}},{"Text":{"text":"Hi","size":null,"bold":false,"color":null,"weight":700,"caps":true,"spacing":-0.1}}]}},"steps":0,"stepped":false,"animated":false}"#;
     let style = TextStyle { size: Some(20.0), weight: Some(600), caps: true, spacing: Some(0.16), ..TextStyle::default() };
     let element = Element::Stack {

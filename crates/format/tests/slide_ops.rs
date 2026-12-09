@@ -853,3 +853,12 @@ fn a_copied_first_slide_leaves_the_talks_settings_out() {
     assert_eq!(slide_text_for_copy(&parse_talk(COPY_FROM[2]), 0), "\n# Alone\n");
     assert_eq!(slide_text_for_copy(&talk, 9), "");
 }
+
+#[test]
+fn the_footer_is_a_talk_setting_and_moves_with_the_first_slide() {
+    assert!(is_talk_setting("footer") && TALK_SETTINGS.contains(&"footer"));
+    assert!(!is_talk_setting("footer.hidden"));
+    let src = "---\nfooter: Example talk\nlayout: title\n---\n# A\n---\n# B\n";
+    let change = move_slide(&parse_talk(src), 0, 1);
+    assert_eq!(applied(src, &change), "---\nfooter: Example talk\n---\n# B\n---\nlayout: title\n---\n# A\n");
+}

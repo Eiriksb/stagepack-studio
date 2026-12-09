@@ -330,7 +330,7 @@ fn all_on_one_line_and_within(items: &[DisplayItem], rect: Rect) -> Result<(), S
                     return Err(format!("text at {x}, {y}, {} high, outside {rect:?}", text.height));
                 }
             }
-            DisplayItem::Fill { path, .. } | DisplayItem::Stroke { path, .. } => {
+            DisplayItem::Fill { path, .. } | DisplayItem::Fade { path, .. } | DisplayItem::Stroke { path, .. } => {
                 let b = path.bounds();
                 if !within(b.left(), b.top(), b.right(), b.bottom()) {
                     return Err(format!("{b:?} outside {rect:?}"));

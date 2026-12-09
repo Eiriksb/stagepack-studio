@@ -9,7 +9,7 @@ use taffy::prelude::{
     AlignItems, AlignSelf, Dimension, FlexDirection, JustifyContent, NodeId, Position, Size, Style, auto, length, percent,
 };
 use tiny_skia::{Path, PathBuilder};
-use toolkit::{Color, Ctx, CtxData, Element, Placed, Props, RenderInput, ShapeKind, TextAlign, Theme};
+use toolkit::{Color, Ctx, CtxData, Element, Fade, FadeDirection, Placed, Props, RenderInput, ShapeKind, TextAlign, Theme};
 
 use crate::flow::{Content, Drawing, Flow, MAX_NOTICE_CHARS, PlainText, TEXT_TAG, column, rounded_rect, rounded_rect_with};
 use slides_components::shortened;
@@ -51,6 +51,26 @@ pub(crate) fn tag_items(children: &[Block]) -> Vec<&[Block]> {
         [Block::List { items, .. }] => items.iter().map(Vec::as_slice).collect(),
         _ => vec![children],
     }
+}
+
+/// Item `blocks`, split as a component places it: its lead, which is the blocks before its list,
+/// and the items of that list. The list counts only when it is the item's last block; an item
+/// with no such list is all lead, and has no sub-items.
+pub(crate) fn item_parts(blocks: &[Block]) -> (&[Block], Vec<&[Block]>) {
+    match blocks.iter().position(|block| matches!(block, Block::List { .. })) {
+        Some(at) if at + 1 == blocks.len() => {
+            let Block::List { items, .. } = &blocks[at] else { unreachable!("it was found to be a list") };
+            (&blocks[..at], items.iter().map(Vec::as_slice).collect())
+        }
+        _ => (blocks, Vec::new()),
+    }
+}
+
+/// How many items the list of each item of `children` has.
+fn sub_item_counts(children: &[Block]) -> Vec<u32> {
+    let counts: Vec<u32> = tag_items(children).iter().map(|item| u32::try_from(item_parts(item).1.len()).unwrap_or(u32::MAX)).collect();
+    // Left out when none has a list, as the interface leaves out what holds its default.
+    if counts.iter().all(|&count| count == 0) { Vec::new() } else { counts }
 }
 
 /// The tag of a 3D model on a slide.
@@ -95,6 +115,7 @@ const ARROW_HEAD_PER_LINE_WIDTH: f32 = 6.0;
 pub(crate) struct ShapeLook {
     kind: ShapeKind,
     fill: Option<Color>,
+    fade: Option<Fade>,
     outline: Option<Color>,
     outline_width: f32,
     radius: f32,
@@ -117,7 +138,7 @@ impl ShapeLook {
             (self.fill, self.outline.filter(|_| self.outline_width > 0.0), self.outline_width)
         };
         let radius = if matches!(self.kind, ShapeKind::Rounded | ShapeKind::Callout) { self.drawn_radius() } else { 0.0 };
-        NativeContent::Shape { kind: self.kind, fill, outline, outline_width, radius, paragraphs: Vec::new(), inset, inset_y, centered: self.centered }
+        NativeContent::Shape { kind: self.kind, fill, fade: if fill.is_some() { self.fade } else { None }, outline, outline_width, radius, paragraphs: Vec::new(), inset, inset_y, centered: self.centered }
     }
 
     /// The colour and width of a line: the outline colour or, with no outline, the fill.
@@ -331,6 +352,7 @@ impl Flow<'_, '_> {
         let moment = self.env.moment;
         let mut data = CtxData::new(moment.step, moment.time, SLIDE_WIDTH, SLIDE_HEIGHT, room.0, room.1, self.theme.clone());
         data.items = u32::try_from(tag_items(&tag.children).len()).unwrap_or(u32::MAX);
+        data.sub_items = sub_item_counts(&tag.children);
         // A component in a line sits in that line's text, and one in the flow in its region's.
         data = match self.inline_text {
             Some((size, colour)) => data.with_text(size, colour, true),
@@ -473,7 +495,7 @@ impl Flow<'_, '_> {
                 Some(self.plain_text(PlainText { text, size: *size, bold: *bold, color: *color, weight: *weight, caps: *caps, spacing: *spacing }, align))
             }
             Element::Stack { horizontal, gap, children } => self.stack(*horizontal, *gap, children, blocks, align),
-            Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, padding_x, child } => {
+            Element::Shape { kind, width, height, fill, outline, outline_width, radius, padding, padding_x, fade, child } => {
                 let child = child.as_deref();
                 // Whatever is in a stack starts at the corner. Anything else is centred, unless
                 // the positioned tag asks for an alignment.
@@ -496,6 +518,9 @@ impl Flow<'_, '_> {
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::CENTER,
                     align_items: across,
+                    // A shape given a width keeps it in a row, so a round one stays round.
+                    // Only the width: a given height still gives way in a short column.
+                    min_size: Size { width: if *width > 0.0 { length(limited(*width, MAX_SIZE)) } else { auto() }, height: auto() },
                     padding: taffy::Rect {
                         left: pad,
                         right: pad,
@@ -507,6 +532,7 @@ impl Flow<'_, '_> {
                 let look = ShapeLook {
                     kind: *kind,
                     fill: *fill,
+                    fade: *fade,
                     outline: *outline,
                     outline_width: limited(*outline_width, MAX_LINE_WIDTH),
                     radius: limited(*radius, MAX_SIZE),
@@ -536,7 +562,16 @@ impl Flow<'_, '_> {
             Element::Item { index } if self.place_item(*index) => {
                 tag_items(blocks).get(*index as usize).and_then(|item| self.child_blocks(item, align))
             }
-            Element::Children | Element::Item { .. } => {
+            Element::ItemLead { index } if self.place_lead(*index) => {
+                let item = tag_items(blocks).get(*index as usize).copied()?;
+                self.child_blocks(item_parts(item).0, align)
+            }
+            Element::SubItem { index, sub } if self.place_sub_item(*index, *sub) => {
+                let item = tag_items(blocks).get(*index as usize).copied()?;
+                let sub_item = item_parts(item).1.get(*sub as usize).copied()?;
+                self.child_blocks(sub_item, align)
+            }
+            Element::Children | Element::Item { .. } | Element::ItemLead { .. } | Element::SubItem { .. } => {
                 self.notice(PLACED_TWICE.to_string());
                 Some(self.placeholder(PLACED_TWICE.to_string(), size_when_empty(0.0, 0.0, boxed)))
             }
@@ -633,7 +668,7 @@ impl Flow<'_, '_> {
             padding: taffy::Rect { left: length(BUTTON_PADDING.0), right: length(BUTTON_PADDING.0), top: length(BUTTON_PADDING.1), bottom: length(BUTTON_PADDING.1) },
             ..Style::default()
         };
-        let look = ShapeLook { kind: ShapeKind::Rounded, fill: Some(fill), outline: None, outline_width: 0.0, radius: BUTTON_RADIUS, centered: true };
+        let look = ShapeLook { kind: ShapeKind::Rounded, fill: Some(fill), fade: None, outline: None, outline_width: 0.0, radius: BUTTON_RADIUS, centered: true };
         (self.node_with_content(style, &[label], Content::Shape(look)), label)
     }
 
@@ -754,6 +789,7 @@ impl Flow<'_, '_> {
         let look = ShapeLook {
             kind: ShapeKind::Rect,
             fill: Some(placeholder_color(self.theme)),
+            fade: None,
             outline: None,
             outline_width: 0.0,
             radius: 0.0,
@@ -920,9 +956,25 @@ pub(crate) fn shape_items(look: &ShapeLook, x: f32, y: f32, w: f32, h: f32, them
     let Some(path) = closed_path(look, x, y, w, h) else {
         return Vec::new();
     };
-    let fill = look.fill.map(|color| DisplayItem::Fill { path: path.clone(), color });
+    let fill = look.fill.map(|color| match look.fade {
+        Some(fade) => {
+            let (start, end) = fade_ends(fade.direction, x, y, w, h);
+            DisplayItem::Fade { path: path.clone(), from: color, to: fade.to, start, end }
+        }
+        None => DisplayItem::Fill { path: path.clone(), color },
+    });
     let stroke = look.outline.filter(|_| look.outline_width > 0.0).map(|color| DisplayItem::Stroke { path, color, width: look.outline_width });
     fill.into_iter().chain(stroke).collect()
+}
+
+/// The midpoints of the two edges a fade in `direction` runs between, from the first to the second.
+fn fade_ends(direction: FadeDirection, x: f32, y: f32, w: f32, h: f32) -> ((f32, f32), (f32, f32)) {
+    match direction {
+        FadeDirection::Right => ((x, y + h / 2.0), (x + w, y + h / 2.0)),
+        FadeDirection::Left => ((x + w, y + h / 2.0), (x, y + h / 2.0)),
+        FadeDirection::Down => ((x + w / 2.0, y), (x + w / 2.0, y + h)),
+        FadeDirection::Up => ((x + w / 2.0, y + h), (x + w / 2.0, y)),
+    }
 }
 
 fn closed_path(look: &ShapeLook, x: f32, y: f32, w: f32, h: f32) -> Option<Path> {

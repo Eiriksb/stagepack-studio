@@ -635,3 +635,39 @@ fn a_text_style_slidev_cant_show_is_a_notice() {
         vec![notice(1, NoticeKind::Approximation, "Text with a weight, capitals or letter spacing is shown in Slidev without them.")]
     );
 }
+
+#[test]
+fn see_through_colours_are_written_with_their_alpha() {
+    let mut source = String::from("---\nlayout: blank\ncolor.background: #ffffff80\ncolor.shade: #0e1114cc\n---\n\n");
+    source += "<Box x=\"100\" y=\"100\" w=\"400\" h=\"200\" fill=\"#00000080\" outline=\"shade\" />\n";
+    let (bundle, report) = export_with(&source, Vec::new());
+    let markdown = slides_md(&bundle);
+    assert!(markdown.contains("#00000080"), "{markdown}");
+    assert!(markdown.contains("#0e1114cc"), "{markdown}");
+    assert!(!markdown.contains("#ffffff80"), "{markdown}");
+    assert_eq!(report.notices, Vec::new());
+}
+
+#[test]
+fn a_fading_box_is_a_css_gradient() {
+    let source = "---\nlayout: blank\n---\n\n<Box x=\"100\" y=\"100\" w=\"600\" h=\"300\" fill=\"#ff0000\" fill-to=\"#0000ff\" />\n\n<Box x=\"100\" y=\"500\" w=\"600\" h=\"300\" fill=\"#ff0000\" fill-to=\"#0000ff\" fill-direction=\"up\" />\n\n<Shape kind=\"ellipse\" x=\"100\" y=\"100\" w=\"200\" h=\"200\" fill=\"#ff0000\" fill-to=\"#0000ff\" fill-direction=\"down\" />\n";
+    let (bundle, _) = export_with(source, Vec::new());
+    let md = slides_md(&bundle);
+    assert!(md.contains("background:linear-gradient(to right,#ff0000,#0000ff)"), "{md}");
+    assert!(md.contains("background:linear-gradient(to top,#ff0000,#0000ff)"), "{md}");
+    assert!(md.contains("<linearGradient") && md.contains("x2=\"0\" y2=\"1\"") && md.contains("fill=\"url(#fade-1)\""), "{md}");
+}
+
+#[test]
+fn a_footer_is_said_to_be_left_out() {
+    let (_, report) = export_with("---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n", Vec::new());
+    assert_eq!(report.notices, vec![Notice { slide: None, kind: NoticeKind::Approximation, text: "The talk's footer, its name and page numbers, isn't carried into Slidev.".to_string() }]);
+    let (_, report) = export_with("# One\n", Vec::new());
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_regions_text_size_is_said_to_be_left_out() {
+    let (_, report) = export_with("---\nregion.body: size=30\n---\n\n# One\n\nWords.\n", Vec::new());
+    assert_eq!(report.notices, vec![notice(1, NoticeKind::Approximation, "The body region's text size isn't carried into Slidev, which shows its text at its own size.")]);
+}

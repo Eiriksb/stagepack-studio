@@ -280,12 +280,12 @@ fn something_that_is_not_webassembly_is_refused() {
 }
 
 #[test]
-fn a_version_3_module_loads_and_a_version_4_is_newer() {
-    let three = wat(Wat { abi_version: Some(3), render: "(i64.const 0)", ..Wat::default() });
-    assert!(WasmComponent::load(&three).is_ok());
-    let wasm = wat(Wat { abi_version: Some(4), render: "(i64.const 0)", ..Wat::default() });
+fn a_version_4_module_loads_and_a_version_5_is_newer() {
+    let four = wat(Wat { abi_version: Some(4), render: "(i64.const 0)", ..Wat::default() });
+    assert!(WasmComponent::load(&four).is_ok());
+    let wasm = wat(Wat { abi_version: Some(5), render: "(i64.const 0)", ..Wat::default() });
     let error = WasmComponent::load(&wasm).err().unwrap();
-    assert_eq!(error, ComponentError::NewerVersion(4));
+    assert_eq!(error, ComponentError::NewerVersion(5));
     assert_eq!(error.short(), "built by a newer version of this app");
 }
 
@@ -452,6 +452,7 @@ fn a_v1_module_still_runs() {
         radius: 0.0,
         padding: 8.0,
         padding_x: None,
+        fade: None,
         child: Some(Box::new(points)),
     };
     let team = Element::Text { text: "Oslo".into(), size: Some(48.0), bold: false, color: None, weight: None, caps: false, spacing: None };
@@ -491,6 +492,24 @@ fn a_styled_wrapper_and_items_count_as_placing_the_content() {
     assert_bad_output(render(&answering(&stack(&[r#""Children""#, &styled(&item(0))]))));
     // Each item once.
     assert_bad_output(render(&answering(&stack(&[&item(1), &styled(&item(1))]))));
+}
+
+#[test]
+fn an_item_and_its_parts_count_as_placing_it_twice() {
+    let stack = |children: &[&str]| format!(r#"{{"element":{{"Stack":{{"horizontal":false,"gap":0,"children":[{}]}}}}}}"#, children.join(","));
+    let item = |index: u32| format!(r#"{{"Item":{{"index":{index}}}}}"#);
+    let lead = |index: u32| format!(r#"{{"ItemLead":{{"index":{index}}}}}"#);
+    let sub = |index: u32, sub: u32| format!(r#"{{"SubItem":{{"index":{index},"sub":{sub}}}}}"#);
+    // Each part once, and the parts of one item or of different items together, are fine.
+    assert!(render(&answering(&stack(&[&lead(0), &sub(0, 0), &sub(0, 1), &item(1), &lead(2)]))).is_ok());
+    assert_bad_output(render(&answering(&stack(&[&item(0), &lead(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&lead(0), &item(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&lead(0), &lead(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 1), &sub(0, 1)]))));
+    assert_bad_output(render(&answering(&stack(&[&item(0), &sub(0, 0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 0), &item(0)]))));
+    assert_bad_output(render(&answering(&stack(&[&sub(0, 0), r#""Children""#]))));
+    assert_bad_output(render(&answering(&stack(&[r#""Children""#, &lead(0)]))));
 }
 
 #[test]
@@ -569,8 +588,8 @@ fn render_with(wasm: &[u8]) -> Result<RenderOutput, ComponentError> {
 
 #[test]
 fn a_toolkit_function_of_a_newer_version_says_so() {
-    let wasm = wat(Wat { abi_version: Some(4), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
-    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(4)));
+    let wasm = wat(Wat { abi_version: Some(5), imports: LATER, render: "(i64.const 0)", ..Wat::default() });
+    assert_eq!(WasmComponent::load(&wasm).err(), Some(ComponentError::NewerVersion(5)));
 }
 
 #[test]

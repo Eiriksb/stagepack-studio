@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use taffy::prelude::{NodeId, TaffyTree};
 use tiny_skia::Pixmap;
-use toolkit::{Color, ShapeKind, Theme};
+use toolkit::{Color, Fade, ShapeKind, Theme};
 
 use crate::elements::ShapeLook;
 use crate::flow::{CODE_PADDING, CODE_PANEL, Content};
@@ -109,6 +109,8 @@ pub enum NativeContent {
     Shape {
         kind: ShapeKind,
         fill: Option<Color>,
+        /// Where the fill fades to another colour, from `fill`.
+        fade: Option<Fade>,
         outline: Option<Color>,
         outline_width: f32,
         radius: f32,

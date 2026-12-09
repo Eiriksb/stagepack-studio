@@ -72,7 +72,7 @@ fn shape(
     inset: f32,
     centered: bool,
 ) -> NativeContent {
-    NativeContent::Shape { kind, fill, outline, outline_width, radius, paragraphs, inset, inset_y: inset, centered }
+    NativeContent::Shape { kind, fill, fade: None, outline, outline_width, radius, paragraphs, inset, inset_y: inset, centered }
 }
 
 fn shape_xml(content: &NativeContent, rect: Rect) -> String {
@@ -489,7 +489,7 @@ fn points_are_never_negative_in_a_box_of_no_size() {
 #[test]
 fn a_shapes_side_padding_is_its_left_and_right_inset() {
     let NativeContent::Shape { kind, outline, outline_width, radius, paragraphs, centered, .. } = shape(ShapeKind::Rect, None, Some(INK), 4.0, 0.0, vec![], 0.0, false) else { panic!() };
-    let content = NativeContent::Shape { kind, fill: None, outline, outline_width, radius, paragraphs, inset: 30.0, inset_y: 10.0, centered };
+    let content = NativeContent::Shape { kind, fill: None, fade: None, outline, outline_width, radius, paragraphs, inset: 30.0, inset_y: 10.0, centered };
     let xml = shape_xml(&content, BOX);
     // 30 and 10 slide units, at 6350 EMU each.
     assert!(xml.contains("lIns=\"190500\" tIns=\"63500\" rIns=\"190500\" bIns=\"63500\""), "{xml}");

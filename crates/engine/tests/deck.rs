@@ -99,12 +99,15 @@ fn the_talk_wide_settings_are_the_ones_the_engine_reads_as_talk_wide() {
         assert!(slides_format::TALK_SETTINGS.contains(&key), "{key} isn't kept as the talk's");
         assert_ne!(talk_wide(&[(key, value)]), none, "{key} isn't read");
     }
-    assert_eq!(read.len(), slides_format::TALK_SETTINGS.len(), "a talk-wide key the engine doesn't read");
+    // The footer is the talk's too, but it is drawn on each slide, not part of the look.
+    assert!(slides_format::TALK_SETTINGS.contains(&"footer"));
+    assert_eq!(talk_wide(&[("footer", "A talk")]), none, "the footer changed the talk's look or title");
+    assert_eq!(read.len() + 1, slides_format::TALK_SETTINGS.len(), "a talk-wide key the engine doesn't read");
     // Any other key changes neither the look nor the title.
     let others = [
         "layout", "hidden", "transition", "region.body", "region.title", "click", "background", "color", "color.", "color.Brand",
         "color.red", "color.-x", "color.9", "font.heading", "font.title", "font.body", "font.size", "size", "theme", "accent", "text", "author",
-        "date", "logo", "subtitle", "aspect", "footer",
+        "date", "logo", "subtitle", "aspect", "footer.hidden",
     ];
     for key in others {
         assert!(!slides_format::TALK_SETTINGS.contains(&key), "{key}");
@@ -968,4 +971,44 @@ fn a_thumbnail_first_drawn_under_a_placing_shows_the_source() {
     d.layers(0, SCALE);
     let thumbnail = d.thumbnail(0, 320).unwrap();
     assert_eq!(thumbnail.data(), deck(PLACED_TALK).thumbnail(0, 320).unwrap().data());
+}
+
+/// The words of slide `index`'s footer.
+fn footer_of(deck: &mut Deck, index: usize) -> String {
+    let layer = deck.specs(index).last().expect("a layer").clone();
+    layer
+        .native
+        .iter()
+        .flat_map(|element| match &element.content {
+            NativeContent::Text { paragraphs, .. } => paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[test]
+fn adding_a_slide_renumbers_every_footer() {
+    let two = "---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n";
+    let mut d = deck(two);
+    assert_eq!(footer_of(&mut d, 0), "Example talk | 1 / 2");
+    let before = d.layers(0, 1.0);
+    let changed = d.update(format!("{two}\n---\n\n# Three\n"));
+    assert!(changed.contains(&0) && changed.contains(&1), "{changed:?}");
+    assert_eq!(footer_of(&mut d, 0), "Example talk | 1 / 3");
+    assert_eq!(footer_of(&mut d, 1), "Example talk | 2 / 3");
+    // The drawn pixels are drawn again, not kept from the 2-slide talk.
+    let after = d.layers(0, 1.0);
+    assert!(before.iter().zip(&after).any(|(b, a)| b.pixmap.data() != a.pixmap.data()));
+    // The same through an edit made in the app, which keeps slides it matches by their text.
+    let mut d = deck(two);
+    footer_of(&mut d, 0);
+    d.update_text(slides_format::parse_talk(&format!("{two}\n---\n\n# Three\n")));
+    assert_eq!(footer_of(&mut d, 0), "Example talk | 1 / 3");
+    assert_eq!(footer_of(&mut d, 1), "Example talk | 2 / 3");
+    // Hiding the middle slide of three renumbers the last.
+    let mut d = deck("---\nfooter: Example talk\n---\n\n# One\n\n---\n\n# Two\n\n---\n\n# Three\n");
+    assert_eq!(footer_of(&mut d, 2), "Example talk | 3 / 3");
+    d.update_text(slides_format::parse_talk("---\nfooter: Example talk\n---\n\n# One\n\n---\nhidden: true\n---\n\n# Two\n\n---\n\n# Three\n"));
+    assert_eq!(footer_of(&mut d, 2), "Example talk | 2 / 2");
 }

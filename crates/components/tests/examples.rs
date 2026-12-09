@@ -138,9 +138,15 @@ fn render_in(component: &WasmComponent, case: &Case, click_step: u32, time: f32,
 
 /// As `render`, at click 1, in a box `width` wide.
 fn render_at(component: &WasmComponent, case: &Case, width: f32) -> RenderOutput {
+    render_with_sub_items(component, case, width, &[])
+}
+
+/// As `render_at`, with item `i` told it has `sub_items[i]` items in a list of its own.
+fn render_with_sub_items(component: &WasmComponent, case: &Case, width: f32, sub_items: &[u32]) -> RenderOutput {
     let props: BTreeMap<String, String> = case.attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
     let mut ctx = CtxData::new(1, 15.0, 1920.0, 1080.0, width, 0.0, Theme::default());
     ctx.items = case.items;
+    ctx.sub_items = sub_items.to_vec();
     let read = Rc::new(|_: &str| None);
     component.render(&RenderInput::new(props, ctx), read).unwrap()
 }
@@ -229,7 +235,7 @@ fn check_flow(element: &Element, items: u32, width: f32) {
     let order: Vec<String> = all
         .iter()
         .filter_map(|element| match element {
-            Element::Shape { kind: ShapeKind::Arrow, .. } => Some("arrow".to_string()),
+            Element::Path { .. } => Some("arrow".to_string()),
             Element::Item { index } => Some(format!("item {index}")),
             _ => None,
         })
@@ -289,6 +295,70 @@ fn every_example_builds_and_runs() {
             _ => assert!(!output.stepped && !output.animated, "{file}"),
         }
     }
+}
+
+/// The `Flow` example, built and loaded, and its case.
+fn flow() -> (WasmComponent, &'static Case) {
+    let (file, source) = examples().into_iter().find(|(name, _)| name == "flow.rs").unwrap();
+    let wasm = compile(&bundle(), &format!("components/{file}"), &source).unwrap_or_else(|errors| panic!("{file}: {errors:?}"));
+    (WasmComponent::load(&wasm).unwrap(), CASES.iter().find(|case| case.tag == "Flow").unwrap())
+}
+
+#[test]
+#[ignore = "needs the compiler bundle"]
+fn flow_arrows_are_level() {
+    let (component, case) = flow();
+    let element = render_at(&component, case, 1600.0).element;
+    let arrows: Vec<&Element> = every(&element).into_iter().filter(|element| matches!(element, Element::Path { .. })).collect();
+    assert_eq!(arrows.len(), 4, "{element:?}");
+    for arrow in arrows {
+        let Element::Path { width, height, fill, .. } = arrow else { unreachable!() };
+        assert_eq!((*width, *height), (40.0, 24.0), "{arrow:?}");
+        assert_eq!(*fill, Some(Theme::default().colour("accent")), "{arrow:?}");
+    }
+    assert!(!every(&element).iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Arrow, .. })));
+}
+
+#[test]
+#[ignore = "needs the compiler bundle"]
+fn flow_columns_hold_a_box_for_each_sub_item() {
+    let (component, case) = flow();
+    let element = render_with_sub_items(&component, case, 1720.0, &[4, 4, 2, 2, 3]).element;
+    assert!(!has_problem(&element), "{element:?}");
+    let panel = Theme::default().colour("panel");
+    let share = (1720.0 - 4.0 * 64.0) / 5.0;
+    let all = every(&element);
+    let boxes: Vec<f32> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::Shape { kind: ShapeKind::Rounded, fill, width, .. } if *fill == Some(panel) => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 15, "{element:?}");
+    assert!(boxes.iter().all(|w| (w - share).abs() < 0.01), "{boxes:?} against {share}");
+    // Each column is held to its share by a shape with no fill, so a long heading can't widen it.
+    let columns: Vec<f32> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::Shape { kind: ShapeKind::Rect, fill: None, outline: None, width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(columns.len(), 5, "{element:?}");
+    assert!(columns.iter().all(|w| (w - share).abs() < 0.01), "{columns:?} against {share}");
+    let order: Vec<String> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::ItemLead { index } => Some(format!("lead {index}")),
+            Element::SubItem { index, sub } => Some(format!("sub {index}.{sub}")),
+            Element::Item { index } => Some(format!("item {index}")),
+            _ => None,
+        })
+        .collect();
+    let counts = [4, 4, 2, 2, 3];
+    let expected: Vec<String> = (0..5u32).flat_map(|i| std::iter::once(format!("lead {i}")).chain((0..counts[i as usize]).map(move |s| format!("sub {i}.{s}")))).collect();
+    assert_eq!(order, expected, "{element:?}");
 }
 
 #[test]

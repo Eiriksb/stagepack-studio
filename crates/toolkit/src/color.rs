@@ -42,7 +42,7 @@ impl Color {
         0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
     }
 
-    /// Reads `#rgb`, `#rrggbb` or one of a few colour names.
+    /// Reads `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` or one of a few colour names.
     pub fn parse(text: &str) -> Option<Color> {
         let text = text.trim();
         if let Some(hex) = text.strip_prefix('#') {
@@ -55,7 +55,12 @@ impl Color {
                     let d = |i: usize| digit(&hex[i..=i]).map(|v| v * 17);
                     Some(Color::rgb(d(0)?, d(1)?, d(2)?))
                 }
+                4 => {
+                    let d = |i: usize| digit(&hex[i..=i]).map(|v| v * 17);
+                    Some(Color { r: d(0)?, g: d(1)?, b: d(2)?, a: d(3)? })
+                }
                 6 => Some(Color::rgb(digit(&hex[0..2])?, digit(&hex[2..4])?, digit(&hex[4..6])?)),
+                8 => Some(Color { r: digit(&hex[0..2])?, g: digit(&hex[2..4])?, b: digit(&hex[4..6])?, a: digit(&hex[6..8])? }),
                 _ => None,
             };
         }

@@ -233,7 +233,10 @@ impl Theme {
         let known = self.look.colours.iter().any(|(named, _)| named == name) || OWN_COLOUR_NAMES.contains(&name);
         known.then(|| {
             let colour = self.look.colour(name);
-            format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
+            match colour.a {
+                255 => format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b),
+                a => format!("#{:02x}{:02x}{:02x}{a:02x}", colour.r, colour.g, colour.b),
+            }
         })
     }
 }
@@ -251,7 +254,11 @@ pub fn colour(text: &str) -> Option<String> {
                 out.push(c);
                 out
             })),
-            6 => Some(format!("#{hex}")),
+            6 | 8 => Some(format!("#{hex}")),
+            4 => Some(hex.chars().flat_map(|c| [c, c]).fold(String::from("#"), |mut out, c| {
+                out.push(c);
+                out
+            })),
             _ => None,
         };
     }
@@ -380,6 +387,8 @@ struct Exporter<'a> {
     public_names: BTreeMap<String, String>,
     /// How many arrows have been drawn, for each head's id.
     arrows: usize,
+    /// How many fades have been drawn, for each gradient's id.
+    fades: usize,
     /// The notices given so far, to give each once.
     seen: HashSet<(Option<usize>, NoticeKind, String)>,
     /// How many notices there were past the most a report holds.
@@ -425,6 +434,7 @@ pub fn export(args: &ExportArgs, files: &Bundle) -> Result<(Bundle, Report), Str
         public: Vec::new(),
         public_names: BTreeMap::new(),
         arrows: 0,
+        fades: 0,
         seen: HashSet::new(),
         dropped: 0,
         style: None,
@@ -450,7 +460,8 @@ fn talk_theme(talk: &Talk) -> Theme {
     let get = |key: &str| settings.and_then(|settings| settings.get(key));
     let colour_or = |key: &str, default: &str| get(key).and_then(colour).unwrap_or_else(|| default.to_string());
     let font_or = |key: &str, default: &str| get(key).filter(|font| !font.is_empty()).unwrap_or(default).to_string();
-    let background = colour_or("color.background", "#ffffff");
+    // The background is never see-through, as the engine's `talk_theme` has it.
+    let background = colour_or("color.background", "#ffffff").chars().take(7).collect::<String>();
     let text = colour_or("color.text", "#1e293b");
     let accent = colour_or("color.accent", "#2563eb");
     // As the engine's `talk_theme` reads them.
@@ -608,6 +619,19 @@ impl<'a> Exporter<'a> {
         resolved
     }
 
+    /// What a `Box` or `Shape`'s fill fades to, and the side of the box it runs towards, as CSS
+    /// writes it: `fill-to`, and `fill-direction` which is `right` where it is anything else.
+    fn fade(&mut self, tag: &Tag) -> Option<(String, &'static str)> {
+        let to = self.colour(tag.attr("fill-to"))?;
+        let side = match tag.attr("fill-direction").map(str::trim) {
+            Some("left") => "left",
+            Some("down") => "bottom",
+            Some("up") => "top",
+            _ => "right",
+        };
+        Some((to, side))
+    }
+
     /// A notice if `style` has a weight, capitals or letter spacing, which Slidev isn't given.
     fn text_style(&mut self, style: &Style) {
         if style.weight.is_some() || style.caps || style.spacing.is_some() {
@@ -626,6 +650,11 @@ impl<'a> Exporter<'a> {
         // How each slide is arrived at. Slidev plays a slide's own transition on leaving it,
         // so each slide is given the next shown slide's. Slides it never shows, hidden ones and
         // those left out, are passed over.
+        let footer = talk.slides.first().and_then(|slide| slide.settings.as_ref()).and_then(|settings| settings.get("footer"));
+        if footer.is_some_and(|name| !name.trim().is_empty()) {
+            self.slide = SlideState::default();
+            self.notice(NoticeKind::Approximation, "The talk's footer, its name and page numbers, isn't carried into Slidev.".to_string());
+        }
         let mut arriving = Vec::with_capacity(talk.slides.len());
         for (index, slide) in talk.slides.iter().enumerate() {
             self.slide = SlideState { number: index + 1, ..SlideState::default() };
@@ -861,6 +890,9 @@ impl<'a> Exporter<'a> {
         // The engine shows a turned region whole, on click 1.
         let click = if click == RegionClick::Each && rotate != 0.0 { RegionClick::Step(1) } else { click };
         let each = click == RegionClick::Each;
+        if line.split_whitespace().filter_map(|pair| pair.strip_prefix("size=")).any(|value| value.parse::<f32>().is_ok()) {
+            self.notice(NoticeKind::Approximation, format!("The {} region's text size isn't carried into Slidev, which shows its text at its own size.", region.name));
+        }
         let write = |this: &mut Self| if each { this.blocks_each(blocks) } else { (this.blocks(blocks), 0) };
         let (content, steps) = if moved { self.inside((rect.x, rect.y), rotate != 0.0, write) } else { write(self) };
         if each {
@@ -1132,7 +1164,12 @@ impl<'a> Exporter<'a> {
                 let padding = number(tag.attr("padding"))
                     .unwrap_or(if fill.is_some() || outline.is_some() { DEFAULT_BOX_PADDING } else { 0.0 })
                     .clamp(0.0, MAX_SIZE);
-                css.extend(fill.map(|fill| format!("background:{fill}")));
+                let fade = fill.as_ref().and_then(|_| self.fade(tag));
+                css.extend(match (&fill, fade) {
+                    (Some(fill), Some((to, side))) => Some(format!("background:linear-gradient(to {side},{fill},{to})")),
+                    (Some(fill), None) => Some(format!("background:{fill}")),
+                    _ => None,
+                });
                 css.extend(outline.as_ref().map(|outline| format!("border:{}px solid {outline}", px(outline_width))));
                 if radius > 0.0 {
                     css.push(format!("border-radius:{}px", px(radius)));
@@ -1154,7 +1191,10 @@ impl<'a> Exporter<'a> {
                 if outline.is_some() && outline_width == 0.0 {
                     outline_width = 1.0;
                 }
-                let look = shapes::Look { kind, fill: self.colour(tag.attr("fill")), outline, outline_width, text: self.theme.text.clone() };
+                let fill = self.colour(tag.attr("fill"));
+                let fade = fill.as_ref().and_then(|_| self.fade(tag));
+                self.fades += usize::from(fade.is_some());
+                let look = shapes::Look { kind, fill, fade, fade_id: format!("fade-{}", self.fades), outline, outline_width, text: self.theme.text.clone() };
                 let (w, h) = (place.w.unwrap_or(DEFAULT_SHAPE.0), place.h.unwrap_or(DEFAULT_SHAPE.1));
                 self.arrows += usize::from(kind == shapes::Kind::Arrow);
                 let id = format!("arrow-{}", self.arrows);

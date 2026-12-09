@@ -10,6 +10,8 @@ pub struct RegionDef {
     pub name: &'static str,
     pub rect: Rect,
     pub size: f32,
+    /// How much bigger than the layout's own size a slide's `size=` has made the region's text, which its headings follow; 1 when it hasn't.
+    pub scale: f32,
     pub bold: bool,
     pub align: Align,
 }
@@ -22,19 +24,19 @@ pub struct LayoutDef {
 }
 
 const fn title(x: f32, y: f32, w: f32, h: f32) -> RegionDef {
-    RegionDef { name: "title", rect: Rect { x, y, w, h }, size: 64.0, bold: true, align: Align::Left }
+    RegionDef { name: "title", rect: Rect { x, y, w, h }, size: 64.0, bold: true, align: Align::Left, scale: 1.0 }
 }
 
 const fn body(name: &'static str, x: f32, y: f32, w: f32, h: f32) -> RegionDef {
-    RegionDef { name, rect: Rect { x, y, w, h }, size: 40.0, bold: false, align: Align::Left }
+    RegionDef { name, rect: Rect { x, y, w, h }, size: 40.0, bold: false, align: Align::Left, scale: 1.0 }
 }
 
 const fn big_title(x: f32, y: f32, w: f32, h: f32) -> RegionDef {
-    RegionDef { name: "title", rect: Rect { x, y, w, h }, size: 96.0, bold: true, align: Align::Center }
+    RegionDef { name: "title", rect: Rect { x, y, w, h }, size: 96.0, bold: true, align: Align::Center, scale: 1.0 }
 }
 
 const fn subtitle(x: f32, y: f32, w: f32, h: f32) -> RegionDef {
-    RegionDef { name: "body", rect: Rect { x, y, w, h }, size: 44.0, bold: false, align: Align::Center }
+    RegionDef { name: "body", rect: Rect { x, y, w, h }, size: 44.0, bold: false, align: Align::Center, scale: 1.0 }
 }
 
 /// In the order `layouts` gives them. Their names, and the names of their regions, are the
