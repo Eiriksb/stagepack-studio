@@ -235,7 +235,7 @@ fn check_flow(element: &Element, items: u32, width: f32) {
     let order: Vec<String> = all
         .iter()
         .filter_map(|element| match element {
-            Element::Shape { kind: ShapeKind::Arrow, .. } => Some("arrow".to_string()),
+            Element::Path { .. } => Some("arrow".to_string()),
             Element::Item { index } => Some(format!("item {index}")),
             _ => None,
         })
@@ -309,15 +309,14 @@ fn flow() -> (WasmComponent, &'static Case) {
 fn flow_arrows_are_level() {
     let (component, case) = flow();
     let element = render_at(&component, case, 1600.0).element;
-    let arrows: Vec<&Element> = every(&element).into_iter().filter(|element| matches!(element, Element::Canvas { width, .. } if *width == 40.0)).collect();
+    let arrows: Vec<&Element> = every(&element).into_iter().filter(|element| matches!(element, Element::Path { .. })).collect();
     assert_eq!(arrows.len(), 4, "{element:?}");
     for arrow in arrows {
-        let Element::Canvas { width, height, items } = arrow else { unreachable!() };
-        assert_eq!((*width, *height, items.len()), (40.0, 24.0, 1), "{arrow:?}");
-        assert_eq!((items[0].x, items[0].y), (0.0, 12.0), "{arrow:?}");
-        assert!(matches!(&items[0].element, Element::Shape { kind: ShapeKind::Arrow, width, height, .. } if *width == 40.0 && *height == 0.0), "{arrow:?}");
+        let Element::Path { width, height, fill, .. } = arrow else { unreachable!() };
+        assert_eq!((*width, *height), (40.0, 24.0), "{arrow:?}");
+        assert_eq!(*fill, Some(Theme::default().colour("accent")), "{arrow:?}");
     }
-    assert!(!every(&element).iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Arrow, height, .. } if *height != 0.0)));
+    assert!(!every(&element).iter().any(|element| matches!(element, Element::Shape { kind: ShapeKind::Arrow, .. })));
 }
 
 #[test]
@@ -338,6 +337,16 @@ fn flow_columns_hold_a_box_for_each_sub_item() {
         .collect();
     assert_eq!(boxes.len(), 15, "{element:?}");
     assert!(boxes.iter().all(|w| (w - share).abs() < 0.01), "{boxes:?} against {share}");
+    // Each column is held to its share by a shape with no fill, so a long heading can't widen it.
+    let columns: Vec<f32> = all
+        .iter()
+        .filter_map(|element| match element {
+            Element::Shape { kind: ShapeKind::Rect, fill: None, outline: None, width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(columns.len(), 5, "{element:?}");
+    assert!(columns.iter().all(|w| (w - share).abs() < 0.01), "{columns:?} against {share}");
     let order: Vec<String> = all
         .iter()
         .filter_map(|element| match element {

@@ -715,3 +715,31 @@ fn a_copy_built_again_keeps_where_it_came_from() {
     let goal_entry: &BuildEntry = entries.iter().find(|entry| entry.tag == "Goal").unwrap();
     assert_eq!(goal_entry.origin, None, "one that wasn't copied still says nothing");
 }
+
+/// Each arrow `Flow` draws between its columns is level: no taller than its 24-unit canvas,
+/// however tall the columns beside it are.
+#[test]
+#[ignore = "needs the compiler bundle"]
+fn the_example_flows_arrows_are_drawn_level() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_folder(&example_talk(), dir.path());
+    let compile = stagepack_studio::builds::bundled_compiler().expect("STUDIO_BUNDLE names a bundle");
+    assert!(build_components(dir.path(), &compile).problems.is_empty());
+    let source = std::fs::read_to_string(dir.path().join("slides.md")).unwrap();
+    let mut deck = slides_engine::Deck::open(Box::new(FolderFiles::new(dir.path().to_path_buf())), Fonts::bundled_only(), source.clone());
+    let flow = slides_format::parse_talk(&source).slides.iter().position(|slide| source[slide.range.clone()].contains("<Flow>")).expect("a slide with a Flow");
+    let accent = toolkit::Theme::default().colour("accent");
+    let mut arrows = 0;
+    for layer in deck.specs(flow) {
+        for item in layer.items.iter() {
+            let (slides_engine::DisplayItem::Stroke { path, color, .. } | slides_engine::DisplayItem::Fill { path, color }) = item else { continue };
+            if *color != accent {
+                continue;
+            }
+            arrows += 1;
+            let bounds = path.bounds();
+            assert!(bounds.height() <= 24.0, "an arrow's part is {} tall", bounds.height());
+        }
+    }
+    assert!(arrows > 0, "the Flow draws its arrows in the accent colour");
+}
