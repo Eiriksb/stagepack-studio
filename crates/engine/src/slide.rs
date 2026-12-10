@@ -13,7 +13,7 @@ use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timin
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
 use crate::text::limited_size;
-use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
+use crate::text_geometry::{DrawnInline, LayerText, RegionBox, line_boxes, turned_bounds};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
     Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
@@ -433,6 +433,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
     }
     // Back tags go after the background, before the regions, in the order written.
     let mut back_at = 1;
+    let mut covers = Vec::new();
     for block in &slide.blocks {
         let Block::Tag(tag) = block else { continue };
         if !is_positioned(tag) {
@@ -452,11 +453,16 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                 back_at += 1;
             }
             TagLayer::Front => {
+                if is_solid(tag, &theme) {
+                    let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
+                    covers.push((tag.name.clone(), turned_bounds(layer.rect, centre, layer.rotate)));
+                }
                 layers.push(layer);
                 texts.push(text);
             }
         }
     }
+    covered_notices(&covers, &layers, &texts, &mut notices);
     if let Some(footer) = footer_layer(talk, index, &theme, env.fonts) {
         layers.push(footer);
         texts.push(LayerText::default());
@@ -805,6 +811,36 @@ fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
             TagLayer::Front
         }
     }
+}
+
+/// Whether nothing behind `tag` shows through it: a picture, a video, a model or a map, or a
+/// box or a shape filled with one colour that can't be seen through.
+fn is_solid(tag: &Tag, theme: &Theme) -> bool {
+    match tag.name.as_str() {
+        "Picture" | VIDEO_TAG | MODEL_TAG | MAP_TAG => true,
+        "Box" | "Shape" => tag.attr("fill-to").is_none() && tag.attr("fill").and_then(|fill| resolve_colour(fill, theme)).is_some_and(|fill| fill.a == 255),
+        _ => false,
+    }
+}
+
+/// Says so of each region whose drawn lines of text are under one of `covers`, a solid tag's
+/// name and the box it's drawn in, once for each region and tag. `texts` are what `layers` drew.
+fn covered_notices(covers: &[(String, Rect)], layers: &[LayerSpec], texts: &[LayerText], notices: &mut Vec<Notice>) {
+    for (layer, text) in layers.iter().zip(texts) {
+        let Some((region, _)) = text.region else { continue };
+        let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
+        let lines: Vec<Rect> = line_boxes(text).into_iter().map(|line| turned_bounds(line, centre, layer.rotate)).collect();
+        for (name, cover) in covers {
+            if lines.iter().any(|line| overlap(*line, *cover)) {
+                add_notice(notices, format!("Region {region}'s text is under the {name} at {}, {}.", cover.x.round() as i64, cover.y.round() as i64));
+            }
+        }
+    }
+}
+
+/// Whether `a` and `b` share an area above zero.
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x.max(b.x) < (a.x + a.w).min(b.x + b.w) && a.y.max(b.y) < (a.y + a.h).min(b.y + b.h)
 }
 
 /// Says so if text `drawn` units tall runs more than a unit past the bottom of a region `height` tall.

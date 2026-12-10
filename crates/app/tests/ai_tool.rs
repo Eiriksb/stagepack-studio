@@ -44,7 +44,7 @@ fn text(bytes: &[u8]) -> String {
 fn scratch_talk(dir: &Path) -> std::path::PathBuf {
     let talk = dir.join("talk");
     std::fs::create_dir_all(&talk).unwrap();
-    let slides = "---\nlayout: title\n---\n\n# Hello there\n\n---\nlayout: two-columns\n---\n\n# Two sides\n\nleft words\n\n<Region name=\"right\" />\n\n<Box x=\"100\" y=\"100\" w=\"300\" h=\"100\" click=\"1\" fill=\"#ff0000\" />\n\n---\nhidden: true\n---\n\n# Spare\n\n<Notes>\nsay this\n</Notes>\n";
+    let slides = "---\nlayout: title\n---\n\n# Hello there\n\n---\nlayout: two-columns\n---\n\n# Two sides\n\nleft words\n\n<Region name=\"right\" />\n\n<Box x=\"100\" y=\"300\" w=\"300\" h=\"100\" click=\"1\" fill=\"#ff0000\" />\n\n---\nhidden: true\n---\n\n# Spare\n\n<Notes>\nsay this\n</Notes>\n";
     std::fs::write(talk.join("slides.md"), slides).unwrap();
     talk
 }
@@ -256,7 +256,7 @@ fn talk_with_two_problems(dir: &Path) -> std::path::PathBuf {
     std::fs::write(talk.join("assets/clip.mp4"), "this is not a video\n").unwrap();
     std::fs::write(
         talk.join("slides.md"),
-        "# Fine\n\n---\n\n# Gone\n\n<Picture src=\"assets/missing.png\" x=\"100\" y=\"100\" w=\"300\" h=\"200\" />\n\n---\n\n# Clip\n\n<Video src=\"assets/clip.mp4\" x=\"100\" y=\"100\" w=\"300\" h=\"200\" />\n",
+        "# Fine\n\n---\n\n# Gone\n\n<Picture src=\"assets/missing.png\" x=\"100\" y=\"300\" w=\"300\" h=\"200\" />\n\n---\n\n# Clip\n\n<Video src=\"assets/clip.mp4\" x=\"100\" y=\"300\" w=\"300\" h=\"200\" />\n",
     )
     .unwrap();
     talk
@@ -312,6 +312,20 @@ fn check_says_when_text_runs_past_its_region() {
     let printed = text(&output.stdout);
     assert!(printed.contains("Slide 1: The text in region left runs "), "{printed}");
     assert!(printed.contains(" units past its height."), "{printed}");
+}
+
+#[test]
+fn check_says_when_text_is_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: Region title's text is under the Box at 0, 0."), "{printed}");
 }
 
 #[cfg(unix)]

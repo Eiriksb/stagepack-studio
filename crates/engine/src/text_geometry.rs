@@ -221,6 +221,38 @@ impl LayerText {
     }
 }
 
+/// The box of each line a region's layer drew of its text, in slide units before the layer's
+/// turn: from the line's first glyph to its last, over the line's height. A layer that isn't a
+/// region has none.
+pub(crate) fn line_boxes(text: &LayerText) -> Vec<Rect> {
+    let Some((_, region)) = text.region else { return Vec::new() };
+    let mut boxes = Vec::new();
+    for drawn in &text.texts {
+        let Some((_, buffer)) = &drawn.shaped else { continue };
+        let (x, y) = (region.x + drawn.rect.x, region.y + drawn.rect.y);
+        for run in buffer.layout_runs() {
+            let left = run.glyphs.iter().map(|glyph| glyph.x).fold(f32::INFINITY, f32::min);
+            let right = run.glyphs.iter().map(|glyph| glyph.x + glyph.w).fold(f32::NEG_INFINITY, f32::max);
+            if left < right {
+                boxes.push(Rect { x: x + left, y: y + run.line_top, w: right - left, h: run.line_height });
+            }
+        }
+    }
+    boxes
+}
+
+/// The box around `rect` turned by `degrees` about `centre`.
+pub(crate) fn turned_bounds(rect: Rect, centre: (f32, f32), degrees: f32) -> Rect {
+    if degrees == 0.0 {
+        return rect;
+    }
+    let corners = [(rect.x, rect.y), (rect.x + rect.w, rect.y), (rect.x, rect.y + rect.h), (rect.x + rect.w, rect.y + rect.h)]
+        .map(|(x, y)| turned(x, y, centre, degrees));
+    let (left, right) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), (x, _)| (low.min(*x), high.max(*x)));
+    let (top, bottom) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), (_, y)| (low.min(*y), high.max(*y)));
+    Rect { x: left, y: top, w: right - left, h: bottom - top }
+}
+
 /// One drawn line of a paragraph, in slide units before its layer's turn.
 #[derive(Clone, Debug, PartialEq)]
 struct Line {

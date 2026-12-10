@@ -749,7 +749,7 @@ fn the_attribution_is_bottom_right_in_every_still() {
     let middle = area_middle();
     for (basemap, packed) in [("streets", true), ("light", true), ("dark", true), ("streets", false)] {
         for (w, h) in [(960, 540), (600, 600), (1400, 700)] {
-            let source = format!("<Map src=\"assets/places.csv\" basemap=\"{basemap}\" center=\"{} {}\" zoom=\"13\" x=\"0\" y=\"0\" w=\"{w}\" h=\"{h}\" />\n", middle.lat, middle.lon);
+            let source = format!("<Map src=\"assets/places.csv\" basemap=\"{basemap}\" center=\"{} {}\" zoom=\"13\" x=\"0\" y=\"300\" w=\"{w}\" h=\"{h}\" />\n", middle.lat, middle.lon);
             let files = files_with(packed.then(|| fixture_bytes().to_vec()), &[("assets/places.csv", PLACES)]);
             let mut deck = deck_of(&source, files);
             assert!(deck.notices_whole(0).is_empty(), "{:?}", deck.notices_whole(0));

@@ -1921,7 +1921,7 @@ fn a_models_still_is_drawn_at_its_view() {
     let Some(closing) = model_drawer("a_models_still_is_drawn_at_its_view") else { return };
     let files = [("assets/box.glb", box_model())];
     let front = "0 0 4 0 0.5 0";
-    let source = format!("<Model src=\"assets/box.glb\" x=\"100\" y=\"50\" w=\"640\" h=\"360\" view=\"{front}\" />\n");
+    let source = format!("<Model src=\"assets/box.glb\" x=\"100\" y=\"300\" w=\"640\" h=\"360\" view=\"{front}\" />\n");
     let mut deck = model_deck(&source, &files, Some(drawing_with(closing.drawer())));
     let layer = model_layer(&mut deck);
     let (pixmap, rect) = picture_of(&layer);
@@ -1935,7 +1935,7 @@ fn a_models_still_is_drawn_at_its_view() {
     assert!(!on.turn);
     assert!(on.views.is_empty());
     assert_eq!((on.rect, on.rotate), (layer.rect, layer.rotate));
-    assert_eq!(layer.rect, Rect { x: 100.0, y: 50.0, w: 640.0, h: 360.0 });
+    assert_eq!(layer.rect, Rect { x: 100.0, y: 300.0, w: 640.0, h: 360.0 });
     assert!(deck.notices(0).is_empty(), "{:?}", deck.notices(0));
     assert_eq!(deck.model_problem(0, layer.source.as_ref().unwrap()), None);
 
@@ -2013,7 +2013,7 @@ fn a_talk_of_ten_models_opens_reading_only_their_headers() {
     let model = slides_model::make_test_glb(slides_model::MadeGlb::Grid { cells: 200, texture: 512, jpeg: false });
     assert!(model.len() >= 1024 * 1024, "{} bytes", model.len());
     let paths: Vec<String> = (0..10).map(|at| format!("assets/model{at}.glb")).collect();
-    let talk: Vec<String> = paths.iter().map(|path| format!("# Slide\n\n<Model src=\"{path}\" x=\"0\" w=\"640\" h=\"360\" />\n")).collect();
+    let talk: Vec<String> = paths.iter().map(|path| format!("# Slide\n\n<Model src=\"{path}\" x=\"0\" y=\"300\" w=\"640\" h=\"360\" />\n")).collect();
     let read = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
     let files = CountingFiles { files: paths.iter().map(|path| (path.clone(), model.clone())).collect(), read: read.clone() };
     let mut deck = Deck::open(Box::new(files), Fonts::bundled_only(), talk.join("\n---\n\n"));
@@ -2438,4 +2438,77 @@ fn layer_inside_a_sentence_says_so() {
 fn a_tag_in_a_sentence_with_no_place_says_nothing() {
     let (slide, _) = lay_out("Hi <Icon name=\"arrow-right\" />\n", &[]);
     assert_eq!(slide.notices, Vec::<Notice>::new());
+}
+
+// Text a placed tag covers.
+
+fn covered(region: &str, tag: &str, x: i32, y: i32) -> Notice {
+    Notice(format!("Region {region}'s text is under the {tag} at {x}, {y}."))
+}
+
+/// Whether any of `slide`'s notices says a region's text is under something.
+fn says_covered(slide: &LaidOutSlide) -> bool {
+    slide.notices.iter().any(|notice| notice.0.contains("'s text is under the "))
+}
+
+#[test]
+fn a_solid_box_over_a_heading_is_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert_eq!(slide.notices, [covered("title", "Box", 0, 0)]);
+}
+
+#[test]
+fn a_video_over_body_text_is_reported() {
+    let video = video_of(64, 36, 1, |_| RED_BGRA);
+    let src = "# Title\n\nWords under the video\n\n<Video src=\"clip.mp4\" x=\"100.4\" y=\"219.6\" w=\"640\" h=\"360\" />\n";
+    let (slide, _) = lay_out(src, &[("clip.mp4", video)]);
+    assert!(slide.notices.contains(&covered("body", "Video", 100, 220)), "{:?}", slide.notices);
+    assert!(!slide.notices.iter().any(|notice| notice.0.starts_with("Region title's")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_back_tag_over_text_is_not_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" layer=\"back\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_see_through_box_over_text_is_not_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#33669980\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" fill-to=\"#000000\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn placed_words_over_text_are_not_reported() {
+    let src = "# Hidden title\n\n<Text x=\"0\" y=\"0\" w=\"1920\" h=\"300\">Over</Text>\n\n<Kicker x=\"0\" y=\"60\" w=\"1920\" h=\"100\">Over</Kicker>\n";
+    let (slide, _) = lay_out(src, &[]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_box_beside_a_short_last_line_is_not_reported() {
+    // Body text is 40 units in lines 50 tall from y 220, so the second line is from 270 to 320,
+    // and its few words end well before x 1500.
+    let words = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen. Last bit";
+    let beside = format!("# T\n\n{words}\n\n<Box fill=\"#336699\" x=\"1500\" y=\"285\" w=\"200\" h=\"20\" />\n");
+    let (slide, _) = lay_out(&beside, &[]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+    // The same box over the start of that line is.
+    let over = format!("# T\n\n{words}\n\n<Box fill=\"#336699\" x=\"110\" y=\"285\" w=\"200\" h=\"20\" />\n");
+    let (slide, _) = lay_out(&over, &[]);
+    assert_eq!(slide.notices, [covered("body", "Box", 110, 285)]);
+}
+
+#[test]
+fn a_turned_picture_over_text_is_reported() {
+    // Unturned, the picture is below the heading; turned, it reaches up into its line.
+    let heading = "# A heading long enough to reach across\n\n";
+    let flat = format!("{heading}<Picture src=\"wide.png\" x=\"400\" y=\"210\" w=\"400\" h=\"100\" />\n");
+    let (slide, _) = lay_out(&flat, &[("wide.png", png(400, 100))]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+    let turned = format!("{heading}<Picture src=\"wide.png\" x=\"400\" y=\"210\" w=\"400\" h=\"100\" rotate=\"30\" />\n");
+    let (slide, _) = lay_out(&turned, &[("wide.png", png(400, 100))]);
+    assert!(slide.notices.iter().any(|notice| notice.0.starts_with("Region title's text is under the Picture at ")), "{:?}", slide.notices);
 }
