@@ -2510,5 +2510,18 @@ fn a_turned_picture_over_text_is_reported() {
     assert!(!says_covered(&slide), "{:?}", slide.notices);
     let turned = format!("{heading}<Picture src=\"wide.png\" x=\"400\" y=\"210\" w=\"400\" h=\"100\" rotate=\"30\" />\n");
     let (slide, _) = lay_out(&turned, &[("wide.png", png(400, 100))]);
-    assert!(slide.notices.iter().any(|notice| notice.0.starts_with("Region title's text is under the Picture at ")), "{:?}", slide.notices);
+    // It's said where it's written, so it can be found.
+    assert_eq!(slide.notices, [covered("title", "Picture", 400, 210)]);
+}
+
+#[test]
+fn an_arrow_over_text_is_not_reported() {
+    // An arrow or a line is only a stroke, whatever its fill.
+    for kind in ["arrow", "line"] {
+        let (slide, _) = lay_out(&format!("# Hidden title\n\n<Shape kind=\"{kind}\" fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n"), &[]);
+        assert!(slide.notices.is_empty(), "{kind}: {:?}", slide.notices);
+    }
+    // Any other shape filled so is solid.
+    let (slide, _) = lay_out("# Hidden title\n\n<Shape kind=\"ellipse\" fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert_eq!(slide.notices, [covered("title", "Shape", 0, 0)]);
 }

@@ -455,7 +455,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             TagLayer::Front => {
                 if is_solid(tag, &theme) {
                     let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
-                    covers.push((tag.name.clone(), turned_bounds(layer.rect, centre, layer.rotate)));
+                    covers.push(Cover { name: tag.name.clone(), at: (layer.rect.x, layer.rect.y), bounds: turned_bounds(layer.rect, centre, layer.rotate) });
                 }
                 layers.push(layer);
                 texts.push(text);
@@ -814,25 +814,36 @@ fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
 }
 
 /// Whether nothing behind `tag` shows through it: a picture, a video, a model or a map, or a
-/// box or a shape filled with one colour that can't be seen through.
+/// box or a shape filled with one colour that can't be seen through. A line or an arrow is only
+/// its stroke, whatever its fill.
 fn is_solid(tag: &Tag, theme: &Theme) -> bool {
     match tag.name.as_str() {
         "Picture" | VIDEO_TAG | MODEL_TAG | MAP_TAG => true,
+        "Shape" if matches!(tag.attr("kind"), Some("line" | "arrow")) => false,
         "Box" | "Shape" => tag.attr("fill-to").is_none() && tag.attr("fill").and_then(|fill| resolve_colour(fill, theme)).is_some_and(|fill| fill.a == 255),
         _ => false,
     }
 }
 
-/// Says so of each region whose drawn lines of text are under one of `covers`, a solid tag's
-/// name and the box it's drawn in, once for each region and tag. `texts` are what `layers` drew.
-fn covered_notices(covers: &[(String, Rect)], layers: &[LayerSpec], texts: &[LayerText], notices: &mut Vec<Notice>) {
+/// A solid tag drawn in front of the regions.
+struct Cover {
+    name: String,
+    /// The corner its place gives, before it's turned, as it's written.
+    at: (f32, f32),
+    /// The box around it as it's drawn, turned.
+    bounds: Rect,
+}
+
+/// Says so of each region whose drawn lines of text are under one of `covers`, once for each
+/// region and tag. `texts` are what `layers` drew.
+fn covered_notices(covers: &[Cover], layers: &[LayerSpec], texts: &[LayerText], notices: &mut Vec<Notice>) {
     for (layer, text) in layers.iter().zip(texts) {
         let Some((region, _)) = text.region else { continue };
         let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
         let lines: Vec<Rect> = line_boxes(text).into_iter().map(|line| turned_bounds(line, centre, layer.rotate)).collect();
-        for (name, cover) in covers {
-            if lines.iter().any(|line| overlap(*line, *cover)) {
-                add_notice(notices, format!("Region {region}'s text is under the {name} at {}, {}.", cover.x.round() as i64, cover.y.round() as i64));
+        for Cover { name, at: (x, y), bounds } in covers {
+            if lines.iter().any(|line| overlap(*line, *bounds)) {
+                add_notice(notices, format!("Region {region}'s text is under the {name} at {}, {}.", x.round() as i64, y.round() as i64));
             }
         }
     }
