@@ -28,7 +28,7 @@ pub const SLIDE_HEIGHT: f32 = 1080.0;
 
 /// The attributes that place a component, which it doesn't see as props. `id` names it, so that
 /// a button can act on it.
-pub const PLACEMENT_ATTRS: [&str; 9] = ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"];
+pub const PLACEMENT_ATTRS: [&str; 10] = ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"];
 
 // The most a talk can ask for in a place on the slide, so one line of a settings block
 // can't make a layer that needs gigabytes.
@@ -422,15 +422,30 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
         layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
     }
+    // Back tags go after the background, before the regions, in the order written.
+    let mut back_at = 1;
     for block in &slide.blocks {
-        if let Block::Tag(tag) = block
-            && is_positioned(tag)
-        {
-            let placing = tag_placing(placing, &tag.range);
-            let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices, &slide.inline_elements));
-            layer.varies = varies;
-            layers.push(layer);
-            texts.push(LayerText { whole: true, ..text });
+        let Block::Tag(tag) = block else { continue };
+        if !is_positioned(tag) {
+            if tag.attr("layer").is_some() {
+                add_notice(&mut notices, LAYER_UNPLACED.to_string());
+            }
+            continue;
+        }
+        let placing = tag_placing(placing, &tag.range);
+        let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices, &slide.inline_elements));
+        layer.varies = varies;
+        let text = LayerText { whole: true, ..text };
+        match tag_layer(tag, &mut notices) {
+            TagLayer::Back => {
+                layers.insert(back_at, layer);
+                texts.insert(back_at, text);
+                back_at += 1;
+            }
+            TagLayer::Front => {
+                layers.push(layer);
+                texts.push(text);
+            }
         }
     }
     if let Some(footer) = footer_layer(talk, index, &theme, env.fonts) {
@@ -754,6 +769,32 @@ pub(crate) fn button_target_problem(on: &ButtonOn, layers: &[LayerSpec], steps: 
             (!layers.iter().any(interactive)).then(|| BUTTON_ON_NOTHING.to_string())
         }
         ButtonAction::Step(step) => (*step > steps).then(|| BUTTON_STEP_PAST.to_string()),
+    }
+}
+
+/// Where a placed tag is drawn among the slide's layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagLayer {
+    /// After the background and before the regions.
+    Back,
+    /// After the regions, before the footer.
+    Front,
+}
+
+/// What's said of `layer` on a tag that isn't placed on the slide.
+const LAYER_UNPLACED: &str = "Only a tag placed on the slide can go behind, so layer is ignored here.";
+
+/// Where `tag` asks to be drawn by its `layer`: `back` or `front`, in any case. Left out it's
+/// in front, and anything else says it's in front and is a notice.
+fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
+    let Some(value) = tag.attr("layer") else { return TagLayer::Front };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "back" => TagLayer::Back,
+        "front" => TagLayer::Front,
+        _ => {
+            add_notice(notices, format!("A tag's layer can be back or front, not {}, so it's drawn in front.", value.trim()));
+            TagLayer::Front
+        }
     }
 }
 

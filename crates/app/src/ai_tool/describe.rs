@@ -112,6 +112,7 @@ fn placement() -> Vec<SettingInfo> {
             "enter" => setting(name, "How the thing arrives on its click.", Some(&["appear", "fade", "fly-up"])),
             "align" => setting(name, "Where text sits across its width.", Some(&["left", "center", "right"])),
             "id" => setting(name, "A name for the thing, by which a button on its slide names it in `in` or `on`. No two things on a slide may have the same one.", None),
+            "layer" => setting(name, "Whether the thing is drawn in front of the regions' text, the default, or behind it, after the slide's background.", Some(&["front", "back"])),
             other => setting(other, "A setting every placed thing takes.", None),
         })
         .collect()

@@ -198,6 +198,48 @@ fn positioned_tags_are_above_the_regions_in_the_order_written() {
 }
 
 #[test]
+fn a_back_tag_is_drawn_under_the_regions() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n\nBody\n\n<Icon name=\"arrow-right\" x=\"2\" y=\"2\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 1.0, 100.0, 100.0, 2.0]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn back_tags_keep_the_order_written() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n\n<Box x=\"3\" y=\"3\" w=\"10\" h=\"10\" layer=\"back\" />\n\nBody\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 1.0, 3.0, 100.0, 100.0]);
+}
+
+#[test]
+fn a_layer_that_isnt_back_or_front_is_front_and_said() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"behind\" />\n\nBody\n\n<Icon name=\"arrow-right\" x=\"2\" y=\"2\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 100.0, 100.0, 1.0, 2.0]);
+    assert_eq!(slide.notices, [Notice("A tag's layer can be back or front, not behind, so it's drawn in front.".to_string())]);
+}
+
+#[test]
+fn layer_on_an_unplaced_tag_is_said() {
+    let (slide, _) = lay_out("<Box layer=\"back\">\n\nHi\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, [Notice("Only a tag placed on the slide can go behind, so layer is ignored here.".to_string())]);
+}
+
+#[test]
+fn a_back_tag_is_under_each_piece_of_a_click_each_region() {
+    let src = "---\nregion.body: click=each\n---\n\n# T\n\n- one\n- two\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let box_at = slide.layers.iter().position(|layer| layer.rect.x == 1.0).expect("the box has a layer");
+    let pieces: Vec<usize> = (0..slide.layers.len()).filter(|&at| slide.layers[at].click.is_some()).collect();
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    assert!(pieces.iter().all(|&piece| box_at < piece), "the box is at {box_at}, the pieces at {pieces:?}");
+}
+
+#[test]
 fn placement_numbers_that_cannot_be_read_count_as_absent() {
     let (slide, _) = lay_out("<Box x=\"oops\" y=\"NaN\" w=\"inf\" h=\"-inf\" />\n\nAfter\n", &[]);
     assert_eq!(slide.layers.len(), 2, "with none of the numbers readable, the box flows");
@@ -578,7 +620,7 @@ fn placing_an_item_and_its_part_is_a_problem() {
 
 #[test]
 fn placement_attributes_do_not_reach_the_component() {
-    assert_eq!(PLACEMENT_ATTRS, ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"]);
+    assert_eq!(PLACEMENT_ATTRS, ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"]);
     let src = "<Probe x=\"1\" rotate=\"2\" click=\"3\" note=\"kept\" />\n";
     let (slide, _) = lay_out_with(src, &[], &probe_registry());
     assert_eq!(text_of(slide.layers.last().unwrap()), "[][][][kept]");

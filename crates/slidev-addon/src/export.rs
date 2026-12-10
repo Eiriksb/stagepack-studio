@@ -321,6 +321,11 @@ fn is_positioned(tag: &Tag) -> bool {
     Place::of(tag).is_positioned()
 }
 
+/// Whether a placed tag asks to be drawn behind the regions, as the engine reads its `layer`.
+fn is_back(tag: &Tag) -> bool {
+    tag.attr("layer").is_some_and(|layer| layer.trim().eq_ignore_ascii_case("back"))
+}
+
 /// The CSS that places something at `x`, `y`, `w` by `h`, turned by `rotate`.
 fn placed_css(x: f32, y: f32, w: Option<f32>, h: Option<f32>, rotate: f32) -> Vec<String> {
     let mut css = vec!["position:absolute".to_string(), format!("left:{}px", px(x)), format!("top:{}px", px(y))];
@@ -735,6 +740,22 @@ impl<'a> Exporter<'a> {
         number_baked(&slide.blocks, &mut self.slide.baked_n);
         let layout = layout_of(slide).unwrap_or_else(|_| default_layout());
         let contents = assign_blocks(slide, layout);
+        let placed: Vec<&Tag> = slide
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Tag(tag) if is_positioned(tag) => Some(tag),
+                _ => None,
+            })
+            .collect();
+        let (back, front): (Vec<&Tag>, Vec<&Tag>) = placed.into_iter().partition(|tag| is_back(tag));
+        for tag in &back {
+            let written = self.tag(tag, true);
+            if !written.trim().is_empty() {
+                out.push_str(written.trim_end());
+                out.push_str("\n\n");
+            }
+        }
         for (region, blocks) in layout.regions.iter().zip(&contents) {
             if blocks.is_empty() {
                 continue;
@@ -742,18 +763,19 @@ impl<'a> Exporter<'a> {
             if layout.name == "two-columns" && region.name == "right" {
                 out.push_str("::right::\n\n");
             }
-            out.push_str(self.region(slide, region, blocks).trim_end());
+            let written = self.region(slide, region, blocks);
+            // A positioned element is painted over text that isn't, so over a tag behind it a
+            // region's text is positioned too, and painted after the tag, in the order written.
+            let moved = placement(region_line(slide, region.name), region).2;
+            let written = if !back.is_empty() && !moved { wrap("div", &["position:relative".to_string()], "", &written) } else { written };
+            out.push_str(written.trim_end());
             out.push_str("\n\n");
         }
-        for block in &slide.blocks {
-            if let Block::Tag(tag) = block
-                && is_positioned(tag)
-            {
-                let written = self.tag(tag, true);
-                if !written.trim().is_empty() {
-                    out.push_str(written.trim_end());
-                    out.push_str("\n\n");
-                }
+        for tag in &front {
+            let written = self.tag(tag, true);
+            if !written.trim().is_empty() {
+                out.push_str(written.trim_end());
+                out.push_str("\n\n");
             }
         }
         if let Some(notes) = &slide.notes {

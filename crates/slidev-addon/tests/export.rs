@@ -75,6 +75,21 @@ fn a_moved_region_is_a_positioned_div() {
 }
 
 #[test]
+fn a_back_tag_is_written_under_the_regions() {
+    let source = "# Over the box\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#336699\" layer=\"back\" />\n";
+    let (bundle, report) = export_with(source, Vec::new());
+    let markdown = slides_md(&bundle);
+    let tag = markdown.find("<div style=\"position:absolute;left:0px;top:0px;width:1920px;height:1080px").expect("the box is written");
+    let heading = markdown.find("# Over the box").expect("the heading is written");
+    assert!(tag < heading, "{markdown}");
+    // A positioned element is painted over text that isn't, so the heading is positioned too,
+    // and painted after the box, in the order written.
+    let wrapper = markdown[tag..heading].rfind("<div style=\"position:relative\">").expect("the heading is in a positioned div") + tag;
+    assert!(markdown[wrapper..heading].trim_start_matches("<div style=\"position:relative\">").trim().is_empty(), "{markdown}");
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
 fn boxes_text_and_shapes() {
     let mut source = String::from("---\nlayout: blank\n---\n\n");
     source += "<Box x=\"100\" y=\"100\" w=\"600\" h=\"300\" fill=\"#dbeafe\" outline=\"#1d4ed8\" outline-width=\"3\" radius=\"24\">\n\nIn a box, <Text color=\"red\" size=\"48\" bold>loud</Text> and <Text underline>marked</Text>, **bold**, *italic* and `code`.\n\n</Box>\n\n";
