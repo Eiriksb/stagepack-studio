@@ -1,6 +1,6 @@
 # Plan I8: what ran, and what to check by hand
 
-The run was on the `plan-i8` branch, in a debug build, on a Linux laptop, on 2026-12-10. The branch hasn't been pushed or merged. **Nothing here has run on Windows.** No test reached the internet, and every library and working copy in the tests was in a scratch folder.
+The run was on the `plan-i8` branch, in a debug build (the final quick run is under *The full run*), on a Linux laptop, on 2026-12-10. The branch hasn't been pushed or merged. **Nothing here has run on Windows.** No test reached the internet, and every library and working copy in the tests was in a scratch folder.
 
 ## What was built
 
@@ -21,6 +21,8 @@ Plan I8 closes the gaps found in rebuilding a real talk (`docs/superpowers/specs
 - A region `size=` outside 1 to 512 now gives a notice and the layout's size. Before, it was held to the limit (`0` became 1, `abc` was ignored).
 - `"layer"` is a reserved name: a component with a prop called `layer` is refused at build. No component in the repo has one.
 - Code inside `<Text>` did **not** change (Task 6).
+- A talk with a solid tag (a `Picture`, `Video`, `Model`, `Map`, or a `Box` or `Shape` with an opaque fill) over text now gets the covered notice, Task 4's. This is intended. The Tour and starter templates check clean; the tests that insert a Picture mark it `layer="back"`, and the reopen proptest allows covered notices.
+- The text-past-its-region notice measures to the next region below, the footer or the slide's bottom, not to the region's own box (see the final fix wave).
 - A talk that draws cleanly gets no new notice, and a talk with no `layer`, `table.*` or Box `size`/`color` draws as before. The engine goldens, the PowerPoint reference and the Slidev export fixtures are unchanged.
 
 ## Tests on Linux
@@ -35,28 +37,44 @@ From each task's report and the review notes:
 - Task 6: `code_inside_inline_text_is_code` (format) and three engine tests that check the mono font; all passed from the start, so they are regression guards.
 - Task 7: `a_box_sets_its_words_size_and_colour`, `a_text_inside_a_box_wins`, `a_box_inside_a_box_takes_the_outer_words_look` (red first), and `ai_tool` `a_box_colour_that_names_none_is_a_problem`.
 - Task 8: `every_slide_hidden_still_numbers_the_pages`, `a_bad_region_size_is_said`, `a_fractional_region_size_is_fine`, and the `region_value_is_the_word_the_engine_reads` property test brought into line; red first.
-- Task 9: `--test ai_tool` 48 passed (the guide's examples all check clean) and the full quick run, below.
+- Task 9: `--test ai_tool` 48 passed (the guide's examples all check clean) and the full quick runs, below.
 
 ## The full run
 
-`scripts/test-all.sh --quick` did **not** end with `all steps ok`. It printed:
+**Run 1** (after Task 9's first commit) failed with six items, three of them real I8 regressions:
+
+- Clippy: Task 8's property test used `.filter(..).next_back()`; clippy wanted `.rfind(..)`.
+- `ui_inspector` `a_shape_shows_its_fields_with_its_values`: the Box's form had gained *Text size* and *Text colour*, and the test expected the old list.
+- `untitled.rs`, three tests: the Tour template and a test's inserted Picture sat over the title, so Task 4's covered-text notice appeared.
+
+**Fixed in e4093a3:** `rfind` and two redundant closures in `builtins.rs` for clippy; the Box's form list in the inspector test (Shape keeps its own list, because a Shape draws no text of its own); the tests' inserted Picture is now `layer="back"`, and the proptest `any_edits_then_a_first_save_reopen_alike` tolerates covered notices on reopen. The Tour template itself is unchanged and checks clean.
+
+**Run 2** (after e4093a3) passed clippy; the workspace failed first on two timing tests that pass alone.
+
+**The final fix wave** (below) changed the engine, the Slidev export and the guides, so the quick run was repeated on the final code:
+
+**Run 3** (`scripts/test-all.sh --quick` on the final code, 2026-12-10) printed:
 
 ```
-clippy: FAILED
-workspace: FAILED the first time (6 tests); ok alone: a_closed_drawer_says_so a_guest_that_loops_while_loading_is_stopped; not shown to pass alone: a_first_pack_that_cannot_be_read_back_is_saved_and_says_so a_shape_shows_its_fields_with_its_values any_edits_then_a_first_save_reopen_alike the_first_save_writes_all_the_talk_uses
-components: FAILED the first time (1 tests); ok alone: a_big_talk_is_checked_quickly
+clippy: ok
+workspace: FAILED the first time (1 tests); ok alone: a_guest_that_loops_while_loading_is_stopped
+components: ok
 packaging: ok
 (--quick: the release timing step and the packaging tests that stage the app were skipped)
 SOME STEPS FAILED (logs in target/test-all)
 ```
 
-Real failures, from I8 code, found by this run and open when this record was written:
+The one failure is the known timing test, which fails under load and passes alone (`addon_host.rs`, a guest that loops while loading); the script's rerun of it alone passed. Every other test passed, including all the I8 ones. It is not a clean `all steps ok`, so the Windows run is still owed.
 
-- **Clippy**: `crates/engine/src/slide.rs:1288` (Task 8's property test) uses `.filter(..).next_back()`; clippy wants `.rfind(..)`.
-- **`ui_inspector` `a_shape_shows_its_fields_with_its_values`**: a Shape's form now lists *Text size* and *Text colour* after *Padding* (Task 7's labels); the test expects the old list.
-- **`untitled.rs`, three tests** (`the_first_save_writes_all_the_talk_uses`, `a_first_pack_that_cannot_be_read_back_is_saved_and_says_so`, `any_edits_then_a_first_save_reopen_alike`): the Tour template, and a title with two new Shapes, now check with *Region title's text is under the Picture at 640, 360.* (Task 4's covered-text notice). The spec says the starter and the examples check clean, so the tour or the rule needs a ruling.
+## The final fix wave
 
-Known flaky under load, seen during the plan and passing alone: builtins `a_models_still_is_drawn_at_its_view` (a 60 s wait on the 3D drawer), `a_big_talk_is_checked_quickly` and `a_picture_of_a_model_ends_cleanly_and_soon` (timing limits). In Task 3's run, `ui_slides` `no_compiler_says_so` failed only because `STUDIO_BUNDLE` was set, and an xtask Linux packaging test clashed on `target/staged-app`; neither is I8 code.
+Found by the whole-branch review and fixed after the tasks:
+
+- **The cut-off rule changed.** A wrapped two-line title (64 units, in a 140-high box on `content` and `two-columns`; 96, in a 220-high box on `title`) was reported as cut off though it draws fine. The text is now measured against the room it has: from the region's top down to the top of the next region below it that shares columns with it, else the footer's top (when the talk has a footer), else the slide's bottom. It is never less than the region's own height; the 1-unit tolerance and the notice copy are as before. A region's text that runs into empty space under its box is therefore no longer reported. The guide says so. Tests: `a_two_line_title_is_not_reported`, `a_title_that_runs_into_the_body_is_reported`, `body_text_past_the_slide_bottom_is_reported`, `text_with_room_under_its_box_is_not_reported`; the earlier overflow tests now place their region low (`y=900 h=100`).
+- **Slidev now exports a Box's `size` and `color`**, as `font-size` and `color` on the Box's div. Words inside inherit them; a `<Text>` inside wins. Test: `a_box_carries_its_words_size_and_colour`.
+- **A Box's `size` outside 1 to 512** (or not a number) gives *size={value} isn't a text size; it needs a number from 1 to 512.* and is ignored. Test: `a_box_size_outside_one_to_512_is_a_notice_and_is_ignored`.
+- The guide's `layer` wording: a component built before with a `layer` prop is refused when the talk is opened, not only at build; a bad `layer` is a notice.
+- `crates/app/tests/untitled.proptest-regressions` (two passing seeds) is kept in the repository.
 
 ## Hand checks for the owner
 
@@ -71,8 +89,8 @@ None of these has been done.
 
 ## Left over
 
-- The Slidev export ignores `<Box size color>`, with no notice. Open for the final review.
 - The editor's `region_value` (format crate) still reads the last finite `size=`, which can differ from the engine when the last one is out of range.
-- A `<Box size="0">` hides its words; Box `size` has no range check.
+- The covered check counts a line's leading, so a picture a few units under a title's words is reported.
+- The reopen proptest filters covered notices rather than comparing notices before and after saving.
 - Slidev gives no notice for a bad `layer` or an unreadable `table.*` colour.
 - The minor findings of each task's review are in the ledger.
