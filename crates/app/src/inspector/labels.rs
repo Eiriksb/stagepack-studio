@@ -30,6 +30,8 @@ const BUILT_INS: [(&str, &[Setting]); 10] = [
             ("outline-width", "Outline width", "How thick the outline is, in slide units."),
             ("radius", "Corner radius", "How round the box's corners are, in slide units."),
             ("padding", "Padding", "How much room is left between the box's edge and what is inside it, in slide units."),
+            ("size", "Text size", "The size of the words inside the box, in slide units, where they don't set their own."),
+            ("color", "Text colour", "The colour of the words inside the box, as a colour's name or `#rrggbb`, or `#rrggbbaa` to see through it, where they don't set their own."),
         ],
     ),
     (

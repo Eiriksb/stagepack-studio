@@ -182,8 +182,8 @@ pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
 const TABLE_COLOURS: [&str; 2] = ["table.line", "table.header"];
 
 /// The colour attributes of the built-in tags and of `<Text>`.
-const COLOUR_ATTRS: [(&str, &str); 10] =
-    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
+const COLOUR_ATTRS: [(&str, &str); 11] =
+    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Box", "color"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
 /// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and

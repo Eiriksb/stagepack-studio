@@ -1087,3 +1087,15 @@ fn fill_to_without_fill_is_a_problem() {
     assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
     assert_eq!(printed.lines().last(), Some("2 problems on 1 slide."), "{printed}");
 }
+
+#[test]
+fn a_box_colour_that_names_none_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("boxwords");
+    std::fs::create_dir_all(&talk).unwrap();
+    std::fs::write(talk.join("slides.md"), "# Words\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" color=\"nope\">\n\nCaption\n\n</Box>\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+}

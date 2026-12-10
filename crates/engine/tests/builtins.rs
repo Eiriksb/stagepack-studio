@@ -2568,3 +2568,41 @@ fn code_in_a_caption_is_drawn_in_the_mono_font() {
     let caption = "# Example talk\n\n<Box x=\"94\" y=\"808\" w=\"1037\" h=\"170\">\n\n<Picture src=\"shot.png\" w=\"200\" h=\"60\" />\n\n<Text size=\"24\" weight=\"600\">Example talk:</Text> <Text size=\"24\" color=\"muted\">the answer comes from `visual.json`, then opens</Text>\n\n</Box>\n";
     assert_code_is_mono(caption, &[("shot.png", png(200, 60))]);
 }
+
+const GREEN: (u8, u8, u8) = (0, 255, 0);
+
+/// The size of each run of native text in a slide's layers, in drawing order.
+fn run_sizes_of(slide: &LaidOutSlide) -> Vec<f32> {
+    slide.layers.iter().flat_map(|layer| native_runs(layer)).map(|run| run.size).collect()
+}
+
+/// The colour of the first glyph of each text in a slide's layers, in drawing order.
+fn all_glyph_colours(slide: &LaidOutSlide) -> Vec<(u8, u8, u8)> {
+    slide.layers.iter().flat_map(|layer| glyph_colours(layer)).collect()
+}
+
+#[test]
+fn a_box_sets_its_words_size_and_colour() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\" size=\"24\" color=\"#ff0000\">\n\nCaption\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    assert_eq!(all_glyph_colours(&slide), [RED]);
+    assert_eq!(run_sizes_of(&slide), [24.0]);
+}
+
+#[test]
+fn a_text_inside_a_box_wins() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"300\" size=\"24\" color=\"#ff0000\">\n\nRest\n\n<Text color=\"#00ff00\">\n\nOwn\n\n</Text>\n\nMore\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    let colours = all_glyph_colours(&slide);
+    assert!(colours.contains(&GREEN), "{colours:?}");
+    assert_eq!(colours.iter().filter(|c| **c == RED).count(), colours.len() - 1, "{colours:?}");
+    assert!(run_sizes_of(&slide).iter().all(|size| *size == 24.0));
+}
+
+#[test]
+fn a_box_inside_a_box_takes_the_outer_words_look() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"300\" size=\"24\" color=\"#ff0000\">\n\n<Box>\n\nInner\n\n</Box>\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    assert_eq!(all_glyph_colours(&slide), [RED]);
+    assert_eq!(run_sizes_of(&slide), [24.0]);
+}
