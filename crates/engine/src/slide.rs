@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target, is_hidden};
+use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target};
 use tiny_skia::PathBuilder;
 use toolkit::{Color, Registry, Theme};
 
@@ -12,7 +12,7 @@ use slides_components::shortened;
 use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timing, read_transition};
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
-use crate::text::limited_size;
+use crate::text::{MAX_TEXT_SIZE, MIN_TEXT_SIZE};
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox, line_boxes, turned_bounds};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
@@ -378,7 +378,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             empty: blocks.is_empty(),
             is_list: blocks.len() > 1 || blocks.iter().any(|block| matches!(block, Block::List { .. })),
         });
-        let size = region_size(slide, region);
+        let size = region_size(slide, region, &mut notices);
         let region = &RegionDef { align: region_align(slide, region, &mut notices), size, scale: size / region.size, ..*region };
         let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
             let RegionDef { name, size, bold, align, .. } = *region;
@@ -503,11 +503,12 @@ pub(crate) fn footer_words(talk: &Talk, index: usize) -> Option<(String, Option<
     if slide.settings.as_ref().and_then(|settings| settings.get("footer.hidden")) == Some("true") {
         return None;
     }
+    // A hidden slide isn't among the shown, so it has no page, unless every slide is hidden and
+    // the whole talk is numbered.
     let shown = crate::deck::shown_slides_of(talk);
     let page = shown
         .iter()
         .position(|&at| at == index)
-        .filter(|_| !is_hidden(slide))
         .map(|place| format!("{} / {}", place + 1, shown.len()));
     Some((name.to_string(), page))
 }
@@ -952,15 +953,17 @@ fn read_align(value: &str, what: &str, notices: &mut Vec<Notice>) -> Option<Alig
 }
 
 /// How big a region's text is on this slide: as its `region.<name>` settings line's `size`
-/// says, held to the limits of text, or as the layout has it. A word that isn't a finite
-/// number is ignored.
-fn region_size(slide: &Slide, region: &RegionDef) -> f32 {
-    let size = region_line(slide, region)
-        .split_whitespace()
-        .filter_map(|pair| pair.strip_prefix("size="))
-        .filter_map(|value| value.parse::<f32>().ok().filter(|value| value.is_finite()))
-        .next_back();
-    size.map_or(region.size, limited_size)
+/// says, a number from 1 to 512, or as the layout has it. A `size` that isn't such a number is
+/// a notice and is skipped; the last good one wins.
+fn region_size(slide: &Slide, region: &RegionDef, notices: &mut Vec<Notice>) -> f32 {
+    let mut size = region.size;
+    for value in region_line(slide, region).split_whitespace().filter_map(|pair| pair.strip_prefix("size=")) {
+        match value.parse::<f32>() {
+            Ok(number) if (MIN_TEXT_SIZE..=MAX_TEXT_SIZE).contains(&number) => size = number,
+            _ => add_notice(notices, format!("size={value} isn't a text size; it needs a number from 1 to 512.")),
+        }
+    }
+    size
 }
 
 /// How a region's text is aligned on this slide: as its `region.<name>` settings line's
@@ -1281,8 +1284,9 @@ mod region_words {
             };
             prop_assert_eq!(region_align(slide, region, &mut notices), align);
 
-            let size = value("size").map_or(region.size, |value| limited_size(value.parse::<f32>().expect("a number")));
-            prop_assert_eq!(region_size(slide, region), size);
+            // The last `size=` that is a number from 1 to 512 wins, as the engine reads it.
+            let size = words.iter().filter_map(|word| word.strip_prefix("size=")).filter_map(|value| value.parse::<f32>().ok()).filter(|size| (1.0..=512.0).contains(size)).next_back().unwrap_or(region.size);
+            prop_assert_eq!(region_size(slide, region, &mut notices), size);
         }
     }
 }

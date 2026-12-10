@@ -680,10 +680,22 @@ fn a_regions_size_sets_its_words_and_headings() {
 }
 
 #[test]
-fn size_is_held_to_its_limits() {
-    for (word, size) in [("size=0", 1.0), ("size=9999", 512.0)] {
-        assert_eq!(run_sizes(&sized_left(word, "words"), "words"), [size], "{word}");
+fn a_bad_region_size_is_said() {
+    for word in ["0", "-3", "abc", "600"] {
+        let source = sized_left(&format!("size={word}"), "words");
+        assert_eq!(run_sizes(&source, "words"), [40.0], "size={word}");
+        let (slide, _) = lay_out(&source);
+        assert_eq!(slide.notices.len(), 1, "size={word}: {:?}", slide.notices);
+        assert_eq!(slide.notices[0].0, format!("size={word} isn't a text size; it needs a number from 1 to 512."));
     }
+}
+
+#[test]
+fn a_fractional_region_size_is_fine() {
+    let source = sized_left("size=12.5", "words");
+    assert_eq!(run_sizes(&source, "words"), [12.5]);
+    let (slide, _) = lay_out(&source);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
 }
 
 #[test]
