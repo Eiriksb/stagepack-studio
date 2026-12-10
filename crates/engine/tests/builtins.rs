@@ -2573,12 +2573,12 @@ const GREEN: (u8, u8, u8) = (0, 255, 0);
 
 /// The size of each run of native text in a slide's layers, in drawing order.
 fn run_sizes_of(slide: &LaidOutSlide) -> Vec<f32> {
-    slide.layers.iter().flat_map(|layer| native_runs(layer)).map(|run| run.size).collect()
+    slide.layers.iter().flat_map(native_runs).map(|run| run.size).collect()
 }
 
 /// The colour of the first glyph of each text in a slide's layers, in drawing order.
 fn all_glyph_colours(slide: &LaidOutSlide) -> Vec<(u8, u8, u8)> {
-    slide.layers.iter().flat_map(|layer| glyph_colours(layer)).collect()
+    slide.layers.iter().flat_map(glyph_colours).collect()
 }
 
 #[test]

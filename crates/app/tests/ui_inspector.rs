@@ -290,7 +290,7 @@ fn a_shape_shows_its_fields_with_its_values(cx: &mut TestAppContext) {
     select(&typing, cx, "<Box");
     assert_eq!(
         labels(&typing, cx),
-        ["Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Corner radius", "Padding", "Left", "Top", "Width", "Height", "Turn"]
+        ["Fill", "Fade to", "Fade direction", "Outline", "Outline width", "Corner radius", "Padding", "Text size", "Text colour", "Left", "Top", "Width", "Height", "Turn"]
     );
     assert_eq!(shown(&typing, cx, "radius").as_deref(), Some("32"));
     assert_eq!(label_of(&typing, cx, INSPECTOR_HEADING_ID).as_deref(), Some("Text box"));

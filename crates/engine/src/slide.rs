@@ -1285,7 +1285,7 @@ mod region_words {
             prop_assert_eq!(region_align(slide, region, &mut notices), align);
 
             // The last `size=` that is a number from 1 to 512 wins, as the engine reads it.
-            let size = words.iter().filter_map(|word| word.strip_prefix("size=")).filter_map(|value| value.parse::<f32>().ok()).filter(|size| (1.0..=512.0).contains(size)).next_back().unwrap_or(region.size);
+            let size = words.iter().filter_map(|word| word.strip_prefix("size=")).filter_map(|value| value.parse::<f32>().ok()).rfind(|size| (1.0..=512.0).contains(size)).unwrap_or(region.size);
             prop_assert_eq!(region_size(slide, region, &mut notices), size);
         }
     }
