@@ -104,6 +104,18 @@ fn boxes_text_and_shapes() {
 }
 
 #[test]
+fn a_box_carries_its_words_size_and_colour() {
+    let source = "---\nlayout: blank\n---\n\n<Box x=\"100\" y=\"100\" w=\"600\" h=\"100\" size=\"24\" color=\"#ff0000\">\n\nCaption\n\n</Box>\n\n<Box x=\"100\" y=\"300\" w=\"600\" h=\"100\" size=\"0\" color=\"muted\">\n\nOther\n\n</Box>\n";
+    let (bundle, report) = export_with(source, Vec::new());
+    let markdown = slides_md(&bundle);
+    let caption = markdown.lines().find(|line| line.contains("<div") && line.contains("left:100px") && line.contains("top:100px")).expect("the first box");
+    assert!(caption.contains("color:#ff0000") && caption.contains("font-size:24px"), "{markdown}");
+    let other = markdown.lines().find(|line| line.contains("top:300px")).expect("the second box");
+    assert!(other.contains("color:#") && !other.contains("font-size"), "{markdown}");
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
 fn pictures_are_copied_to_public() {
     let source = "# Pictures\n\n![A pool](assets/pool.png)\n\n<Picture src=\"assets/photos/crab.jpg\" x=\"1000\" y=\"300\" w=\"480\" />\n\n<Picture src=\"assets/missing.png\" />\n\n<Video src=\"assets/waves.mp4\" x=\"100\" y=\"600\" w=\"640\" h=\"360\" loop />\n";
     let files = vec![file("assets/pool.png", PNG), file("assets/photos/crab.jpg", b"jpeg"), file("assets/waves.mp4", b"mp4"), file("assets/unused.png", PNG)];

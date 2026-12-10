@@ -308,7 +308,7 @@ fn check_says_when_text_runs_past_its_region() {
     let dir = tempfile::tempdir().unwrap();
     let talk = dir.path().join("talk");
     std::fs::create_dir_all(&talk).unwrap();
-    let slides = "---\nlayout: two-columns\nregion.left: h=100\n---\n\n# Too much\n\n<Region name=\"left\" />\n\nOne one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five\n";
+    let slides = "---\nlayout: two-columns\nregion.left: y=900 h=100\n---\n\n# Too much\n\n<Region name=\"left\" />\n\nOne one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five\n";
     std::fs::write(talk.join("slides.md"), slides).unwrap();
 
     let output = run(&["check", talk.to_str().unwrap()], dir.path());

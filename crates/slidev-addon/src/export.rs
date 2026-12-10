@@ -1224,6 +1224,9 @@ impl<'a> Exporter<'a> {
                     .unwrap_or(if fill.is_some() || outline.is_some() { DEFAULT_BOX_PADDING } else { 0.0 })
                     .clamp(0.0, MAX_SIZE);
                 let fade = fill.as_ref().and_then(|_| self.fade(tag));
+                // The words inside take this colour and size, as in the app, unless they set their own.
+                css.extend(self.colour(tag.attr("color")).map(|color| format!("color:{color}")));
+                css.extend(number(tag.attr("size")).filter(|size| (1.0..=512.0).contains(size)).map(|size| format!("font-size:{}px", px(size))));
                 css.extend(match (&fill, fade) {
                     (Some(fill), Some((to, side))) => Some(format!("background:linear-gradient(to {side},{fill},{to})")),
                     (Some(fill), None) => Some(format!("background:{fill}")),

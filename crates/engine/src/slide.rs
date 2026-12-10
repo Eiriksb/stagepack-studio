@@ -367,6 +367,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
     let layout = slide_layout(slide, &mut notices);
     let contents = assign_blocks(slide, layout, &mut notices);
 
+    let footer_top = if footer_words(talk, index).is_some() { FOOTER_BAND.y } else { SLIDE_HEIGHT };
     for (region, blocks) in layout.regions.iter().zip(&contents) {
         let (rect, rotate, moved) = placement(slide, region);
         let (rect, rotate) = region_placing(placing, region.name).map_or((rect, rotate), |placing| placed_at(rect, rotate, placing));
@@ -412,7 +413,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                         *taken = steps;
                     }
                     let bottom = pieces.iter().map(|piece| piece.rect.y + piece.rect.h).fold(0.0, f32::max);
-                    note_overflow(&mut notices, region.name, bottom, rect.h);
+                    note_overflow(&mut notices, region.name, bottom, room_below(slide, layout, placing, region.name, rect, footer_top));
                     for (step, piece) in pieces.into_iter().enumerate() {
                         let rect = Rect { x: rect.x + piece.rect.x, y: rect.y + piece.rect.y, ..piece.rect };
                         layers.push(LayerSpec {
@@ -442,7 +443,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             }
         }
         let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
-        note_overflow(&mut notices, region.name, drawing.height, rect.h);
+        note_overflow(&mut notices, region.name, drawing.height, room_below(slide, layout, placing, region.name, rect, footer_top));
         let (items, native) = (drawing.items, drawing.native);
         layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
@@ -872,6 +873,22 @@ fn overlap(a: Rect, b: Rect) -> bool {
 }
 
 /// Says so if text `drawn` units tall runs more than a unit past the bottom of a region `height` tall.
+/// How far down from `rect`'s top its text can run before it's cut off or meets something: to
+/// the top of the nearest other region below it that shares columns with it, else `floor` (the
+/// footer's top, or the slide's bottom). Never less than the region's own height.
+fn room_below(slide: &Slide, layout: &LayoutDef, placing: &[Placing], name: &str, rect: Rect, floor: f32) -> f32 {
+    let mut limit = floor;
+    for other in layout.regions.iter().filter(|other| other.name != name) {
+        let (at, rotate, _) = placement(slide, other);
+        let (at, _) = region_placing(placing, other.name).map_or((at, rotate), |placing| placed_at(at, rotate, placing));
+        let shares_columns = at.x < rect.x + rect.w && rect.x < at.x + at.w;
+        if shares_columns && at.y > rect.y {
+            limit = limit.min(at.y);
+        }
+    }
+    (limit - rect.y).max(rect.h)
+}
+
 fn note_overflow(notices: &mut Vec<Notice>, name: &str, drawn: f32, height: f32) {
     if drawn > height + 1.0 {
         add_notice(notices, format!("The text in region {name} runs {} units past its height.", (drawn - height).round()));

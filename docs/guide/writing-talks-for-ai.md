@@ -190,7 +190,7 @@ A placed tag is drawn in front of the slide's text by default. Give it `layer="b
 <Picture src="assets/photo.png" x="0" y="0" w="1920" h="1080" layer="back" />
 ```
 
-A `layer` that is neither `back` nor `front` is a problem, and the tag is drawn in front. A tag with no place can't go behind, and `check` says so. Boxes and Cards written inside a region's text belong to the region, so they are drawn above back tags.
+A `layer` that is neither `back` nor `front` is a `check` notice, and the tag is drawn in front. A tag with no place can't go behind, and `check` says so. Boxes and Cards written inside a region's text belong to the region, so they are drawn above back tags.
 
 ### See-through colours and fades
 
@@ -212,7 +212,7 @@ A note, smaller than the slide's text.
 
 Beyond missing files and bad values, `check` reports what the layout shows, so you don't have to find it in a picture:
 
-- *The text in region left runs 64 units past its height.* A region's text goes past the bottom of its box (by more than 1 unit). Cut words, lower `size`, or give the region more height.
+- *The text in region left runs 64 units past its height.* A region's text goes past the room it has (by more than 1 unit). That room runs from the top of the region down to the top of the next region below it that shares its columns, or else to the footer's top, or else to the bottom of the slide. A title of two lines on a content slide fits; one of three runs into the body. Cut words, lower `size`, or move or shorten the region below it.
 - *Region title's text is under the Video at 0, 0.* A placed tag in front, that paints a solid area, lies over a line of a region's text. A `Picture`, `Video`, `Model` or `Map` does; so does a `Box` or `Shape` whose `fill` is solid and has no `fill-to`. A see-through fill, placed words and a `layer="back"` tag are never reported. Move the tag, or put it behind.
 - *A Kicker written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after.* A tag with `x`, `y`, `w`, `h` or `layer` written in the middle of a paragraph, list item or table cell. It is still drawn in the line.
 - *size=abc isn't a text size; it needs a number from 1 to 512.* A bad `region.NAME: size=`. The layout's size is used.

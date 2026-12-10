@@ -704,6 +704,44 @@ fn the_title_regions_size_can_be_set() {
     assert_eq!(run_sizes(source, "# Big"), [48.0]);
 }
 
+const LONG_TITLE: &str = "What the rebuild found and what we did about it when the talk grew a good deal longer than before";
+
+/// The notices a slide in `layout` with `title` as its heading and `body` under it has.
+fn notices_of(layout: &str, title: &str, body: &str) -> Vec<String> {
+    let (slide, _) = lay_out(&format!("---\nlayout: {layout}\n---\n# {title}\n\n{body}\n"));
+    slide.notices.into_iter().map(|notice| notice.0).collect()
+}
+
+#[test]
+fn a_two_line_title_is_not_reported() {
+    for layout in ["content", "two-columns", "title"] {
+        let title = if layout == "title" { "What the rebuild found and what we did about it" } else { LONG_TITLE };
+        assert_eq!(notices_of(layout, title, "A line under it"), Vec::<String>::new(), "{layout}");
+    }
+}
+
+#[test]
+fn a_title_that_runs_into_the_body_is_reported() {
+    let long = format!("{LONG_TITLE} {LONG_TITLE} {LONG_TITLE}");
+    for layout in ["content", "two-columns", "title"] {
+        let notices = notices_of(layout, &long, "A line under it");
+        assert!(notices.iter().any(|notice| notice.starts_with("The text in region title runs ")), "{layout}: {notices:?}");
+    }
+}
+
+#[test]
+fn body_text_past_the_slide_bottom_is_reported() {
+    let many = (1..=30).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n\n");
+    let notices = notices_of("content", "Short", &many);
+    assert!(notices.iter().any(|notice| notice.starts_with("The text in region body runs ")), "{notices:?}");
+}
+
+#[test]
+fn text_with_room_under_its_box_is_not_reported() {
+    let notices = notices_of("content", "Short", "One\n\nTwo\n\nThree");
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
 const FIVE_PARAGRAPHS: &str = "One one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five";
 
 /// How far down the text of the layer that starts with `first` goes, from its top.
@@ -716,8 +754,8 @@ fn drawn_height(source: &str, first: &str) -> f32 {
 #[test]
 fn a_region_that_runs_over_is_reported() {
     let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
-    let (slide, _) = lay_out(&sized_left("h=100", FIVE_PARAGRAPHS));
-    let n = (drawn - 100.0).round();
+    let (slide, _) = lay_out(&sized_left("y=900 h=100", FIVE_PARAGRAPHS));
+    let n = (drawn - 180.0).round();
     assert!(n > 1.0, "{drawn}");
     assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
     assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));
@@ -725,14 +763,14 @@ fn a_region_that_runs_over_is_reported() {
 
 #[test]
 fn a_region_that_fits_says_nothing() {
-    let (slide, _) = lay_out(&sized_left("h=100", "One short line"));
+    let (slide, _) = lay_out(&sized_left("y=900 h=100", "One short line"));
     assert!(slide.notices.is_empty(), "{:?}", slide.notices);
 }
 
 #[test]
 fn a_region_within_a_unit_says_nothing() {
     let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
-    let (slide, _) = lay_out(&sized_left(&format!("h={}", drawn - 0.5), FIVE_PARAGRAPHS));
+    let (slide, _) = lay_out(&sized_left(&format!("y={} h=10", 1080.0 - drawn + 0.5), FIVE_PARAGRAPHS));
     assert!(slide.notices.is_empty(), "{:?}", slide.notices);
 }
 
@@ -743,8 +781,8 @@ fn a_click_each_region_that_runs_over_is_reported() {
     let pieces: Vec<&LayerSpec> = tall.layers.iter().filter(|layer| layer.click.is_some()).collect();
     let top = pieces.iter().map(|layer| layer.rect.y).fold(f32::MAX, f32::min);
     let drawn = pieces.iter().map(|layer| layer.rect.y + layer.rect.h).fold(0.0, f32::max) - top;
-    let (slide, _) = lay_out(&sized_left("h=100 click=each", FIVE_PARAGRAPHS));
-    let n = (drawn - 100.0).round();
+    let (slide, _) = lay_out(&sized_left("y=900 h=100 click=each", FIVE_PARAGRAPHS));
+    let n = (drawn - 180.0).round();
     assert!(n > 1.0, "{drawn}");
     assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
     assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));

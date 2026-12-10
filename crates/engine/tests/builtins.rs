@@ -2590,6 +2590,18 @@ fn a_box_sets_its_words_size_and_colour() {
 }
 
 #[test]
+fn a_box_size_outside_one_to_512_is_a_notice_and_is_ignored() {
+    for value in ["0", "-5", "513", "big"] {
+        let source = format!("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\" size=\"{value}\">\n\nCaption\n\n</Box>\n");
+        let (slide, _) = lay_out(&source, &[]);
+        let said: Vec<&str> = slide.notices.iter().map(|notice| notice.0.as_str()).collect();
+        assert_eq!(said, [format!("size={value} isn't a text size; it needs a number from 1 to 512.")], "{value}");
+        let plain = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\">\n\nCaption\n\n</Box>\n", &[]).0;
+        assert_eq!(run_sizes_of(&slide), run_sizes_of(&plain), "{value}");
+    }
+}
+
+#[test]
 fn a_text_inside_a_box_wins() {
     let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"300\" size=\"24\" color=\"#ff0000\">\n\nRest\n\n<Text color=\"#00ff00\">\n\nOwn\n\n</Text>\n\nMore\n\n</Box>\n", &[]);
     assert_eq!(slide.notices, []);

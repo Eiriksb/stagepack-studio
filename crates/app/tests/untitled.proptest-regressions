@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ad23b0c0d76d3238871edd3980019314901c41e05bb2166ae8db125a4e94bc87 # shrinks to which = 0, edits = [Shape, Shape, ToBack, Type("A")], packed = false
+cc 947d9e3ea25968801e8cf18bc5aeb497b7deea24a3291287e9a31272b11a8bd4 # shrinks to which = 0, edits = [Type("a"), Shape, AddSlide], packed = false
