@@ -2411,3 +2411,31 @@ fn an_icon_and_a_box_go_inline() {
     assert!((layer.rect.x + fill.x() - boxed.x).abs() < 0.01 && (fill.width() - boxed.w).abs() < 0.01, "{fill:?} for {boxed:?}");
     assert!(boxed.x > inline[0].rect.x + inline[0].rect.w, "{boxed:?} after {:?}", inline[0].rect);
 }
+
+fn cannot_place(tag: &str) -> Notice {
+    Notice(format!("A {tag} written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after."))
+}
+
+#[test]
+fn a_placed_tag_inside_a_sentence_says_so() {
+    let (slide, _) = lay_out("Words <Kicker x=\"94\" y=\"410\" w=\"1700\" h=\"30\">Words</Kicker>\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Kicker")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_placed_tag_alone_on_one_line_inside_a_paragraph_says_so() {
+    let (slide, _) = lay_out("<Chip x=\"10\">maskinen</Chip>\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Chip")), "{:?}", slide.notices);
+}
+
+#[test]
+fn layer_inside_a_sentence_says_so() {
+    let (slide, _) = lay_out("Hi <Icon name=\"arrow-right\" layer=\"back\" />\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Icon")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_tag_in_a_sentence_with_no_place_says_nothing() {
+    let (slide, _) = lay_out("Hi <Icon name=\"arrow-right\" />\n", &[]);
+    assert_eq!(slide.notices, Vec::<Notice>::new());
+}

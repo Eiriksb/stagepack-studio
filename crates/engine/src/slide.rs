@@ -325,6 +325,12 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
         .filter(|name| matches!(name.as_str(), "Region" | "Notes"))
         .map(|name| Notice(in_the_middle_of_a_line(name)))
         .collect();
+    // A tag written inside a line of text is drawn there, so a place or layer on it has no effect.
+    for tag in &slide.inline_elements {
+        if ["x", "y", "w", "h", "layer"].iter().any(|name| tag.attr(name).is_some()) {
+            add_notice(&mut notices, format!("A {} written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after.", tag.name));
+        }
+    }
     let mut layers = vec![background(&theme)];
     let mut texts = vec![LayerText::default()];
     if let Some(error) = &slide.error {
