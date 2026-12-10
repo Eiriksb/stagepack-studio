@@ -177,7 +177,7 @@ fn describe_without_a_talk_lists_every_built_in() {
     assert_eq!(layouts[2]["regions"], serde_json::json!(["title", "left", "right"]));
     assert_eq!(layouts[2]["main"], "left");
 
-    assert_eq!(names(&json, "placement"), ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"]);
+    assert_eq!(names(&json, "placement"), ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"]);
     let enter = json["placement"].as_array().unwrap().iter().find(|item| item["name"] == "enter").unwrap();
     assert_eq!(enter["values"], serde_json::json!(["appear", "fade", "fly-up"]));
     assert!(names(&json, "slide_settings").contains(&"transition".to_string()));
@@ -297,6 +297,21 @@ fn check_says_each_problem_by_slide() {
     let output = run(&["check", clean.to_str().unwrap()], dir.path());
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
     assert_eq!(text(&output.stdout), "No problems found.\n");
+}
+
+#[test]
+fn check_says_when_text_runs_past_its_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "---\nlayout: two-columns\nregion.left: h=100\n---\n\n# Too much\n\n<Region name=\"left\" />\n\nOne one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: The text in region left runs "), "{printed}");
+    assert!(printed.contains(" units past its height."), "{printed}");
 }
 
 #[cfg(unix)]

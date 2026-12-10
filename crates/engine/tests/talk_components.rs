@@ -1455,7 +1455,8 @@ fn a_paragraph_draws_at_most_64_components_in_good_time() {
     // A paragraph filling a slide's 32 KiB with boxes in a line, about 2,500 of them.
     let line = "<Box>x</Box> ".repeat((32 * 1024 - 64) / 13);
     let files = Files::default();
-    files.put("slides.md", format!("{line}\n"));
+    // Tall enough that the paragraph isn't also reported as running past its region.
+    files.put("slides.md", format!("---\nregion.body: h=10000\n---\n{line}\n"));
     let mut deck = open(&files);
     let started = Instant::now();
     let notices = deck.notices(0);

@@ -395,6 +395,8 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                     if let Some((_, taken)) = each_regions.last_mut() {
                         *taken = steps;
                     }
+                    let bottom = pieces.iter().map(|piece| piece.rect.y + piece.rect.h).fold(0.0, f32::max);
+                    note_overflow(&mut notices, region.name, bottom, rect.h);
                     for (step, piece) in pieces.into_iter().enumerate() {
                         let rect = Rect { x: rect.x + piece.rect.x, y: rect.y + piece.rect.y, ..piece.rect };
                         layers.push(LayerSpec {
@@ -424,6 +426,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             }
         }
         let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
+        note_overflow(&mut notices, region.name, drawing.height, rect.h);
         let (items, native) = (drawing.items, drawing.native);
         layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
@@ -801,6 +804,13 @@ fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
             add_notice(notices, format!("A tag's layer can be back or front, not {}, so it's drawn in front.", value.trim()));
             TagLayer::Front
         }
+    }
+}
+
+/// Says so if text `drawn` units tall runs more than a unit past the bottom of a region `height` tall.
+fn note_overflow(notices: &mut Vec<Notice>, name: &str, drawn: f32, height: f32) {
+    if drawn > height + 1.0 {
+        add_notice(notices, format!("The text in region {name} runs {} units past its height.", (drawn - height).round()));
     }
 }
 

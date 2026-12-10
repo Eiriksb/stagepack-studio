@@ -306,6 +306,8 @@ pub(crate) struct Drawing {
     pub hits: Vec<(String, Rect)>,
     /// The state an interactive component is drawn from, if the layer is one: 0 for none yet.
     pub interactive: Option<u64>,
+    /// How tall the laid-out column is, which can be more than the region's height.
+    pub height: f32,
 }
 
 /// A column with the gap between blocks.
@@ -442,7 +444,8 @@ impl<'a, 'env> Flow<'a, 'env> {
         let mut items = Vec::new();
         self.draw(root, (0.0, 0.0), &mut items);
         let native = self.native(root, (0.0, 0.0));
-        Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive }
+        let height = self.tree.layout(root).expect("every node is in the tree").size.height;
+        Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive, height }
     }
 
     /// A flow for a component in a line of this one's text, `width` wide, its text looking
@@ -478,7 +481,8 @@ impl<'a, 'env> Flow<'a, 'env> {
         let size = self.tree.layout(content.unwrap_or(hug)).expect("every node is in the tree").size;
         let mut items = Vec::new();
         self.draw(root, (0.0, 0.0), &mut items);
-        let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive };
+        let height = self.tree.layout(root).expect("every node is in the tree").size.height;
+        let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive, height };
         ((size.width, size.height), drawing)
     }
 

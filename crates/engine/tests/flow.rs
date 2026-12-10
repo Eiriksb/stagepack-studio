@@ -617,3 +617,49 @@ fn the_title_regions_size_can_be_set() {
     let source = "---\nregion.title: size=48\n---\n# Big\n";
     assert_eq!(run_sizes(source, "# Big"), [48.0]);
 }
+
+const FIVE_PARAGRAPHS: &str = "One one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five";
+
+/// How far down the text of the layer that starts with `first` goes, from its top.
+fn drawn_height(source: &str, first: &str) -> f32 {
+    let (slide, _) = lay_out(source);
+    let layer = slide.layers.iter().find(|layer| layer.source.as_ref().is_some_and(|range| source[range.clone()].starts_with(first))).expect("a layer");
+    text_boxes(layer).iter().map(|(_, y, height)| y + height).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_region_that_runs_over_is_reported() {
+    let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
+    let (slide, _) = lay_out(&sized_left("h=100", FIVE_PARAGRAPHS));
+    let n = (drawn - 100.0).round();
+    assert!(n > 1.0, "{drawn}");
+    assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
+    assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));
+}
+
+#[test]
+fn a_region_that_fits_says_nothing() {
+    let (slide, _) = lay_out(&sized_left("h=100", "One short line"));
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_region_within_a_unit_says_nothing() {
+    let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
+    let (slide, _) = lay_out(&sized_left(&format!("h={}", drawn - 0.5), FIVE_PARAGRAPHS));
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_click_each_region_that_runs_over_is_reported() {
+    // The pieces are drawn on their own, so the region's drawn height is the last one's bottom.
+    let (tall, _) = lay_out(&sized_left("h=2000 click=each", FIVE_PARAGRAPHS));
+    let pieces: Vec<&LayerSpec> = tall.layers.iter().filter(|layer| layer.click.is_some()).collect();
+    let top = pieces.iter().map(|layer| layer.rect.y).fold(f32::MAX, f32::min);
+    let drawn = pieces.iter().map(|layer| layer.rect.y + layer.rect.h).fold(0.0, f32::max) - top;
+    let (slide, _) = lay_out(&sized_left("h=100 click=each", FIVE_PARAGRAPHS));
+    let n = (drawn - 100.0).round();
+    assert!(n > 1.0, "{drawn}");
+    assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
+    assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));
+}
