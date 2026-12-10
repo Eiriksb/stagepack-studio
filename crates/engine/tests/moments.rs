@@ -93,6 +93,7 @@ fn lay_out_at(source: &str, moment: Moment) -> LaidOutSlide {
         components: &mut TalkComponents::none(),
         moment,
         asks: ComponentAsks::default(),
+        table: TableLook::default(),
     };
     layout_slide(&talk, 0, &mut env)
 }

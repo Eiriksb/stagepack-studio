@@ -16,7 +16,7 @@ fn lay_out_using(source: &str, files: &[(&str, Vec<u8>)], registry: &Registry) -
     let mut fonts = Fonts::bundled_only();
     let talk = parse_talk(source);
     let files = MapFiles(files.iter().map(|(path, bytes)| (path.to_string(), bytes.clone())).collect());
-    layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry, files: &files, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() })
+    layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry, files: &files, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() })
 }
 
 fn lay_out_with(source: &str, files: &[(&str, Vec<u8>)]) -> LaidOutSlide {
@@ -394,7 +394,7 @@ fn a_shape_around_a_stack_of_texts_keeps_them_apart() {
 fn table_sizes_are_those_of_the_layout() {
     let slide = lay_out("# T\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
     let element = &slide.layers.last().unwrap().native[0];
-    let NativeContent::Table { rows, column_widths, row_heights, line } = &element.content else { panic!() };
+    let NativeContent::Table { rows, column_widths, row_heights, line, .. } = &element.content else { panic!() };
     // The table's box has room for its last outlines, which are one unit wide.
     assert_eq!(column_widths.iter().sum::<f32>() + 1.0, element.rect.w);
     assert_eq!(row_heights.iter().sum::<f32>() + 1.0, element.rect.h);
@@ -402,6 +402,14 @@ fn table_sizes_are_those_of_the_layout() {
     assert_eq!(text_of(&rows[1][1][0]), "2");
     assert_eq!(rows[0][0][0].runs[0].weight, 700);
     assert_eq!(rows[1][0][0].runs[0].weight, 400);
+}
+
+#[test]
+fn a_native_table_carries_its_lines() {
+    let slide = lay_out("---\ntable.lines: rows\ntable.line: #ff0000\n---\n\n# T\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    let NativeContent::Table { lines, line, .. } = &slide.layers.last().unwrap().native[0].content else { panic!() };
+    assert_eq!(*lines, TableLines::Rows);
+    assert_eq!(*line, Color::rgb(255, 0, 0));
 }
 
 #[test]

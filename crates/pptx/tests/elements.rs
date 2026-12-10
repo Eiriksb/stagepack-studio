@@ -2,7 +2,7 @@
 //! the matching input. `tests/reference/README.md` says which call made each reference file and
 //! which native value stands for each JavaScript object.
 
-use slides_engine::{Align, Bullet, NativeContent, NativeParagraph, NativeRun, PathStep, Rect};
+use slides_engine::{Align, Bullet, NativeContent, NativeParagraph, NativeRun, PathStep, Rect, TableLines};
 use slides_pptx::shapes::{self, Ph};
 use slides_pptx::table;
 use slides_pptx::text::{self, Anchor, Autofit, BodyOptions, TextCtx};
@@ -343,7 +343,7 @@ fn a_rounded_box_gets_its_radius() {
 
 #[test]
 fn tables_and_pictures_are_not_shapes() {
-    let table = NativeContent::Table { rows: vec![], column_widths: vec![], row_heights: vec![], line: INK };
+    let table = NativeContent::Table { rows: vec![], column_widths: vec![], row_heights: vec![], line: INK, lines: TableLines::Grid };
     assert!(shapes::shape_xml(4, BOX, &table, &mut ctx()).is_none());
 }
 
@@ -400,6 +400,34 @@ fn tables_match_the_reference() {
     let xml = table::table_xml(&rows, &[300.0, 420.0], &[100.0, 116.0], BOX, INK, &mut ctx());
     assert_eq!(xml, include_str!("reference/table-2x2.xml"));
     assert_eq!(table::table_styles_xml(), include_str!("reference/table-styles.xml"));
+}
+
+#[test]
+fn a_rows_table_has_only_bottom_borders() {
+    let red = Color::rgb(255, 0, 0);
+    let rows = vec![
+        vec![cell("A", true), cell("B", true)],
+        vec![cell("c", false), cell("d", false)],
+        vec![cell("e", false), cell("f", false)],
+    ];
+    let xml = table::table_xml_lined(&rows, &[300.0, 420.0], &[100.0, 116.0, 116.0], BOX, red, TableLines::Rows, &mut ctx());
+    let bottom = format!("<a:lnB w=\"6350\">{}</a:lnB>", xml::solid_fill_of(red));
+    let written: Vec<&str> = xml.split("<a:tr ").skip(1).collect();
+    assert_eq!(written.len(), 3);
+    for (r, row) in written.iter().enumerate() {
+        let wanted = if r + 1 < written.len() { 2 } else { 0 };
+        assert_eq!(row.matches(&bottom).count(), wanted, "row {r}: {row}");
+        assert_eq!(row.matches("<a:lnB").count(), wanted, "row {r}: {row}");
+        for side in ["<a:lnL", "<a:lnR", "<a:lnT"] {
+            assert!(!row.contains(side), "row {r} has {side}: {row}");
+        }
+    }
+    // With no lines, no cell has a border.
+    let none = table::table_xml_lined(&rows, &[300.0, 420.0], &[100.0, 116.0, 116.0], BOX, red, TableLines::None, &mut ctx());
+    assert!(["<a:lnL", "<a:lnR", "<a:lnT", "<a:lnB"].iter().all(|side| !none.contains(side)), "{none}");
+    // A grid is what a table always was.
+    let grid = table::table_xml_lined(&rows[..2], &[300.0, 420.0], &[100.0, 116.0], BOX, INK, TableLines::Grid, &mut ctx());
+    assert_eq!(grid, include_str!("reference/table-2x2.xml"));
 }
 
 #[test]

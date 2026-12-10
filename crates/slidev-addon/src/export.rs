@@ -213,6 +213,8 @@ struct Theme {
     mono: String,
     /// The talk's colours as the engine holds them, for the names a tag or a span writes.
     look: toolkit::Theme,
+    /// How the talk's tables look, as CSS, if it sets any `table.*` setting.
+    table: Option<String>,
 }
 
 /// The names that are a colour in every talk, as `slides_engine::slide::OWN_COLOUR_NAMES`
@@ -485,7 +487,39 @@ fn talk_theme(talk: &Talk) -> Theme {
             look.colours.push((name.to_string(), parsed));
         }
     }
-    Theme { background, text, accent, font: font_or("font", "Inter"), mono: font_or("font.mono", "JetBrains Mono"), look }
+    let mut theme = Theme { background, text, accent, font: font_or("font", "Inter"), mono: font_or("font.mono", "JetBrains Mono"), look, table: None };
+    theme.table = table_css(&theme, |key| get(key));
+    theme
+}
+
+/// The CSS for the talk's `table.*` settings, read as the engine's `talk_table_look` reads
+/// them, or nothing when it has none. `table.lines` is `grid` (each cell outlined), `rows` (a
+/// line under every row but the last) or `none`; one that's none of those is a grid. The lines
+/// are one unit wide, in `table.line`'s colour or the text's, and the header row's text is in
+/// `table.header`'s colour, if that's a colour.
+fn table_css<'a>(theme: &Theme, get: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    const KEYS: [&str; 3] = ["table.lines", "table.line", "table.header"];
+    if !KEYS.iter().any(|key| get(key).is_some()) {
+        return None;
+    }
+    let written = |key: &str| get(key).map(str::trim).filter(|value| !value.is_empty());
+    let line = written("table.line").and_then(|value| theme.resolve(value)).unwrap_or_else(|| theme.text.clone());
+    // Over the theme's own rule under each row.
+    let mut css = String::from(":global(.slidev-page table) {\n  border-collapse: collapse;\n}\n:global(.slidev-page table tr) {\n  border: none;\n}\n");
+    let cells = ":global(.slidev-page table th), :global(.slidev-page table td)";
+    match written("table.lines") {
+        Some("rows") => {
+            css.push_str(&format!("{cells} {{\n  border: none;\n  border-bottom: 1px solid {line};\n}}\n"));
+            // The last row is the body's last, or the header's when the table has no body.
+            css.push_str(":global(.slidev-page table tbody tr:last-child > *), :global(.slidev-page table thead:last-child tr:last-child > *) {\n  border-bottom: none;\n}\n");
+        }
+        Some("none") => css.push_str(&format!("{cells} {{\n  border: none;\n}}\n")),
+        _ => css.push_str(&format!("{cells} {{\n  border: 1px solid {line};\n}}\n")),
+    }
+    if let Some(header) = written("table.header").and_then(|value| theme.resolve(value)) {
+        css.push_str(&format!(":global(.slidev-page table th) {{\n  color: {header};\n}}\n"));
+    }
+    Some(css)
 }
 
 fn layout_of(slide: &Slide) -> Result<&'static Layout, String> {
@@ -814,6 +848,9 @@ impl<'a> Exporter<'a> {
         }
         // The theme makes the smallest headings small, faint and in capitals.
         style.push_str(":global(.slidev-page h6), :global(.slidev-layout h6:not(.opacity-100)) {\n  font-weight: bold;\n  text-transform: none;\n  letter-spacing: normal;\n  opacity: 1;\n}\n");
+        if let Some(table) = &theme.table {
+            style.push_str(table);
+        }
         let fonts: Vec<(&str, &[u8])> = self
             .files
             .iter()

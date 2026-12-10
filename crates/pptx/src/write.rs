@@ -25,7 +25,7 @@ use crate::presentation::{
 use crate::shapes::{
     Ph, background_xml, freeform_xml, graphic_frame_xml, picture_xml_rotated, placeholder_xml_rotated, shape_xml_rotated, slide_xml_shown_or_not,
 };
-use crate::table::{TABLE_URI, table_styles_xml, table_xml};
+use crate::table::{TABLE_URI, table_styles_xml, table_xml_lined};
 use crate::text::{Anchor, Autofit, BodyOptions, TextCtx, link_target};
 use crate::theme::theme_xml;
 use crate::timing::{Effect, animation_timing_xml, transition_xml};
@@ -170,9 +170,9 @@ impl SlideEnv<'_> {
             NativeContent::Shape { paragraphs, .. } => {
                 Some((shape_xml_rotated(id, rect, rotate, &element.content, &mut self.ctx)?, !paragraphs.is_empty()))
             }
-            NativeContent::Table { rows, column_widths, row_heights, line } => {
+            NativeContent::Table { rows, column_widths, row_heights, line, lines } => {
                 // A table frame can't be turned in PowerPoint, so it is only moved.
-                let inner = table_xml(rows, column_widths, row_heights, rect, *line, &mut self.ctx);
+                let inner = table_xml_lined(rows, column_widths, row_heights, rect, *line, *lines, &mut self.ctx);
                 Some((graphic_frame_xml(id, &format!("Table {id}"), rect, TABLE_URI, &inner), false))
             }
             NativeContent::Picture { src, alt, pixmap } => {

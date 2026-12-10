@@ -642,6 +642,25 @@ fn named_colours_are_written_as_the_talk_resolves_them() {
 }
 
 #[test]
+fn the_table_look_is_written_as_css() {
+    let table = "# A table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n";
+    let (bundle, report) = export_with(&format!("---\ntable.lines: rows\ntable.line: #cbd5e1\ntable.header: muted\n---\n\n{table}"), Vec::new());
+    let markdown = slides_md(&bundle);
+    let style = &markdown[markdown.find("<style>").unwrap()..markdown.find("</style>").unwrap()];
+    // A line under each row in the line's colour, and the header in its own; muted is #6d7480.
+    assert!(style.contains("border-bottom: 1px solid #cbd5e1;"), "{style}");
+    assert!(style.contains("color: #6d7480;"), "{style}");
+    // Nothing down the sides or between the columns.
+    assert!(!style.contains("border-left") && !style.contains("border-right") && !style.contains("border: 1px"), "{style}");
+    assert_eq!(report.notices, Vec::new());
+    // With none of the settings, the talk's style says nothing of tables.
+    let (plain, _) = export_with(table, Vec::new());
+    let plain = slides_md(&plain);
+    let style = &plain[plain.find("<style>").unwrap()..plain.find("</style>").unwrap()];
+    assert!(!style.contains("table") && !style.contains("border"), "{style}");
+}
+
+#[test]
 fn a_text_style_slidev_cant_show_is_a_notice() {
     let source = "---\nlayout: blank\n---\n\nSome <Text weight=\"600\" caps>heavy</Text> words.\n";
     let (_, report) = export_with(source, Vec::new());

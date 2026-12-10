@@ -62,7 +62,7 @@ fn lay_out(source: &str) -> (LaidOutSlide, Fonts) {
     registry.add(probe::Pill_component());
     registry.add(probe::Hug_component());
     registry.add(probe::Bar_component());
-    let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
+    let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() });
     (slide, fonts)
 }
 
@@ -280,6 +280,80 @@ fn a_table_outlines_each_cell() {
     let (slide, _) = lay_out("| A | B |\n|---|---|\n| 1 | 2 |\n");
     let outlines = slide.layers[1].items.iter().filter(|i| matches!(i, DisplayItem::Stroke { width: 1.0, .. })).count();
     assert_eq!(outlines, 4);
+}
+
+/// The bounds and colour of each stroke in a layer, in drawing order.
+fn strokes(layer: &LayerSpec) -> Vec<(tiny_skia::Rect, toolkit::Color)> {
+    layer.items.iter().filter_map(|item| match item {
+        DisplayItem::Stroke { path, color, width: 1.0 } => Some((path.bounds(), *color)),
+        _ => None,
+    }).collect()
+}
+
+const THREE_ROWS: &str = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
+
+#[test]
+fn rows_draws_a_line_under_each_row_but_the_last() {
+    let (slide, _) = lay_out(&format!("---\ntable.lines: rows\n---\n\n{THREE_ROWS}"));
+    let (grid, _) = lay_out(THREE_ROWS);
+    let lines = strokes(&slide.layers[1]);
+    assert!(!lines.is_empty());
+    // Level lines only: none down the sides or between the columns.
+    assert!(lines.iter().all(|(b, _)| b.top() == b.bottom() && b.right() > b.left()), "{lines:?}");
+    let mut heights: Vec<f32> = lines.iter().map(|(b, _)| b.top()).collect();
+    heights.dedup();
+    assert_eq!(heights.len(), 2, "{lines:?}");
+    // One under row 1 and one under row 2, and none under the last.
+    let tops: Vec<f32> = text_boxes(&slide.layers[1]).iter().map(|(_, y, _)| *y).collect();
+    let row_tops = [tops[0], tops[2], tops[4]];
+    assert!(row_tops[0] < heights[0] && heights[0] < row_tops[1], "{heights:?} {row_tops:?}");
+    assert!(row_tops[1] < heights[1] && heights[1] < row_tops[2], "{heights:?} {row_tops:?}");
+    // Each spans the table, as the grid's outlines do.
+    let grid_lines = strokes(&grid.layers[1]);
+    let (left, right) = grid_lines.iter().fold((f32::MAX, f32::MIN), |(l, r), (b, _)| (l.min(b.left()), r.max(b.right())));
+    for height in heights {
+        let row: Vec<_> = lines.iter().filter(|(b, _)| b.top() == height).collect();
+        let (l, r) = row.iter().fold((f32::MAX, f32::MIN), |(l, r), (b, _)| (l.min(b.left()), r.max(b.right())));
+        assert!((l - left).abs() <= 1.0 && (r - right).abs() <= 1.0, "{l}..{r} against {left}..{right}");
+    }
+}
+
+#[test]
+fn none_draws_no_lines() {
+    let (slide, _) = lay_out(&format!("---\ntable.lines: none\n---\n\n{THREE_ROWS}"));
+    assert!(!slide.layers[1].items.iter().any(|item| matches!(item, DisplayItem::Stroke { .. })));
+}
+
+#[test]
+fn the_lines_and_header_take_their_colours() {
+    let (slide, _) = lay_out(&format!("---\ntable.line: #ff0000\ntable.header: muted\n---\n\n{THREE_ROWS}"));
+    let layer = &slide.layers[1];
+    let lines = strokes(layer);
+    assert_eq!(lines.len(), 6);
+    assert!(lines.iter().all(|(_, colour)| *colour == toolkit::Color::rgb(255, 0, 0)), "{lines:?}");
+    let colour_of = |text: &ShapedText| {
+        let colour = text.buffer.layout_runs().next().unwrap().glyphs[0].color_opt.unwrap();
+        (colour.r(), colour.g(), colour.b())
+    };
+    let texts: Vec<&ShapedText> = layer.items.iter().filter_map(|item| match item {
+        DisplayItem::Text { text, .. } => Some(text),
+        _ => None,
+    }).collect();
+    let rgb = |colour: toolkit::Color| (colour.r, colour.g, colour.b);
+    let muted = toolkit::Theme::default().colour("muted");
+    assert_eq!(colour_of(texts[0]), rgb(muted));
+    assert_eq!(colour_of(texts[1]), rgb(muted));
+    assert_eq!(colour_of(texts[2]), rgb(toolkit::Theme::default().text));
+    assert_eq!(colour_of(texts[5]), rgb(toolkit::Theme::default().text));
+}
+
+#[test]
+fn an_unknown_table_lines_is_grid_and_said() {
+    let (slide, _) = lay_out("---\ntable.lines: dotted\n---\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+    let outlines = slide.layers[1].items.iter().filter(|i| matches!(i, DisplayItem::Stroke { width: 1.0, .. })).count();
+    assert_eq!(outlines, 4);
+    let said: Vec<&str> = slide.notices.iter().map(|notice| notice.0.as_str()).collect();
+    assert!(said.contains(&"table.lines can be grid, rows or none, not dotted, so it's grid."), "{said:?}");
 }
 
 #[test]

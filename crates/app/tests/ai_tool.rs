@@ -182,6 +182,10 @@ fn describe_without_a_talk_lists_every_built_in() {
     assert_eq!(enter["values"], serde_json::json!(["appear", "fade", "fly-up"]));
     assert!(names(&json, "slide_settings").contains(&"transition".to_string()));
     assert!(names(&json, "talk_settings").contains(&"color.background".to_string()));
+    for key in ["table.lines", "table.line", "table.header"] {
+        let item = json["talk_settings"].as_array().unwrap().iter().find(|item| item["name"] == key).unwrap_or_else(|| panic!("{key}"));
+        assert!(item["meaning"].as_str().is_some_and(|said| said.contains("table")), "{key}: {item}");
+    }
 }
 
 #[test]
@@ -994,6 +998,20 @@ fn check_names_a_colour_it_cant_read() {
     std::fs::write(talk.join("slides.md"), "---\ncolor.brand: #112233\n---\n\n# Colours\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" fill=\"brand\" outline=\"panel\" />\n").unwrap();
     let output = run(&["check", talk.to_str().unwrap()], dir.path());
     assert_eq!(text(&output.stdout), "No problems found.\n");
+}
+
+#[test]
+fn check_names_a_table_colour_it_cant_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("tables");
+    std::fs::create_dir_all(&talk).unwrap();
+    std::fs::write(talk.join("slides.md"), "---\ntable.line: nope\ntable.header: muted\n---\n\n# Tables\n\n| A | B |\n|---|---|\n| 1 | 2 |\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+    assert!(!printed.contains("muted"), "{printed}");
+    assert_eq!(printed.lines().last(), Some("1 problem on 1 slide."), "{printed}");
 }
 
 #[test]

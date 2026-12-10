@@ -16,7 +16,7 @@ use crate::text::limited_size;
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox, line_boxes, turned_bounds};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
-    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
+    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, TableLook, layout_by_name, shape_text, talk_table_look, weight_for,
 };
 use crate::maps::read_map_tag;
 use crate::builtins::{MAP_TAG, BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
@@ -50,6 +50,8 @@ pub struct LayoutEnv<'a> {
     pub moment: Moment,
     /// What the components drawn so far looked at.
     pub asks: ComponentAsks,
+    /// How the talk's tables look, which laying out a slide reads from the talk.
+    pub table: TableLook,
 }
 
 pub struct LaidOutSlide {
@@ -176,20 +178,32 @@ pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
     known.then(|| theme.colour(name))
 }
 
+/// The talk's settings for a table's colours.
+const TABLE_COLOURS: [&str; 2] = ["table.line", "table.header"];
+
 /// The colour attributes of the built-in tags and of `<Text>`.
 const COLOUR_ATTRS: [(&str, &str); 10] =
     [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
 /// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and
-/// each that isn't a colour; then, in the order written, each
+/// each that isn't a colour, and a `table.line` or `table.header` that names none; then, in the order written, each
 /// colour of a tag, a `<Text>`, a span, and of each of a component's colour arguments, which
 /// `colour_args` holds by its tag's name.
 pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<String, Vec<String>>) -> Vec<String> {
     let Some(slide) = talk.slides.get(index) else { return Vec::new() };
     let mut problems = Vec::new();
+    let theme = talk_theme(talk);
     if index == 0 {
         for entry in slide.settings.iter().flat_map(|settings| &settings.entries) {
+            // The table's colours are written as a tag's are, by a name or as a colour.
+            if TABLE_COLOURS.contains(&entry.key.as_str()) {
+                let value = entry.value.trim();
+                if !value.is_empty() && resolve_colour(value, &theme).is_none() {
+                    problems.push(format!("\"{value}\" isn't a colour or one of the talk's colour names."));
+                }
+                continue;
+            }
             let Some(name) = entry.key.strip_prefix("color.").filter(|name| !name.is_empty()) else { continue };
             if !THEMES_OWN.contains(&name) && !toolkit::is_colour_name(name) {
                 problems.push(format!("{} isn't a colour name; use lower-case letters, digits and -.", entry.key));
@@ -203,7 +217,6 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
             }
         }
     }
-    let theme = talk_theme(talk);
     let mut check = |value: &str| {
         if !value.is_empty() && resolve_colour(value, &theme).is_none() {
             problems.push(format!("\"{value}\" isn't a colour or one of the talk's colour names."));
@@ -331,6 +344,9 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             add_notice(&mut notices, format!("A {} written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after.", tag.name));
         }
     }
+    // The table look is the talk's, so what's wrong with it is said on the first slide only.
+    let mut elsewhere = Vec::new();
+    env.table = talk_table_look(talk, &theme, if index == 0 { &mut notices } else { &mut elsewhere });
     let mut layers = vec![background(&theme)];
     let mut texts = vec![LayerText::default()];
     if let Some(error) = &slide.error {
