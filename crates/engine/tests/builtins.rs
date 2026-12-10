@@ -2525,3 +2525,46 @@ fn an_arrow_over_text_is_not_reported() {
     let (slide, _) = lay_out("# Hidden title\n\n<Shape kind=\"ellipse\" fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
     assert_eq!(slide.notices, [covered("title", "Shape", 0, 0)]);
 }
+
+/// The family of each glyph drawn for `word`, wherever it is on the slide.
+fn families_of(slide: &LaidOutSlide, fonts: &Fonts, word: &str) -> Vec<String> {
+    let mut families = Vec::new();
+    for layer in &slide.layers {
+        for item in layer.items.iter() {
+            let DisplayItem::Text { text, .. } = item else { continue };
+            for run in text.buffer.layout_runs() {
+                let Some(start) = run.text.find(word) else { continue };
+                for glyph in run.glyphs.iter().filter(|glyph| (start..start + word.len()).contains(&glyph.start)) {
+                    let face = fonts.system.db().face(glyph.font_id).expect("a face of the fonts");
+                    families.push(face.families[0].0.clone());
+                }
+            }
+        }
+    }
+    families
+}
+
+fn assert_code_is_mono(source: &str, files: &[(&str, Vec<u8>)]) {
+    let (slide, fonts) = lay_out(source, files);
+    let mono = toolkit::Theme::default().mono_font;
+    let code = families_of(&slide, &fonts, "visual.json");
+    assert!(!code.is_empty() && code.iter().all(|family| *family == mono), "visual.json in {code:?}");
+    let plain = families_of(&slide, &fonts, "from");
+    assert!(!plain.is_empty() && plain.iter().all(|family| *family != mono), "from in {plain:?}");
+}
+
+#[test]
+fn code_inside_inline_text_is_drawn_in_the_mono_font() {
+    assert_code_is_mono("<Text size=\"24\" color=\"muted\">from `visual.json`</Text>\n", &[]);
+}
+
+#[test]
+fn code_inside_text_inside_a_box_is_drawn_in_the_mono_font() {
+    assert_code_is_mono("<Box x=\"10\" y=\"10\" w=\"800\" h=\"100\">\n\n<Text size=\"24\">from `visual.json`</Text>\n\n</Box>\n", &[]);
+}
+
+#[test]
+fn code_in_a_caption_is_drawn_in_the_mono_font() {
+    let caption = "# Example talk\n\n<Box x=\"94\" y=\"808\" w=\"1037\" h=\"170\">\n\n<Picture src=\"shot.png\" w=\"200\" h=\"60\" />\n\n<Text size=\"24\" weight=\"600\">Example talk:</Text> <Text size=\"24\" color=\"muted\">the answer comes from `visual.json`, then opens</Text>\n\n</Box>\n";
+    assert_code_is_mono(caption, &[("shot.png", png(200, 60))]);
+}

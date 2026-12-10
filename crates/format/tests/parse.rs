@@ -487,3 +487,13 @@ fn a_component_with_an_expression_for_an_attribute_is_not_only_text() {
     let talk = parse_talk("x <Chip kind={1}>a</Chip>\n");
     assert!(matches!(&talk.slides[0].blocks[0], Block::Paragraph { only_text: false, .. }));
 }
+
+#[test]
+fn code_inside_inline_text_is_code() {
+    let talk = parse_talk("<Text size=\"24\" color=\"muted\">from `visual.json`</Text>\n");
+    let Block::Paragraph { spans, .. } = &talk.slides[0].blocks[0] else { panic!("{:?}", talk.slides[0].blocks) };
+    let code = spans.iter().find(|span| span.text == "visual.json").expect("a span for the code");
+    assert!(code.style.code);
+    assert_eq!(code.style.size, Some(24));
+    assert_eq!(code.style.color.as_deref(), Some("muted"));
+}
