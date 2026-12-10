@@ -116,6 +116,24 @@ A table is a header row, a line of dashes, then rows:
 | Tuesday | 4 |
 ```
 
+A table's look is set for the whole talk, in the first slide's settings: `table.lines` is `grid` (every cell outlined, the default), `rows` (a line under the header and between rows, none down the sides or between columns) or `none`; `table.line` is the lines' colour, and `table.header` the header row's colour (the header stays bold). Both take a colour as anywhere else, a name (`muted`, or one the talk sets, such as `faint` below), or `#rrggbb[aa]`. With none of them set, a table is drawn as before. A `table.lines` that isn't `grid`, `rows` or `none` is a problem `check` reports, and the table is drawn as a grid.
+
+```markdown
+---
+color.faint: #64748b
+table.lines: rows
+table.line: faint
+table.header: muted
+---
+
+# A table
+
+| Day | Talks |
+| --- | --- |
+| Monday | 3 |
+| Tuesday | 4 |
+```
+
 Code is a fenced block with the language after the opening fence. Nothing in it is read as a slide or a tag. A fence of tildes is as good as one of backticks:
 
 ~~~markdown
@@ -162,9 +180,42 @@ A note, in a box.
 </Box>
 ```
 
+### Behind the text
+
+A placed tag is drawn in front of the slide's text by default. Give it `layer="back"` and it is drawn after the background and before the text of the regions, in the order written among other back tags; `layer="front"` is the default. Any placed tag can go behind: a `Picture`, `Video`, `Model`, `Map`, `Box`, `Shape`, `Text`, `Kicker` or a component. This puts a heading over a picture that fills the slide:
+
+```markdown
+# A section
+
+<Picture src="assets/photo.png" x="0" y="0" w="1920" h="1080" layer="back" />
+```
+
+A `layer` that is neither `back` nor `front` is a problem, and the tag is drawn in front. A tag with no place can't go behind, and `check` says so. Boxes and Cards written inside a region's text belong to the region, so they are drawn above back tags.
+
 ### See-through colours and fades
 
 A colour with two more digits, as `fill="#0e1114f7"`, is see-through: the last two say how much shows, `ff` all and `00` none. A `<Box>` or `<Shape>` can fade its fill into a second colour with `fill-to` and `fill-direction` (`right`, the default, `left`, `down` or `up`), as `fill="#0e1114f7" fill-to="#0e111433"`: put one over a picture and the picture shows through where the fill is faint. `fill-to` with no `fill` is a problem: *fill-to needs a fill to start from.* The editor's colour picker shows a see-through colour's RGB and leaves it alone unless you pick; a colour picked from it is solid.
+
+A `<Box>` takes `size` and `color` for the words inside it, as `region.NAME: size=` does for a region: `<Box size="24" color="muted">`. A `<Text>` inside the box wins over the box, and a box inside a box takes the outer one's size and colour unless it sets its own. `color` is a colour as anywhere else, and `check` reports one it can't read.
+
+```markdown
+# A caption
+
+<Box x="400" y="400" w="1120" h="160" fill="#fef3c7" padding="24" size="24" color="#1e293b">
+
+A note, smaller than the slide's text.
+
+</Box>
+```
+
+### What check says about the layout
+
+Beyond missing files and bad values, `check` reports what the layout shows, so you don't have to find it in a picture:
+
+- *The text in region left runs 64 units past its height.* A region's text goes past the bottom of its box (by more than 1 unit). Cut words, lower `size`, or give the region more height.
+- *Region title's text is under the Video at 0, 0.* A placed tag in front, that paints a solid area, lies over a line of a region's text. A `Picture`, `Video`, `Model` or `Map` does; so does a `Box` or `Shape` whose `fill` is solid and has no `fill-to`. A see-through fill, placed words and a `layer="back"` tag are never reported. Move the tag, or put it behind.
+- *A Kicker written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after.* A tag with `x`, `y`, `w`, `h` or `layer` written in the middle of a paragraph, list item or table cell. It is still drawn in the line.
+- *size=abc isn't a text size; it needs a number from 1 to 512.* A bad `region.NAME: size=`. The layout's size is used.
 
 ### Clicks
 
