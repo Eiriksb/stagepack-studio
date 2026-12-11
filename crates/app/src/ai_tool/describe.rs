@@ -78,10 +78,14 @@ fn talk_setting(name: &str) -> SettingInfo {
         "font" => "The name of the font text is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
         "font.mono" => "The name of the font code is set in, one the talk carries in its fonts folder, set in the first slide's settings.",
         "footer" => "Words at the foot of every slide, at the left, with the slide's number over the shown slides, as `2 / 5`, at the right; set in the first slide's settings. A slide leaves it out with `footer.hidden: true`.",
+        "table.lines" => "Which lines tables have: `grid` outlines every cell, `rows` draws a line under the header and between rows, none down the sides or between columns, and `none` draws none; set in the first slide's settings. `grid` when it isn't set.",
+        "table.line" => "The colour of a table's lines, as a colour's name or `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings; the text colour when it isn't set.",
+        "table.header" => "The colour of a table's header row, which stays bold, as a colour's name or `#rrggbb`, or `#rrggbbaa` to see through it, set in the first slide's settings; the text colour when it isn't set.",
         "color.NAME" => "A colour of your own, as #rrggbb, or #rrggbbaa to see through it, named for tags, <Text> and components to use by its name; muted, panel, ok, warn and no have colours of their own until set.",
         _ => "A setting of the whole talk, set in the first slide's settings.",
     };
-    setting(name, meaning, None)
+    let values: Option<&[&str]> = (name == "table.lines").then_some(&["grid", "rows", "none"]);
+    setting(name, meaning, values)
 }
 
 fn slide_settings() -> Vec<SettingInfo> {
@@ -112,6 +116,7 @@ fn placement() -> Vec<SettingInfo> {
             "enter" => setting(name, "How the thing arrives on its click.", Some(&["appear", "fade", "fly-up"])),
             "align" => setting(name, "Where text sits across its width.", Some(&["left", "center", "right"])),
             "id" => setting(name, "A name for the thing, by which a button on its slide names it in `in` or `on`. No two things on a slide may have the same one.", None),
+            "layer" => setting(name, "Whether the thing is drawn in front of the regions' text, the default, or behind it, after the slide's background.", Some(&["front", "back"])),
             other => setting(other, "A setting every placed thing takes.", None),
         })
         .collect()

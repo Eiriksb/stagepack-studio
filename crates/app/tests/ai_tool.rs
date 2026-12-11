@@ -44,7 +44,7 @@ fn text(bytes: &[u8]) -> String {
 fn scratch_talk(dir: &Path) -> std::path::PathBuf {
     let talk = dir.join("talk");
     std::fs::create_dir_all(&talk).unwrap();
-    let slides = "---\nlayout: title\n---\n\n# Hello there\n\n---\nlayout: two-columns\n---\n\n# Two sides\n\nleft words\n\n<Region name=\"right\" />\n\n<Box x=\"100\" y=\"100\" w=\"300\" h=\"100\" click=\"1\" fill=\"#ff0000\" />\n\n---\nhidden: true\n---\n\n# Spare\n\n<Notes>\nsay this\n</Notes>\n";
+    let slides = "---\nlayout: title\n---\n\n# Hello there\n\n---\nlayout: two-columns\n---\n\n# Two sides\n\nleft words\n\n<Region name=\"right\" />\n\n<Box x=\"100\" y=\"300\" w=\"300\" h=\"100\" click=\"1\" fill=\"#ff0000\" />\n\n---\nhidden: true\n---\n\n# Spare\n\n<Notes>\nsay this\n</Notes>\n";
     std::fs::write(talk.join("slides.md"), slides).unwrap();
     talk
 }
@@ -177,11 +177,15 @@ fn describe_without_a_talk_lists_every_built_in() {
     assert_eq!(layouts[2]["regions"], serde_json::json!(["title", "left", "right"]));
     assert_eq!(layouts[2]["main"], "left");
 
-    assert_eq!(names(&json, "placement"), ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"]);
+    assert_eq!(names(&json, "placement"), ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"]);
     let enter = json["placement"].as_array().unwrap().iter().find(|item| item["name"] == "enter").unwrap();
     assert_eq!(enter["values"], serde_json::json!(["appear", "fade", "fly-up"]));
     assert!(names(&json, "slide_settings").contains(&"transition".to_string()));
     assert!(names(&json, "talk_settings").contains(&"color.background".to_string()));
+    for key in ["table.lines", "table.line", "table.header"] {
+        let item = json["talk_settings"].as_array().unwrap().iter().find(|item| item["name"] == key).unwrap_or_else(|| panic!("{key}"));
+        assert!(item["meaning"].as_str().is_some_and(|said| said.contains("table")), "{key}: {item}");
+    }
 }
 
 #[test]
@@ -256,7 +260,7 @@ fn talk_with_two_problems(dir: &Path) -> std::path::PathBuf {
     std::fs::write(talk.join("assets/clip.mp4"), "this is not a video\n").unwrap();
     std::fs::write(
         talk.join("slides.md"),
-        "# Fine\n\n---\n\n# Gone\n\n<Picture src=\"assets/missing.png\" x=\"100\" y=\"100\" w=\"300\" h=\"200\" />\n\n---\n\n# Clip\n\n<Video src=\"assets/clip.mp4\" x=\"100\" y=\"100\" w=\"300\" h=\"200\" />\n",
+        "# Fine\n\n---\n\n# Gone\n\n<Picture src=\"assets/missing.png\" x=\"100\" y=\"300\" w=\"300\" h=\"200\" />\n\n---\n\n# Clip\n\n<Video src=\"assets/clip.mp4\" x=\"100\" y=\"300\" w=\"300\" h=\"200\" />\n",
     )
     .unwrap();
     talk
@@ -297,6 +301,35 @@ fn check_says_each_problem_by_slide() {
     let output = run(&["check", clean.to_str().unwrap()], dir.path());
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
     assert_eq!(text(&output.stdout), "No problems found.\n");
+}
+
+#[test]
+fn check_says_when_text_runs_past_its_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "---\nlayout: two-columns\nregion.left: y=900 h=100\n---\n\n# Too much\n\n<Region name=\"left\" />\n\nOne one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: The text in region left runs "), "{printed}");
+    assert!(printed.contains(" units past its height."), "{printed}");
+}
+
+#[test]
+fn check_says_when_text_is_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("talk");
+    std::fs::create_dir_all(&talk).unwrap();
+    let slides = "# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n";
+    std::fs::write(talk.join("slides.md"), slides).unwrap();
+
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: Region title's text is under the Box at 0, 0."), "{printed}");
 }
 
 #[cfg(unix)]
@@ -968,6 +1001,20 @@ fn check_names_a_colour_it_cant_read() {
 }
 
 #[test]
+fn check_names_a_table_colour_it_cant_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("tables");
+    std::fs::create_dir_all(&talk).unwrap();
+    std::fs::write(talk.join("slides.md"), "---\ntable.line: nope\ntable.header: muted\n---\n\n# Tables\n\n| A | B |\n|---|---|\n| 1 | 2 |\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+    assert!(!printed.contains("muted"), "{printed}");
+    assert_eq!(printed.lines().last(), Some("1 problem on 1 slide."), "{printed}");
+}
+
+#[test]
 fn check_names_a_colour_key_that_isnt_a_colour_name() {
     let dir = tempfile::tempdir().unwrap();
     let talk = dir.path().join("keys");
@@ -1039,4 +1086,16 @@ fn fill_to_without_fill_is_a_problem() {
     assert!(printed.contains("Slide 1: fill-to needs a fill to start from.\n"), "{printed}");
     assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
     assert_eq!(printed.lines().last(), Some("2 problems on 1 slide."), "{printed}");
+}
+
+#[test]
+fn a_box_colour_that_names_none_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = dir.path().join("boxwords");
+    std::fs::create_dir_all(&talk).unwrap();
+    std::fs::write(talk.join("slides.md"), "# Words\n\n<Box x=\"0\" y=\"0\" w=\"100\" h=\"100\" color=\"nope\">\n\nCaption\n\n</Box>\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
 }

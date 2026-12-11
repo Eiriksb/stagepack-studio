@@ -53,6 +53,14 @@ fn edges(layout_source: &str, flow: usize, para: usize) -> Vec<usize> {
 }
 
 #[test]
+fn a_click_on_text_over_a_back_video_is_in_the_text() {
+    let layout = layout("<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#336699\" layer=\"back\" />\n\n# Hidden title\n");
+    let title = layout.paras().iter().find(|para| para.para == 0).expect("the title is placed").flow;
+    let inside = caret(&layout, title, at(0, 2));
+    assert_eq!(hit_at(&layout, middle(&inside)), Hit::Text { flow: title, pos: at(0, 2) });
+}
+
+#[test]
 fn the_caret_at_the_start_is_at_the_paragraphs_left() {
     let layout = layout("# Title\n\nHello world\n");
     let start = caret(&layout, 1, at(0, 0));

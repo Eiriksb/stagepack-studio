@@ -75,7 +75,7 @@ fn a_placed_map_becomes_a_map_layer_with_its_files() {
 
 #[test]
 fn center_is_latitude_then_longitude() {
-    let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" turn=\"-30\" x=\"0\" y=\"0\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
+    let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" turn=\"-30\" x=\"0\" y=\"300\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
     let start = map_on(&mut deck).start.expect("a center and a zoom give the start");
     assert!(near(start.lat, 59.9) && near(start.lon, 10.75), "{start:?}");
     assert!(near(start.zoom, 11.0) && near(start.turn, -30.0) && near(start.tilt, 0.0), "{start:?}");
@@ -119,12 +119,12 @@ fn a_bad_center_is_a_notice_and_the_map_fits_its_data() {
 
 #[test]
 fn tilt_above_zero_says_nothing_and_is_kept() {
-    let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" tilt=\"45\" x=\"0\" y=\"0\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
+    let mut deck = deck("<Map src=\"assets/places.geojson\" center=\"59.9 10.75\" zoom=\"11\" tilt=\"45\" x=\"0\" y=\"300\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
     assert_eq!(map_on(&mut deck).start.unwrap().tilt, 45.0, "tilt is kept");
     assert_eq!(notices(&mut deck), Vec::<String>::new(), "a tilt is a 3D map, with nothing to say");
 
     for basemap in ["streets", "light", "dark"] {
-        let mut deck = self::deck(&format!("<Map src=\"assets/places.geojson\" basemap=\"{basemap}\" online=\"true\" x=\"0\" y=\"0\" />\n"), &[("assets/places.geojson", TWO_PLACES)]);
+        let mut deck = self::deck(&format!("<Map src=\"assets/places.geojson\" basemap=\"{basemap}\" online=\"true\" x=\"0\" y=\"300\" />\n"), &[("assets/places.geojson", TWO_PLACES)]);
         let on = map_on(&mut deck);
         assert_ne!(on.basemap, Basemap::None);
         assert!(on.online);
@@ -132,7 +132,7 @@ fn tilt_above_zero_says_nothing_and_is_kept() {
     }
 
     // A value neither choice has is a notice, and the default is used.
-    let mut deck = self::deck("<Map src=\"assets/places.geojson\" basemap=\"satellite\" online=\"maybe\" x=\"0\" y=\"0\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
+    let mut deck = self::deck("<Map src=\"assets/places.geojson\" basemap=\"satellite\" online=\"maybe\" x=\"0\" y=\"300\" />\n", &[("assets/places.geojson", TWO_PLACES)]);
     let on = map_on(&mut deck);
     assert_eq!(on.basemap, Basemap::None);
     assert!(!on.online);
@@ -142,7 +142,7 @@ fn tilt_above_zero_says_nothing_and_is_kept() {
 #[test]
 fn basemap_none_and_no_tilt_say_nothing() {
     let mut deck = deck(
-        "<Map src=\"assets/places.geojson\" basemap=\"none\" online=\"false\" tilt=\"0\" fill=\"#ff0000\" width=\"4\" label=\"name\" height=\"floors\" x=\"0\" y=\"0\" />\n",
+        "<Map src=\"assets/places.geojson\" basemap=\"none\" online=\"false\" tilt=\"0\" fill=\"#ff0000\" width=\"4\" label=\"name\" height=\"floors\" x=\"0\" y=\"300\" />\n",
         &[("assets/places.geojson", TWO_PLACES)],
     );
     assert!(notices(&mut deck).is_empty(), "{:?}", notices(&mut deck));

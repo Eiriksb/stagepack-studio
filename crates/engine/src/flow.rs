@@ -18,7 +18,7 @@ use crate::placeholder::placeholder_items;
 use crate::text_geometry::{DrawnBlock, DrawnInline, DrawnTable, DrawnText, LayerText};
 use slides_components::shortened;
 use crate::{
-    Align, Bullet, DisplayItem, Fonts, LayoutEnv, NativeElement, NativeParagraph, NativeRun, Notice, Rect, RegionDef, ShapedText, TextRun,
+    Align, Bullet, DisplayItem, Fonts, LayoutEnv, NativeElement, NativeParagraph, NativeRun, Notice, Rect, RegionDef, ShapedText, TableLines, TextRun,
     highlight,
 };
 use crate::text::{InlineSlot, LINE_HEIGHT, limited_size, shape_text_holding, weight_for};
@@ -50,7 +50,8 @@ pub(crate) const TEXT_TAG: &str = "Text";
 enum Frame {
     None,
     Panel,
-    Outline,
+    /// A table's cell, with the table's lines in `color`, and whether it's in the last row.
+    Cell { lines: TableLines, color: Color, last_row: bool },
 }
 
 /// What a node of the tree draws. A node with no content only arranges its children.
@@ -252,6 +253,8 @@ impl ContentPlaced {
 struct TextLook {
     size: f32,
     bold: bool,
+    /// The colour of text that has none of its own, if not the text colour.
+    color: Option<Color>,
 }
 
 /// A layout tree being built for one layer, and what building it needs.
@@ -306,6 +309,8 @@ pub(crate) struct Drawing {
     pub hits: Vec<(String, Rect)>,
     /// The state an interactive component is drawn from, if the layer is one: 0 for none yet.
     pub interactive: Option<u64>,
+    /// How tall the laid-out column is, which can be more than the region's height.
+    pub height: f32,
 }
 
 /// A column with the gap between blocks.
@@ -442,7 +447,8 @@ impl<'a, 'env> Flow<'a, 'env> {
         let mut items = Vec::new();
         self.draw(root, (0.0, 0.0), &mut items);
         let native = self.native(root, (0.0, 0.0));
-        Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive }
+        let height = self.tree.layout(root).expect("every node is in the tree").size.height;
+        Drawing { items, native, text: self.drawn, hits: self.hits, interactive: self.interactive, height }
     }
 
     /// A flow for a component in a line of this one's text, `width` wide, its text looking
@@ -478,13 +484,14 @@ impl<'a, 'env> Flow<'a, 'env> {
         let size = self.tree.layout(content.unwrap_or(hug)).expect("every node is in the tree").size;
         let mut items = Vec::new();
         self.draw(root, (0.0, 0.0), &mut items);
-        let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive };
+        let height = self.tree.layout(root).expect("every node is in the tree").size.height;
+        let drawing = Drawing { items, native: Vec::new(), text: self.drawn, hits: self.hits, interactive: self.interactive, height };
         ((size.width, size.height), drawing)
     }
 
     /// What `node` and its children are, for export. Call it once, after laying out.
     fn native(&mut self, node: NodeId, parent: (f32, f32)) -> Vec<NativeElement> {
-        native_elements(&self.tree, &mut self.semantics, self.theme, node, parent)
+        native_elements(&self.tree, &mut self.semantics, self.theme, &self.env.table, node, parent)
     }
 
     /// Notes what `node` is, for export.
@@ -614,7 +621,7 @@ impl<'a, 'env> Flow<'a, 'env> {
     }
 
     fn region_look(&self) -> TextLook {
-        TextLook { size: self.region.size, bold: self.region.bold }
+        TextLook { size: self.region.size, bold: self.region.bold, color: None }
     }
 
     fn heading_look(&self, level: u8) -> TextLook {
@@ -627,7 +634,7 @@ impl<'a, 'env> Flow<'a, 'env> {
             3 => 40.0 * self.region.scale,
             _ => self.region.size,
         };
-        TextLook { size, bold: true }
+        TextLook { size, bold: true, color: None }
     }
 
     /// Runs `draw`, with what's drawn styled by `tag` if it's a `<Text>` tag.
@@ -664,7 +671,7 @@ impl<'a, 'env> Flow<'a, 'env> {
             // A colour the span writes that can't be read is none, as it always was.
             match &style.color {
                 Some(written) => crate::resolve_colour(written, self.theme),
-                None => tag.color,
+                None => tag.color.or(look.color),
             }
             .unwrap_or(self.theme.text)
         };
@@ -736,7 +743,7 @@ impl<'a, 'env> Flow<'a, 'env> {
     /// wins over the `<Text>` tags around it.
     pub(crate) fn plain_text(&mut self, text: PlainText, align: Align) -> NodeId {
         let PlainText { text, size, bold, color, weight, caps, spacing } = text;
-        let look = TextLook { size: size.unwrap_or(self.region.size), bold: self.region.bold };
+        let look = TextLook { size: size.unwrap_or(self.region.size), bold: self.region.bold, color: None };
         let mut run = self.run(&Span { text: text.to_string(), style: Default::default() }, look);
         run.color = color.unwrap_or(run.color);
         run.size = size.unwrap_or(run.size);
@@ -849,8 +856,12 @@ impl<'a, 'env> Flow<'a, 'env> {
         let mut cells = Vec::new();
         let mut grid = Vec::with_capacity(rows.len());
         let mut native_rows = Vec::with_capacity(rows.len());
+        let table = self.env.table;
+        let line_colour = table.line.unwrap_or(self.theme.text);
         for (r, row) in rows.iter().enumerate() {
-            let look = TextLook { bold: r == 0 || self.region.bold, ..self.region_look() };
+            let header = if r == 0 { table.header } else { None };
+            let look = TextLook { bold: r == 0 || self.region.bold, color: header, ..self.region_look() };
+            let frame = Frame::Cell { lines: table.lines, color: line_colour, last_row: r + 1 == rows.len() };
             let mut native_row = Vec::with_capacity(row.len());
             if self.over_budget() {
                 break;
@@ -864,7 +875,7 @@ impl<'a, 'env> Flow<'a, 'env> {
                 };
                 let (runs, native) = self.runs(spans, look);
                 self.no_components_in_a_cell(spans);
-                let cell = self.leaf(style, Content::Text(Leaf { runs, align, wraps: true, end_line: false, frame: Frame::Outline, inline: Vec::new() }));
+                let cell = self.leaf(style, Content::Text(Leaf { runs, align, wraps: true, end_line: false, frame, inline: Vec::new() }));
                 if let Some(source) = sources.get(r).and_then(|row| row.get(c)) {
                     self.paras.insert(cell, ParaKey { range: source.range.clone(), inline: source.inline.clone(), size: look.size, cell: true });
                 }
@@ -1002,12 +1013,20 @@ impl<'a, 'env> Flow<'a, 'env> {
                 let path = rounded_rect(x, y, size.width, size.height, CODE_RADIUS)?;
                 Some(DisplayItem::Fill { path, color: CODE_PANEL })
             }
-            Frame::Outline => {
+            Frame::Cell { lines: TableLines::Grid, color, .. } => {
                 // Half a unit along, so at scale 1 the line covers whole pixels and
                 // neighbouring cells draw their shared edge in the same place.
                 let rect = tiny_skia::Rect::from_xywh(x + OUTLINE / 2.0, y + OUTLINE / 2.0, size.width, size.height)?;
-                Some(DisplayItem::Stroke { path: PathBuilder::from_rect(rect), color: self.theme.text, width: OUTLINE })
+                Some(DisplayItem::Stroke { path: PathBuilder::from_rect(rect), color, width: OUTLINE })
             }
+            // Along the bottom edge, where the grid draws it, end to end with the row's other cells.
+            Frame::Cell { lines: TableLines::Rows, color, last_row: false } => {
+                let mut path = PathBuilder::new();
+                path.move_to(x, y + size.height + OUTLINE / 2.0);
+                path.line_to(x + size.width, y + size.height + OUTLINE / 2.0);
+                Some(DisplayItem::Stroke { path: path.finish()?, color, width: OUTLINE })
+            }
+            Frame::Cell { .. } => None,
         }
     }
 }

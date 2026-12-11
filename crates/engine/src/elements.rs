@@ -346,7 +346,12 @@ impl Flow<'_, '_> {
         if tag.name == TEXT_TAG {
             return Some(Element::Children);
         }
-        let attrs = tag.attrs.iter().filter(|attr| !PLACEMENT_ATTRS.contains(&attr.name.as_str()));
+        // A Box's `size` that isn't a text size is said, and left out, so its words keep their size.
+        let bad_size = (tag.name == "Box").then(|| tag.attr("size")).flatten().filter(|value| !value.trim().parse::<f32>().is_ok_and(|size| (crate::text::MIN_TEXT_SIZE..=crate::text::MAX_TEXT_SIZE).contains(&size)));
+        if let Some(value) = bad_size {
+            self.notice(format!("size={value} isn't a text size; it needs a number from 1 to 512."));
+        }
+        let attrs = tag.attrs.iter().filter(|attr| !PLACEMENT_ATTRS.contains(&attr.name.as_str()) && !(bad_size.is_some() && attr.name == "size"));
         // Backwards, so that the first of a repeated attribute wins, as it does in `Tag::attr`.
         let props = attrs.rev().map(|attr| (attr.name.clone(), attr.value.clone())).collect();
         let moment = self.env.moment;

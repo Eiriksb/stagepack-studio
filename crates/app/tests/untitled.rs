@@ -196,9 +196,9 @@ fn the_first_save_writes_all_the_talk_uses() {
             let what = format!("{}, packed {packed}", template.id);
             let mut document = new_talk(template);
             let added = document.add_file(FileKind::Picture, "added.png", other_photo("added")).unwrap();
-            document.insert_tag("Insert picture", "Picture", &[("src", &added)], None).unwrap();
+            document.insert_tag("Insert picture", "Picture", &[("src", &added), ("layer", "back")], None).unwrap();
             let removed = document.add_file(FileKind::Picture, "removed.png", other_photo("removed")).unwrap();
-            document.insert_tag("Insert picture", "Picture", &[("src", &removed)], None).unwrap();
+            document.insert_tag("Insert picture", "Picture", &[("src", &removed), ("layer", "back")], None).unwrap();
             document.undo().unwrap();
             assert!(!document.source().contains(&removed), "{what}");
             document.paste_element(&markdown, files.clone()).unwrap();
@@ -313,7 +313,7 @@ fn a_first_pack_that_cannot_be_read_back_is_saved_and_says_so() {
     let (markdown, files) = copied_score();
     let mut document = new_talk(template("tour").unwrap());
     let added = document.add_file(FileKind::Picture, "added.png", other_photo("added")).unwrap();
-    document.insert_tag("Insert picture", "Picture", &[("src", &added)], None).unwrap();
+    document.insert_tag("Insert picture", "Picture", &[("src", &added), ("layer", "back")], None).unwrap();
     document.paste_element(&markdown, files).unwrap();
     let drawn = drawing(&mut document);
     let dir = tempfile::tempdir().unwrap();
@@ -542,6 +542,9 @@ proptest! {
         save_as(&mut document, target).unwrap();
         let mut reopened = reopen(&at);
         prop_assert_eq!(reopened.source().as_bytes(), text.as_bytes());
-        prop_assert!(reopened.notices().is_empty(), "{:?}", reopened.notices());
+        // A shape or picture the edits put over the title's words is a notice of its own, and
+        // not what this checks; the save must add no other.
+        let others: Vec<String> = reopened.notices().into_iter().filter(|notice| !notice.contains("text is under the")).collect();
+        prop_assert!(others.is_empty(), "{:?}", others);
     }
 }

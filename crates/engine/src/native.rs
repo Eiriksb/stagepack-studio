@@ -12,7 +12,7 @@ use crate::elements::ShapeLook;
 use crate::flow::{CODE_PADDING, CODE_PANEL, Content};
 use crate::placeholder::placeholder_run;
 use crate::render::render_rects;
-use crate::{DrawnInline, Fonts, LayerSpec};
+use crate::{DrawnInline, Fonts, LayerSpec, TableLines, TableLook};
 use crate::text_geometry::LayerText;
 use crate::text::{LINE_HEIGHT, limited_size};
 use crate::{Align, Rect, TextRun};
@@ -127,6 +127,8 @@ pub enum NativeContent {
         column_widths: Vec<f32>,
         row_heights: Vec<f32>,
         line: Color,
+        /// Which of the cells' edges have a line.
+        lines: TableLines,
     },
     Picture {
         src: Option<String>,
@@ -227,10 +229,11 @@ pub(crate) fn native_elements(
     tree: &TaffyTree<Content>,
     semantics: &mut HashMap<NodeId, Semantic>,
     theme: &Theme,
+    table: &TableLook,
     node: NodeId,
     parent: (f32, f32),
 ) -> Vec<NativeElement> {
-    let mut walk = Walk { tree, semantics, theme, elements: Vec::new(), text: None, marker: None, lists: 0 };
+    let mut walk = Walk { tree, semantics, theme, table_look: *table, elements: Vec::new(), text: None, marker: None, lists: 0 };
     walk.visit(node, parent);
     walk.end_text();
     walk.elements
@@ -258,6 +261,8 @@ struct Walk<'a> {
     tree: &'a TaffyTree<Content>,
     semantics: &'a mut HashMap<NodeId, Semantic>,
     theme: &'a Theme,
+    /// How the talk's tables look.
+    table_look: TableLook,
     elements: Vec<NativeElement>,
     /// The text so far, until something ends the run.
     text: Option<RunningText>,
@@ -396,7 +401,7 @@ impl Walk<'_> {
                 row
             })
             .collect();
-        self.push(rect, NativeContent::Table { rows, column_widths, row_heights, line: self.theme.text });
+        self.push(rect, NativeContent::Table { rows, column_widths, row_heights, line: self.table_look.line.unwrap_or(self.theme.text), lines: self.table_look.lines });
     }
 
     /// A shape, with its text in it if that's all it holds. Otherwise what it holds comes

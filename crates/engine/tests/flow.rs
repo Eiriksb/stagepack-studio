@@ -62,7 +62,7 @@ fn lay_out(source: &str) -> (LaidOutSlide, Fonts) {
     registry.add(probe::Pill_component());
     registry.add(probe::Hug_component());
     registry.add(probe::Bar_component());
-    let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
+    let slide = layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &NoFiles, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() });
     (slide, fonts)
 }
 
@@ -280,6 +280,80 @@ fn a_table_outlines_each_cell() {
     let (slide, _) = lay_out("| A | B |\n|---|---|\n| 1 | 2 |\n");
     let outlines = slide.layers[1].items.iter().filter(|i| matches!(i, DisplayItem::Stroke { width: 1.0, .. })).count();
     assert_eq!(outlines, 4);
+}
+
+/// The bounds and colour of each stroke in a layer, in drawing order.
+fn strokes(layer: &LayerSpec) -> Vec<(tiny_skia::Rect, toolkit::Color)> {
+    layer.items.iter().filter_map(|item| match item {
+        DisplayItem::Stroke { path, color, width: 1.0 } => Some((path.bounds(), *color)),
+        _ => None,
+    }).collect()
+}
+
+const THREE_ROWS: &str = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
+
+#[test]
+fn rows_draws_a_line_under_each_row_but_the_last() {
+    let (slide, _) = lay_out(&format!("---\ntable.lines: rows\n---\n\n{THREE_ROWS}"));
+    let (grid, _) = lay_out(THREE_ROWS);
+    let lines = strokes(&slide.layers[1]);
+    assert!(!lines.is_empty());
+    // Level lines only: none down the sides or between the columns.
+    assert!(lines.iter().all(|(b, _)| b.top() == b.bottom() && b.right() > b.left()), "{lines:?}");
+    let mut heights: Vec<f32> = lines.iter().map(|(b, _)| b.top()).collect();
+    heights.dedup();
+    assert_eq!(heights.len(), 2, "{lines:?}");
+    // One under row 1 and one under row 2, and none under the last.
+    let tops: Vec<f32> = text_boxes(&slide.layers[1]).iter().map(|(_, y, _)| *y).collect();
+    let row_tops = [tops[0], tops[2], tops[4]];
+    assert!(row_tops[0] < heights[0] && heights[0] < row_tops[1], "{heights:?} {row_tops:?}");
+    assert!(row_tops[1] < heights[1] && heights[1] < row_tops[2], "{heights:?} {row_tops:?}");
+    // Each spans the table, as the grid's outlines do.
+    let grid_lines = strokes(&grid.layers[1]);
+    let (left, right) = grid_lines.iter().fold((f32::MAX, f32::MIN), |(l, r), (b, _)| (l.min(b.left()), r.max(b.right())));
+    for height in heights {
+        let row: Vec<_> = lines.iter().filter(|(b, _)| b.top() == height).collect();
+        let (l, r) = row.iter().fold((f32::MAX, f32::MIN), |(l, r), (b, _)| (l.min(b.left()), r.max(b.right())));
+        assert!((l - left).abs() <= 1.0 && (r - right).abs() <= 1.0, "{l}..{r} against {left}..{right}");
+    }
+}
+
+#[test]
+fn none_draws_no_lines() {
+    let (slide, _) = lay_out(&format!("---\ntable.lines: none\n---\n\n{THREE_ROWS}"));
+    assert!(!slide.layers[1].items.iter().any(|item| matches!(item, DisplayItem::Stroke { .. })));
+}
+
+#[test]
+fn the_lines_and_header_take_their_colours() {
+    let (slide, _) = lay_out(&format!("---\ntable.line: #ff0000\ntable.header: muted\n---\n\n{THREE_ROWS}"));
+    let layer = &slide.layers[1];
+    let lines = strokes(layer);
+    assert_eq!(lines.len(), 6);
+    assert!(lines.iter().all(|(_, colour)| *colour == toolkit::Color::rgb(255, 0, 0)), "{lines:?}");
+    let colour_of = |text: &ShapedText| {
+        let colour = text.buffer.layout_runs().next().unwrap().glyphs[0].color_opt.unwrap();
+        (colour.r(), colour.g(), colour.b())
+    };
+    let texts: Vec<&ShapedText> = layer.items.iter().filter_map(|item| match item {
+        DisplayItem::Text { text, .. } => Some(text),
+        _ => None,
+    }).collect();
+    let rgb = |colour: toolkit::Color| (colour.r, colour.g, colour.b);
+    let muted = toolkit::Theme::default().colour("muted");
+    assert_eq!(colour_of(texts[0]), rgb(muted));
+    assert_eq!(colour_of(texts[1]), rgb(muted));
+    assert_eq!(colour_of(texts[2]), rgb(toolkit::Theme::default().text));
+    assert_eq!(colour_of(texts[5]), rgb(toolkit::Theme::default().text));
+}
+
+#[test]
+fn an_unknown_table_lines_is_grid_and_said() {
+    let (slide, _) = lay_out("---\ntable.lines: dotted\n---\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+    let outlines = slide.layers[1].items.iter().filter(|i| matches!(i, DisplayItem::Stroke { width: 1.0, .. })).count();
+    assert_eq!(outlines, 4);
+    let said: Vec<&str> = slide.notices.iter().map(|notice| notice.0.as_str()).collect();
+    assert!(said.contains(&"table.lines can be grid, rows or none, not dotted, so it's grid."), "{said:?}");
 }
 
 #[test]
@@ -606,14 +680,110 @@ fn a_regions_size_sets_its_words_and_headings() {
 }
 
 #[test]
-fn size_is_held_to_its_limits() {
-    for (word, size) in [("size=0", 1.0), ("size=9999", 512.0)] {
-        assert_eq!(run_sizes(&sized_left(word, "words"), "words"), [size], "{word}");
+fn a_bad_region_size_is_said() {
+    for word in ["0", "-3", "abc", "600"] {
+        let source = sized_left(&format!("size={word}"), "words");
+        assert_eq!(run_sizes(&source, "words"), [40.0], "size={word}");
+        let (slide, _) = lay_out(&source);
+        assert_eq!(slide.notices.len(), 1, "size={word}: {:?}", slide.notices);
+        assert_eq!(slide.notices[0].0, format!("size={word} isn't a text size; it needs a number from 1 to 512."));
     }
+}
+
+#[test]
+fn a_fractional_region_size_is_fine() {
+    let source = sized_left("size=12.5", "words");
+    assert_eq!(run_sizes(&source, "words"), [12.5]);
+    let (slide, _) = lay_out(&source);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
 }
 
 #[test]
 fn the_title_regions_size_can_be_set() {
     let source = "---\nregion.title: size=48\n---\n# Big\n";
     assert_eq!(run_sizes(source, "# Big"), [48.0]);
+}
+
+const LONG_TITLE: &str = "What the rebuild found and what we did about it when the talk grew a good deal longer than before";
+
+/// The notices a slide in `layout` with `title` as its heading and `body` under it has.
+fn notices_of(layout: &str, title: &str, body: &str) -> Vec<String> {
+    let (slide, _) = lay_out(&format!("---\nlayout: {layout}\n---\n# {title}\n\n{body}\n"));
+    slide.notices.into_iter().map(|notice| notice.0).collect()
+}
+
+#[test]
+fn a_two_line_title_is_not_reported() {
+    for layout in ["content", "two-columns", "title"] {
+        let title = if layout == "title" { "What the rebuild found and what we did about it" } else { LONG_TITLE };
+        assert_eq!(notices_of(layout, title, "A line under it"), Vec::<String>::new(), "{layout}");
+    }
+}
+
+#[test]
+fn a_title_that_runs_into_the_body_is_reported() {
+    let long = format!("{LONG_TITLE} {LONG_TITLE} {LONG_TITLE}");
+    for layout in ["content", "two-columns", "title"] {
+        let notices = notices_of(layout, &long, "A line under it");
+        assert!(notices.iter().any(|notice| notice.starts_with("The text in region title runs ")), "{layout}: {notices:?}");
+    }
+}
+
+#[test]
+fn body_text_past_the_slide_bottom_is_reported() {
+    let many = (1..=30).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n\n");
+    let notices = notices_of("content", "Short", &many);
+    assert!(notices.iter().any(|notice| notice.starts_with("The text in region body runs ")), "{notices:?}");
+}
+
+#[test]
+fn text_with_room_under_its_box_is_not_reported() {
+    let notices = notices_of("content", "Short", "One\n\nTwo\n\nThree");
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+const FIVE_PARAGRAPHS: &str = "One one one\n\nTwo two two\n\nThree three three\n\nFour four four\n\nFive five five";
+
+/// How far down the text of the layer that starts with `first` goes, from its top.
+fn drawn_height(source: &str, first: &str) -> f32 {
+    let (slide, _) = lay_out(source);
+    let layer = slide.layers.iter().find(|layer| layer.source.as_ref().is_some_and(|range| source[range.clone()].starts_with(first))).expect("a layer");
+    text_boxes(layer).iter().map(|(_, y, height)| y + height).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_region_that_runs_over_is_reported() {
+    let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
+    let (slide, _) = lay_out(&sized_left("y=900 h=100", FIVE_PARAGRAPHS));
+    let n = (drawn - 180.0).round();
+    assert!(n > 1.0, "{drawn}");
+    assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
+    assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));
+}
+
+#[test]
+fn a_region_that_fits_says_nothing() {
+    let (slide, _) = lay_out(&sized_left("y=900 h=100", "One short line"));
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_region_within_a_unit_says_nothing() {
+    let drawn = drawn_height(&sized_left("h=2000", FIVE_PARAGRAPHS), "One");
+    let (slide, _) = lay_out(&sized_left(&format!("y={} h=10", 1080.0 - drawn + 0.5), FIVE_PARAGRAPHS));
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_click_each_region_that_runs_over_is_reported() {
+    // The pieces are drawn on their own, so the region's drawn height is the last one's bottom.
+    let (tall, _) = lay_out(&sized_left("h=2000 click=each", FIVE_PARAGRAPHS));
+    let pieces: Vec<&LayerSpec> = tall.layers.iter().filter(|layer| layer.click.is_some()).collect();
+    let top = pieces.iter().map(|layer| layer.rect.y).fold(f32::MAX, f32::min);
+    let drawn = pieces.iter().map(|layer| layer.rect.y + layer.rect.h).fold(0.0, f32::max) - top;
+    let (slide, _) = lay_out(&sized_left("y=900 h=100 click=each", FIVE_PARAGRAPHS));
+    let n = (drawn - 180.0).round();
+    assert!(n > 1.0, "{drawn}");
+    assert_eq!(slide.notices.len(), 1, "{:?}", slide.notices);
+    assert_eq!(slide.notices[0].0, format!("The text in region left runs {n} units past its height."));
 }

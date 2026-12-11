@@ -75,6 +75,21 @@ fn a_moved_region_is_a_positioned_div() {
 }
 
 #[test]
+fn a_back_tag_is_written_under_the_regions() {
+    let source = "# Over the box\n\n<Box x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" fill=\"#336699\" layer=\"back\" />\n";
+    let (bundle, report) = export_with(source, Vec::new());
+    let markdown = slides_md(&bundle);
+    let tag = markdown.find("<div style=\"position:absolute;left:0px;top:0px;width:1920px;height:1080px").expect("the box is written");
+    let heading = markdown.find("# Over the box").expect("the heading is written");
+    assert!(tag < heading, "{markdown}");
+    // A positioned element is painted over text that isn't, so the heading is positioned too,
+    // and painted after the box, in the order written.
+    let wrapper = markdown[tag..heading].rfind("<div style=\"position:relative\">").expect("the heading is in a positioned div") + tag;
+    assert!(markdown[wrapper..heading].trim_start_matches("<div style=\"position:relative\">").trim().is_empty(), "{markdown}");
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
 fn boxes_text_and_shapes() {
     let mut source = String::from("---\nlayout: blank\n---\n\n");
     source += "<Box x=\"100\" y=\"100\" w=\"600\" h=\"300\" fill=\"#dbeafe\" outline=\"#1d4ed8\" outline-width=\"3\" radius=\"24\">\n\nIn a box, <Text color=\"red\" size=\"48\" bold>loud</Text> and <Text underline>marked</Text>, **bold**, *italic* and `code`.\n\n</Box>\n\n";
@@ -85,6 +100,18 @@ fn boxes_text_and_shapes() {
     }
     source += "<Shape kind=\"arrow\" x=\"100\" y=\"900\" w=\"400\" h=\"0\" />\n\n<Shape kind=\"callout\" x=\"600\" y=\"850\" w=\"400\" h=\"200\" fill=\"white\">\n\nHello\n\n</Shape>\n";
     let report = the_slide(&source, Vec::new(), "boxes_text_and_shapes");
+    assert!(report.notices.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_box_carries_its_words_size_and_colour() {
+    let source = "---\nlayout: blank\n---\n\n<Box x=\"100\" y=\"100\" w=\"600\" h=\"100\" size=\"24\" color=\"#ff0000\">\n\nCaption\n\n</Box>\n\n<Box x=\"100\" y=\"300\" w=\"600\" h=\"100\" size=\"0\" color=\"muted\">\n\nOther\n\n</Box>\n";
+    let (bundle, report) = export_with(source, Vec::new());
+    let markdown = slides_md(&bundle);
+    let caption = markdown.lines().find(|line| line.contains("<div") && line.contains("left:100px") && line.contains("top:100px")).expect("the first box");
+    assert!(caption.contains("color:#ff0000") && caption.contains("font-size:24px"), "{markdown}");
+    let other = markdown.lines().find(|line| line.contains("top:300px")).expect("the second box");
+    assert!(other.contains("color:#") && !other.contains("font-size"), "{markdown}");
     assert!(report.notices.is_empty(), "{report:?}");
 }
 
@@ -624,6 +651,25 @@ fn named_colours_are_written_as_the_talk_resolves_them() {
     assert!(markdown.contains("#16a34a"), "{markdown}");
     assert!(!markdown.contains("mutd"), "{markdown}");
     assert_eq!(report.notices, vec![notice(1, NoticeKind::Approximation, "The colour mutd isn't a colour or one of the talk's colour names, so it was left out.")]);
+}
+
+#[test]
+fn the_table_look_is_written_as_css() {
+    let table = "# A table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n";
+    let (bundle, report) = export_with(&format!("---\ntable.lines: rows\ntable.line: #cbd5e1\ntable.header: muted\n---\n\n{table}"), Vec::new());
+    let markdown = slides_md(&bundle);
+    let style = &markdown[markdown.find("<style>").unwrap()..markdown.find("</style>").unwrap()];
+    // A line under each row in the line's colour, and the header in its own; muted is #6d7480.
+    assert!(style.contains("border-bottom: 1px solid #cbd5e1;"), "{style}");
+    assert!(style.contains("color: #6d7480;"), "{style}");
+    // Nothing down the sides or between the columns.
+    assert!(!style.contains("border-left") && !style.contains("border-right") && !style.contains("border: 1px"), "{style}");
+    assert_eq!(report.notices, Vec::new());
+    // With none of the settings, the talk's style says nothing of tables.
+    let (plain, _) = export_with(table, Vec::new());
+    let plain = slides_md(&plain);
+    let style = &plain[plain.find("<style>").unwrap()..plain.find("</style>").unwrap()];
+    assert!(!style.contains("table") && !style.contains("border"), "{style}");
 }
 
 #[test]

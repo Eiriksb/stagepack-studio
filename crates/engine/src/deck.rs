@@ -20,7 +20,7 @@ use crate::timeline::MAX_CLICK;
 use crate::render::device_offset;
 use crate::{
     ComponentAsks, ComponentInfo, DisplayItem, Fonts, Layer, LayerSpec, LayerTiming, LayoutEnv, Moment, MadeStill, PictureCache, Placing,
-    SlideTimeline, SchemaLoad, ButtonLayer, ComponentAnswer, ComponentFeed, ComponentLayer, MeasureVideo, StillJob, StillWanted, TalkComponents, TalkFiles, TerminalLayer, Transition, VideoLayer, DrawModel, ModelLayer, MapLayerRef, builtin_registry, compose, render_layer, talk_theme,
+    SlideTimeline, SchemaLoad, ButtonLayer, ComponentAnswer, ComponentFeed, ComponentLayer, MeasureVideo, StillJob, StillWanted, TalkComponents, TalkFiles, TerminalLayer, Transition, VideoLayer, DrawModel, ModelLayer, MapLayerRef, TableLook, builtin_registry, compose, render_layer, talk_table_look, talk_theme,
 };
 
 /// How many scales of one slide are kept drawn. A zoom or a resize asks for many in a row.
@@ -428,8 +428,12 @@ fn slide_texts(talk: &Talk) -> Vec<String> {
     talk.slides.iter().map(|slide| talk.source[slide.range.clone()].to_string()).collect()
 }
 
+/// The talk's look, which a layer drawn before is kept for: its theme, and how its tables look,
+/// whose colours a layer's drawing isn't told apart by.
 fn theme_key(talk: &Talk) -> String {
-    format!("{:?}", talk_theme(talk))
+    let theme = talk_theme(talk);
+    let table = talk_table_look(talk, &theme, &mut Vec::new());
+    format!("{theme:?} {table:?}")
 }
 
 /// What a slide's footer says: the talk's name and the page, if it has a footer.
@@ -1079,7 +1083,8 @@ impl Deck {
     }
 
     /// What slide `index` writes as a colour that names none, a sentence each: on the first
-    /// slide, a `color.<name>` setting that isn't a colour; then each colour written in a tag, a
+    /// slide, a `color.<name>` setting that isn't a colour, and a `table.line` or `table.header`
+    /// that names none; then each colour written in a tag, a
     /// `<Text>`, a span or a component's colour argument that is neither a colour nor one of the
     /// talk's colour names, which is drawn as no colour.
     pub fn colour_problems(&mut self, index: usize) -> Vec<String> {
@@ -1804,7 +1809,7 @@ impl Deck {
     /// Runs `lay_out` with the talk and what laying it out at `moment` takes.
     fn with_layout_env<T>(&mut self, moment: Moment, lay_out: impl FnOnce(&Talk, &mut LayoutEnv) -> T) -> T {
         let Deck { fonts, registry, files, pictures, components, talk, .. } = self;
-        let mut env = LayoutEnv { fonts, registry, files: &**files, pictures, components, moment, asks: ComponentAsks::default() };
+        let mut env = LayoutEnv { fonts, registry, files: &**files, pictures, components, moment, asks: ComponentAsks::default(), table: TableLook::default() };
         lay_out(talk, &mut env)
     }
 

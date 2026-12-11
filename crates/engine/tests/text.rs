@@ -205,6 +205,13 @@ fn a_hidden_slide_is_not_counted() {
 }
 
 #[test]
+fn every_slide_hidden_still_numbers_the_pages() {
+    let talk = "---\nfooter: Example talk\nhidden: true\n---\n# One\n\n---\nhidden: true\n---\n\n# Two\n";
+    assert_eq!(words(&footer_runs(talk, 0)), ["Example talk", "1 / 2"]);
+    assert_eq!(words(&footer_runs(talk, 1)), ["Example talk", "2 / 2"]);
+}
+
+#[test]
 fn the_footer_is_faint_or_muted() {
     let plain = footer_runs("---\nfooter: Example talk\n---\n# One\n", 0);
     let muted = toolkit::Theme::default().colour("muted");

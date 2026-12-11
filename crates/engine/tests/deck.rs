@@ -75,6 +75,28 @@ fn changing_the_talks_settings_redraws_everything() {
     assert_eq!(d.update("---\ncolor.text: blue\n---\n\n# One\n\n---\n\n# Two\n".to_string()), vec![0, 1]);
 }
 
+#[test]
+fn changing_the_table_look_redraws_the_slides() {
+    let body = "# One\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\n# Two\n";
+    let talk = |look: &str| format!("---\n{look}---\n\n{body}");
+    let grid = body.to_string();
+    for look in ["table.lines: rows\n", "table.line: #ff0000\n", "table.header: #ff0000\n"] {
+        let edited = talk(look);
+        let mut d = deck(&grid);
+        let before = d.layers(0, 0.5);
+        assert_eq!(d.update(edited.clone()), vec![0, 1], "{look}");
+        let after = d.layers(0, 0.5);
+        let fresh = deck(&edited).layers(0, 0.5);
+        assert_eq!(after.len(), fresh.len());
+        let table = after.len() - 1;
+        assert_eq!(table, 2);
+        assert_ne!(before[table].pixmap.data(), fresh[table].pixmap.data(), "{look} changes the table");
+        for (after, fresh) in after.iter().zip(&fresh) {
+            assert!(after.pixmap.data() == fresh.pixmap.data(), "{look}: drawn as the edited talk is drawn");
+        }
+    }
+}
+
 /// The talk's look and title with `settings` in its first slide's settings block.
 fn talk_wide(settings: &[(&str, &str)]) -> (toolkit::Theme, Option<String>) {
     let lines: String = settings.iter().map(|(key, value)| format!("{key}: {value}\n")).collect();
@@ -102,7 +124,13 @@ fn the_talk_wide_settings_are_the_ones_the_engine_reads_as_talk_wide() {
     // The footer is the talk's too, but it is drawn on each slide, not part of the look.
     assert!(slides_format::TALK_SETTINGS.contains(&"footer"));
     assert_eq!(talk_wide(&[("footer", "A talk")]), none, "the footer changed the talk's look or title");
-    assert_eq!(read.len() + 1, slides_format::TALK_SETTINGS.len(), "a talk-wide key the engine doesn't read");
+    // So is how tables look, which the engine reads apart from the theme.
+    let tables = ["table.lines", "table.line", "table.header"];
+    for key in tables {
+        assert!(slides_format::TALK_SETTINGS.contains(&key), "{key} isn't kept as the talk's");
+        assert!(slides_format::is_talk_setting(key));
+    }
+    assert_eq!(read.len() + 1 + tables.len(), slides_format::TALK_SETTINGS.len(), "a talk-wide key the engine doesn't read");
     // Any other key changes neither the look nor the title.
     let others = [
         "layout", "hidden", "transition", "region.body", "region.title", "click", "background", "color", "color.", "color.Brand",

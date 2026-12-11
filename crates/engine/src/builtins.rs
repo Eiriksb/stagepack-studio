@@ -14,13 +14,21 @@ mod boxed {
     use toolkit::prelude::*;
 
     #[component]
-    pub fn Box(fill: Option<String>, fill_to: Option<String>, fill_direction: Option<FadeDirection>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, children: Children, ctx: &Ctx) -> Element {
+    pub fn Box(fill: Option<String>, fill_to: Option<String>, fill_direction: Option<FadeDirection>, outline: Option<String>, outline_width: f32, radius: f32, padding: Option<f32>, size: Option<f32>, color: Option<String>, children: Children, ctx: &Ctx) -> Element {
         let padding = padding.unwrap_or(if fill.is_some() || outline.is_some() { super::DEFAULT_BOX_PADDING } else { 0.0 });
         let kind = if radius > 0.0 { ShapeKind::Rounded } else { ShapeKind::Rect };
         // In a stack, so that they start at the corner as in a text box. A shape centres anything else.
         let (fill, outline) = (super::colour(fill, ctx), super::colour(outline, ctx));
         let fade = super::fade(fill, fill_to, fill_direction, ctx);
-        super::shape_element(kind, fill, fade, outline, outline_width, radius, padding, col![children.into()])
+        // The words inside take this size and colour where they don't set their own.
+        let mut words = col![children.into()];
+        if let Some(size) = size {
+            words = words.size(size);
+        }
+        if let Some(color) = super::colour(color, ctx) {
+            words = words.fill(color);
+        }
+        super::shape_element(kind, fill, fade, outline, outline_width, radius, padding, words)
     }
 }
 

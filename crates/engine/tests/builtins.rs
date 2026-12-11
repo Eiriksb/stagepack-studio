@@ -23,7 +23,7 @@ fn lay_out_with(source: &str, files: &[(&str, Vec<u8>)], registry: &Registry) ->
     let slide = layout_slide(
         &talk,
         0,
-        &mut LayoutEnv { fonts: &mut fonts, registry, files: &files, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() },
+        &mut LayoutEnv { fonts: &mut fonts, registry, files: &files, pictures: &mut PictureCache::default(), components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() },
     );
     (slide, fonts)
 }
@@ -195,6 +195,48 @@ fn positioned_tags_are_above_the_regions_in_the_order_written() {
     let (slide, _) = lay_out(src, &[]);
     let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
     assert_eq!(xs, [0.0, 100.0, 100.0, 1.0, 2.0]);
+}
+
+#[test]
+fn a_back_tag_is_drawn_under_the_regions() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n\nBody\n\n<Icon name=\"arrow-right\" x=\"2\" y=\"2\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 1.0, 100.0, 100.0, 2.0]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn back_tags_keep_the_order_written() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n\n<Box x=\"3\" y=\"3\" w=\"10\" h=\"10\" layer=\"back\" />\n\nBody\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 1.0, 3.0, 100.0, 100.0]);
+}
+
+#[test]
+fn a_layer_that_isnt_back_or_front_is_front_and_said() {
+    let src = "# T\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"behind\" />\n\nBody\n\n<Icon name=\"arrow-right\" x=\"2\" y=\"2\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let xs: Vec<f32> = slide.layers.iter().map(|layer| layer.rect.x).collect();
+    assert_eq!(xs, [0.0, 100.0, 100.0, 1.0, 2.0]);
+    assert_eq!(slide.notices, [Notice("A tag's layer can be back or front, not behind, so it's drawn in front.".to_string())]);
+}
+
+#[test]
+fn layer_on_an_unplaced_tag_is_said() {
+    let (slide, _) = lay_out("<Box layer=\"back\">\n\nHi\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, [Notice("Only a tag placed on the slide can go behind, so layer is ignored here.".to_string())]);
+}
+
+#[test]
+fn a_back_tag_is_under_each_piece_of_a_click_each_region() {
+    let src = "---\nregion.body: click=each\n---\n\n# T\n\n- one\n- two\n\n<Box x=\"1\" y=\"1\" w=\"10\" h=\"10\" layer=\"back\" />\n";
+    let (slide, _) = lay_out(src, &[]);
+    let box_at = slide.layers.iter().position(|layer| layer.rect.x == 1.0).expect("the box has a layer");
+    let pieces: Vec<usize> = (0..slide.layers.len()).filter(|&at| slide.layers[at].click.is_some()).collect();
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    assert!(pieces.iter().all(|&piece| box_at < piece), "the box is at {box_at}, the pieces at {pieces:?}");
 }
 
 #[test]
@@ -578,7 +620,7 @@ fn placing_an_item_and_its_part_is_a_problem() {
 
 #[test]
 fn placement_attributes_do_not_reach_the_component() {
-    assert_eq!(PLACEMENT_ATTRS, ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"]);
+    assert_eq!(PLACEMENT_ATTRS, ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"]);
     let src = "<Probe x=\"1\" rotate=\"2\" click=\"3\" note=\"kept\" />\n";
     let (slide, _) = lay_out_with(src, &[], &probe_registry());
     assert_eq!(text_of(slide.layers.last().unwrap()), "[][][][kept]");
@@ -1036,7 +1078,7 @@ fn a_picture_is_only_read_once() {
     let mut fonts = Fonts::bundled_only();
     let mut pictures = PictureCache::default();
     for _ in 0..2 {
-        layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &files, pictures: &mut pictures, components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
+        layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &files, pictures: &mut pictures, components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() });
     }
     assert_eq!(files.reads.get(), 1);
 }
@@ -1049,7 +1091,7 @@ fn a_picture_that_could_not_be_read_is_tried_again() {
     let mut fonts = Fonts::bundled_only();
     let mut pictures = PictureCache::default();
     for _ in 0..2 {
-        layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &files, pictures: &mut pictures, components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default() });
+        layout_slide(&talk, 0, &mut LayoutEnv { fonts: &mut fonts, registry: &registry, files: &files, pictures: &mut pictures, components: &mut TalkComponents::none(), moment: Moment::START, asks: ComponentAsks::default(), table: TableLook::default() });
     }
     assert_eq!(files.reads.get(), 2);
 }
@@ -1879,7 +1921,7 @@ fn a_models_still_is_drawn_at_its_view() {
     let Some(closing) = model_drawer("a_models_still_is_drawn_at_its_view") else { return };
     let files = [("assets/box.glb", box_model())];
     let front = "0 0 4 0 0.5 0";
-    let source = format!("<Model src=\"assets/box.glb\" x=\"100\" y=\"50\" w=\"640\" h=\"360\" view=\"{front}\" />\n");
+    let source = format!("<Model src=\"assets/box.glb\" x=\"100\" y=\"300\" w=\"640\" h=\"360\" view=\"{front}\" />\n");
     let mut deck = model_deck(&source, &files, Some(drawing_with(closing.drawer())));
     let layer = model_layer(&mut deck);
     let (pixmap, rect) = picture_of(&layer);
@@ -1893,7 +1935,7 @@ fn a_models_still_is_drawn_at_its_view() {
     assert!(!on.turn);
     assert!(on.views.is_empty());
     assert_eq!((on.rect, on.rotate), (layer.rect, layer.rotate));
-    assert_eq!(layer.rect, Rect { x: 100.0, y: 50.0, w: 640.0, h: 360.0 });
+    assert_eq!(layer.rect, Rect { x: 100.0, y: 300.0, w: 640.0, h: 360.0 });
     assert!(deck.notices(0).is_empty(), "{:?}", deck.notices(0));
     assert_eq!(deck.model_problem(0, layer.source.as_ref().unwrap()), None);
 
@@ -1971,7 +2013,7 @@ fn a_talk_of_ten_models_opens_reading_only_their_headers() {
     let model = slides_model::make_test_glb(slides_model::MadeGlb::Grid { cells: 200, texture: 512, jpeg: false });
     assert!(model.len() >= 1024 * 1024, "{} bytes", model.len());
     let paths: Vec<String> = (0..10).map(|at| format!("assets/model{at}.glb")).collect();
-    let talk: Vec<String> = paths.iter().map(|path| format!("# Slide\n\n<Model src=\"{path}\" x=\"0\" w=\"640\" h=\"360\" />\n")).collect();
+    let talk: Vec<String> = paths.iter().map(|path| format!("# Slide\n\n<Model src=\"{path}\" x=\"0\" y=\"300\" w=\"640\" h=\"360\" />\n")).collect();
     let read = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
     let files = CountingFiles { files: paths.iter().map(|path| (path.clone(), model.clone())).collect(), read: read.clone() };
     let mut deck = Deck::open(Box::new(files), Fonts::bundled_only(), talk.join("\n---\n\n"));
@@ -2368,4 +2410,211 @@ fn an_icon_and_a_box_go_inline() {
     let boxed = inline[1].rect;
     assert!((layer.rect.x + fill.x() - boxed.x).abs() < 0.01 && (fill.width() - boxed.w).abs() < 0.01, "{fill:?} for {boxed:?}");
     assert!(boxed.x > inline[0].rect.x + inline[0].rect.w, "{boxed:?} after {:?}", inline[0].rect);
+}
+
+fn cannot_place(tag: &str) -> Notice {
+    Notice(format!("A {tag} written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after."))
+}
+
+#[test]
+fn a_placed_tag_inside_a_sentence_says_so() {
+    let (slide, _) = lay_out("Words <Kicker x=\"94\" y=\"410\" w=\"1700\" h=\"30\">Words</Kicker>\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Kicker")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_placed_tag_alone_on_one_line_inside_a_paragraph_says_so() {
+    let (slide, _) = lay_out("<Chip x=\"10\">maskinen</Chip>\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Chip")), "{:?}", slide.notices);
+}
+
+#[test]
+fn layer_inside_a_sentence_says_so() {
+    let (slide, _) = lay_out("Hi <Icon name=\"arrow-right\" layer=\"back\" />\n", &[]);
+    assert!(slide.notices.contains(&cannot_place("Icon")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_tag_in_a_sentence_with_no_place_says_nothing() {
+    let (slide, _) = lay_out("Hi <Icon name=\"arrow-right\" />\n", &[]);
+    assert_eq!(slide.notices, Vec::<Notice>::new());
+}
+
+// Text a placed tag covers.
+
+fn covered(region: &str, tag: &str, x: i32, y: i32) -> Notice {
+    Notice(format!("Region {region}'s text is under the {tag} at {x}, {y}."))
+}
+
+/// Whether any of `slide`'s notices says a region's text is under something.
+fn says_covered(slide: &LaidOutSlide) -> bool {
+    slide.notices.iter().any(|notice| notice.0.contains("'s text is under the "))
+}
+
+#[test]
+fn a_solid_box_over_a_heading_is_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert_eq!(slide.notices, [covered("title", "Box", 0, 0)]);
+}
+
+#[test]
+fn a_video_over_body_text_is_reported() {
+    let video = video_of(64, 36, 1, |_| RED_BGRA);
+    let src = "# Title\n\nWords under the video\n\n<Video src=\"clip.mp4\" x=\"100.4\" y=\"219.6\" w=\"640\" h=\"360\" />\n";
+    let (slide, _) = lay_out(src, &[("clip.mp4", video)]);
+    assert!(slide.notices.contains(&covered("body", "Video", 100, 220)), "{:?}", slide.notices);
+    assert!(!slide.notices.iter().any(|notice| notice.0.starts_with("Region title's")), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_back_tag_over_text_is_not_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" layer=\"back\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_see_through_box_over_text_is_not_reported() {
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#33669980\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+    let (slide, _) = lay_out("# Hidden title\n\n<Box fill=\"#336699\" fill-to=\"#000000\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert!(slide.notices.is_empty(), "{:?}", slide.notices);
+}
+
+#[test]
+fn placed_words_over_text_are_not_reported() {
+    let src = "# Hidden title\n\n<Text x=\"0\" y=\"0\" w=\"1920\" h=\"300\">Over</Text>\n\n<Kicker x=\"0\" y=\"60\" w=\"1920\" h=\"100\">Over</Kicker>\n";
+    let (slide, _) = lay_out(src, &[]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+}
+
+#[test]
+fn a_box_beside_a_short_last_line_is_not_reported() {
+    // Body text is 40 units in lines 50 tall from y 220, so the second line is from 270 to 320,
+    // and its few words end well before x 1500.
+    let words = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen. Last bit";
+    let beside = format!("# T\n\n{words}\n\n<Box fill=\"#336699\" x=\"1500\" y=\"285\" w=\"200\" h=\"20\" />\n");
+    let (slide, _) = lay_out(&beside, &[]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+    // The same box over the start of that line is.
+    let over = format!("# T\n\n{words}\n\n<Box fill=\"#336699\" x=\"110\" y=\"285\" w=\"200\" h=\"20\" />\n");
+    let (slide, _) = lay_out(&over, &[]);
+    assert_eq!(slide.notices, [covered("body", "Box", 110, 285)]);
+}
+
+#[test]
+fn a_turned_picture_over_text_is_reported() {
+    // Unturned, the picture is below the heading; turned, it reaches up into its line.
+    let heading = "# A heading long enough to reach across\n\n";
+    let flat = format!("{heading}<Picture src=\"wide.png\" x=\"400\" y=\"210\" w=\"400\" h=\"100\" />\n");
+    let (slide, _) = lay_out(&flat, &[("wide.png", png(400, 100))]);
+    assert!(!says_covered(&slide), "{:?}", slide.notices);
+    let turned = format!("{heading}<Picture src=\"wide.png\" x=\"400\" y=\"210\" w=\"400\" h=\"100\" rotate=\"30\" />\n");
+    let (slide, _) = lay_out(&turned, &[("wide.png", png(400, 100))]);
+    // It's said where it's written, so it can be found.
+    assert_eq!(slide.notices, [covered("title", "Picture", 400, 210)]);
+}
+
+#[test]
+fn an_arrow_over_text_is_not_reported() {
+    // An arrow or a line is only a stroke, whatever its fill.
+    for kind in ["arrow", "line"] {
+        let (slide, _) = lay_out(&format!("# Hidden title\n\n<Shape kind=\"{kind}\" fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n"), &[]);
+        assert!(slide.notices.is_empty(), "{kind}: {:?}", slide.notices);
+    }
+    // Any other shape filled so is solid.
+    let (slide, _) = lay_out("# Hidden title\n\n<Shape kind=\"ellipse\" fill=\"#336699\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n", &[]);
+    assert_eq!(slide.notices, [covered("title", "Shape", 0, 0)]);
+}
+
+/// The family of each glyph drawn for `word`, wherever it is on the slide.
+fn families_of(slide: &LaidOutSlide, fonts: &Fonts, word: &str) -> Vec<String> {
+    let mut families = Vec::new();
+    for layer in &slide.layers {
+        for item in layer.items.iter() {
+            let DisplayItem::Text { text, .. } = item else { continue };
+            for run in text.buffer.layout_runs() {
+                let Some(start) = run.text.find(word) else { continue };
+                for glyph in run.glyphs.iter().filter(|glyph| (start..start + word.len()).contains(&glyph.start)) {
+                    let face = fonts.system.db().face(glyph.font_id).expect("a face of the fonts");
+                    families.push(face.families[0].0.clone());
+                }
+            }
+        }
+    }
+    families
+}
+
+fn assert_code_is_mono(source: &str, files: &[(&str, Vec<u8>)]) {
+    let (slide, fonts) = lay_out(source, files);
+    let mono = toolkit::Theme::default().mono_font;
+    let code = families_of(&slide, &fonts, "visual.json");
+    assert!(!code.is_empty() && code.iter().all(|family| *family == mono), "visual.json in {code:?}");
+    let plain = families_of(&slide, &fonts, "from");
+    assert!(!plain.is_empty() && plain.iter().all(|family| *family != mono), "from in {plain:?}");
+}
+
+#[test]
+fn code_inside_inline_text_is_drawn_in_the_mono_font() {
+    assert_code_is_mono("<Text size=\"24\" color=\"muted\">from `visual.json`</Text>\n", &[]);
+}
+
+#[test]
+fn code_inside_text_inside_a_box_is_drawn_in_the_mono_font() {
+    assert_code_is_mono("<Box x=\"10\" y=\"10\" w=\"800\" h=\"100\">\n\n<Text size=\"24\">from `visual.json`</Text>\n\n</Box>\n", &[]);
+}
+
+#[test]
+fn code_in_a_caption_is_drawn_in_the_mono_font() {
+    let caption = "# Example talk\n\n<Box x=\"94\" y=\"808\" w=\"1037\" h=\"170\">\n\n<Picture src=\"shot.png\" w=\"200\" h=\"60\" />\n\n<Text size=\"24\" weight=\"600\">Example talk:</Text> <Text size=\"24\" color=\"muted\">the answer comes from `visual.json`, then opens</Text>\n\n</Box>\n";
+    assert_code_is_mono(caption, &[("shot.png", png(200, 60))]);
+}
+
+const GREEN: (u8, u8, u8) = (0, 255, 0);
+
+/// The size of each run of native text in a slide's layers, in drawing order.
+fn run_sizes_of(slide: &LaidOutSlide) -> Vec<f32> {
+    slide.layers.iter().flat_map(native_runs).map(|run| run.size).collect()
+}
+
+/// The colour of the first glyph of each text in a slide's layers, in drawing order.
+fn all_glyph_colours(slide: &LaidOutSlide) -> Vec<(u8, u8, u8)> {
+    slide.layers.iter().flat_map(glyph_colours).collect()
+}
+
+#[test]
+fn a_box_sets_its_words_size_and_colour() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\" size=\"24\" color=\"#ff0000\">\n\nCaption\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    assert_eq!(all_glyph_colours(&slide), [RED]);
+    assert_eq!(run_sizes_of(&slide), [24.0]);
+}
+
+#[test]
+fn a_box_size_outside_one_to_512_is_a_notice_and_is_ignored() {
+    for value in ["0", "-5", "513", "big"] {
+        let source = format!("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\" size=\"{value}\">\n\nCaption\n\n</Box>\n");
+        let (slide, _) = lay_out(&source, &[]);
+        let said: Vec<&str> = slide.notices.iter().map(|notice| notice.0.as_str()).collect();
+        assert_eq!(said, [format!("size={value} isn't a text size; it needs a number from 1 to 512.")], "{value}");
+        let plain = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"200\">\n\nCaption\n\n</Box>\n", &[]).0;
+        assert_eq!(run_sizes_of(&slide), run_sizes_of(&plain), "{value}");
+    }
+}
+
+#[test]
+fn a_text_inside_a_box_wins() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"300\" size=\"24\" color=\"#ff0000\">\n\nRest\n\n<Text color=\"#00ff00\">\n\nOwn\n\n</Text>\n\nMore\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    let colours = all_glyph_colours(&slide);
+    assert!(colours.contains(&GREEN), "{colours:?}");
+    assert_eq!(colours.iter().filter(|c| **c == RED).count(), colours.len() - 1, "{colours:?}");
+    assert!(run_sizes_of(&slide).iter().all(|size| *size == 24.0));
+}
+
+#[test]
+fn a_box_inside_a_box_takes_the_outer_words_look() {
+    let (slide, _) = lay_out("<Box x=\"10\" y=\"10\" w=\"800\" h=\"300\" size=\"24\" color=\"#ff0000\">\n\n<Box>\n\nInner\n\n</Box>\n\n</Box>\n", &[]);
+    assert_eq!(slide.notices, []);
+    assert_eq!(all_glyph_colours(&slide), [RED]);
+    assert_eq!(run_sizes_of(&slide), [24.0]);
 }

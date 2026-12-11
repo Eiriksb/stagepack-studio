@@ -26,7 +26,8 @@ use crate::split::{RawSlide, split_slides};
 
 /// The settings that belong to the whole talk. They live in the first slide's settings
 /// block, and go with whichever slide is first.
-pub const TALK_SETTINGS: [&str; 7] = ["title", "color.background", "color.text", "color.accent", "font", "font.mono", "footer"];
+pub const TALK_SETTINGS: [&str; 10] =
+    ["title", "color.background", "color.text", "color.accent", "font", "font.mono", "footer", "table.lines", "table.line", "table.header"];
 
 /// Whether `key` is one of the talk's settings: one of [`TALK_SETTINGS`], or a colour the talk
 /// names, `color.<name>`.

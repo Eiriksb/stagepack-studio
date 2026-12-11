@@ -14,6 +14,7 @@ mod pictures;
 mod placeholder;
 mod render;
 mod slide;
+mod table_look;
 mod talk_components;
 mod terminal_screen;
 mod text;
@@ -52,6 +53,7 @@ pub use packed::*;
 pub use pictures::{DrawModel, DrawScene, MadeStill, MapStillJob, MapTiles, map_background_packed, map_starting_view, map_still_tiles, MeasureVideo, PictureCache, PictureFormat, stills_decoded_on_this_thread, StillJob, StillWanted, icon_names, icon_preview, picture_as_png, picture_format, recording_bytes};
 pub use render::*;
 pub use slide::*;
+pub use table_look::{TableLines, TableLook, talk_table_look};
 pub use talk_components::{
     COMPONENTS_FOLDER, ComponentAnswer, ComponentFeed, ComponentInfo, ComponentState, MAX_ASSETS_REMEMBERED, MAX_COMPONENTS, MAX_INDEX_BYTES, MAX_SOURCE_BYTES, SLIDE_RENDER_BUDGET, SchemaLoad, TalkComponents,
 };

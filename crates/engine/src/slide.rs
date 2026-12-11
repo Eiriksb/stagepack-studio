@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target, is_hidden};
+use slides_format::{Block, DEFAULT_LAYOUT, FlowPlace, Slide, Tag, Talk, Target};
 use tiny_skia::PathBuilder;
 use toolkit::{Color, Registry, Theme};
 
@@ -12,11 +12,11 @@ use slides_components::shortened;
 use crate::timeline::{MAX_CLICK, RegionClick, read_region_timing, read_tag_timing, read_transition};
 use crate::native::placeholder_element;
 use crate::placeholder::placeholder_items;
-use crate::text::limited_size;
-use crate::text_geometry::{DrawnInline, LayerText, RegionBox};
+use crate::text::{MAX_TEXT_SIZE, MIN_TEXT_SIZE};
+use crate::text_geometry::{DrawnInline, LayerText, RegionBox, line_boxes, turned_bounds};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
-    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, layout_by_name, shape_text, weight_for,
+    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, TableLook, layout_by_name, shape_text, talk_table_look, weight_for,
 };
 use crate::maps::read_map_tag;
 use crate::builtins::{MAP_TAG, BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
@@ -28,7 +28,7 @@ pub const SLIDE_HEIGHT: f32 = 1080.0;
 
 /// The attributes that place a component, which it doesn't see as props. `id` names it, so that
 /// a button can act on it.
-pub const PLACEMENT_ATTRS: [&str; 9] = ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id"];
+pub const PLACEMENT_ATTRS: [&str; 10] = ["x", "y", "w", "h", "rotate", "click", "enter", "align", "id", "layer"];
 
 // The most a talk can ask for in a place on the slide, so one line of a settings block
 // can't make a layer that needs gigabytes.
@@ -50,6 +50,8 @@ pub struct LayoutEnv<'a> {
     pub moment: Moment,
     /// What the components drawn so far looked at.
     pub asks: ComponentAsks,
+    /// How the talk's tables look, which laying out a slide reads from the talk.
+    pub table: TableLook,
 }
 
 pub struct LaidOutSlide {
@@ -176,20 +178,32 @@ pub fn resolve_colour(value: &str, theme: &Theme) -> Option<Color> {
     known.then(|| theme.colour(name))
 }
 
+/// The talk's settings for a table's colours.
+const TABLE_COLOURS: [&str; 2] = ["table.line", "table.header"];
+
 /// The colour attributes of the built-in tags and of `<Text>`.
-const COLOUR_ATTRS: [(&str, &str); 10] =
-    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
+const COLOUR_ATTRS: [(&str, &str); 11] =
+    [("Box", "fill"), ("Box", "fill-to"), ("Box", "outline"), ("Box", "color"), ("Shape", "fill"), ("Shape", "fill-to"), ("Shape", "outline"), ("Icon", "color"), ("Map", "fill"), ("Map", "line"), ("Text", "color")];
 
 /// What slide `index` of `talk` writes as a colour that names none, a sentence each: on the
 /// first slide, each `color.<name>` setting whose name isn't one a talk can give a colour, and
-/// each that isn't a colour; then, in the order written, each
+/// each that isn't a colour, and a `table.line` or `table.header` that names none; then, in the order written, each
 /// colour of a tag, a `<Text>`, a span, and of each of a component's colour arguments, which
 /// `colour_args` holds by its tag's name.
 pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<String, Vec<String>>) -> Vec<String> {
     let Some(slide) = talk.slides.get(index) else { return Vec::new() };
     let mut problems = Vec::new();
+    let theme = talk_theme(talk);
     if index == 0 {
         for entry in slide.settings.iter().flat_map(|settings| &settings.entries) {
+            // The table's colours are written as a tag's are, by a name or as a colour.
+            if TABLE_COLOURS.contains(&entry.key.as_str()) {
+                let value = entry.value.trim();
+                if !value.is_empty() && resolve_colour(value, &theme).is_none() {
+                    problems.push(format!("\"{value}\" isn't a colour or one of the talk's colour names."));
+                }
+                continue;
+            }
             let Some(name) = entry.key.strip_prefix("color.").filter(|name| !name.is_empty()) else { continue };
             if !THEMES_OWN.contains(&name) && !toolkit::is_colour_name(name) {
                 problems.push(format!("{} isn't a colour name; use lower-case letters, digits and -.", entry.key));
@@ -203,7 +217,6 @@ pub(crate) fn colour_problems(talk: &Talk, index: usize, colour_args: &HashMap<S
             }
         }
     }
-    let theme = talk_theme(talk);
     let mut check = |value: &str| {
         if !value.is_empty() && resolve_colour(value, &theme).is_none() {
             problems.push(format!("\"{value}\" isn't a colour or one of the talk's colour names."));
@@ -325,6 +338,15 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
         .filter(|name| matches!(name.as_str(), "Region" | "Notes"))
         .map(|name| Notice(in_the_middle_of_a_line(name)))
         .collect();
+    // A tag written inside a line of text is drawn there, so a place or layer on it has no effect.
+    for tag in &slide.inline_elements {
+        if ["x", "y", "w", "h", "layer"].iter().any(|name| tag.attr(name).is_some()) {
+            add_notice(&mut notices, format!("A {} written inside a sentence can't be placed. Put it on lines of its own, with a blank line before and after.", tag.name));
+        }
+    }
+    // The table look is the talk's, so what's wrong with it is said on the first slide only.
+    let mut elsewhere = Vec::new();
+    env.table = talk_table_look(talk, &theme, if index == 0 { &mut notices } else { &mut elsewhere });
     let mut layers = vec![background(&theme)];
     let mut texts = vec![LayerText::default()];
     if let Some(error) = &slide.error {
@@ -345,6 +367,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
     let layout = slide_layout(slide, &mut notices);
     let contents = assign_blocks(slide, layout, &mut notices);
 
+    let footer_top = if footer_words(talk, index).is_some() { FOOTER_BAND.y } else { SLIDE_HEIGHT };
     for (region, blocks) in layout.regions.iter().zip(&contents) {
         let (rect, rotate, moved) = placement(slide, region);
         let (rect, rotate) = region_placing(placing, region.name).map_or((rect, rotate), |placing| placed_at(rect, rotate, placing));
@@ -356,7 +379,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             empty: blocks.is_empty(),
             is_list: blocks.len() > 1 || blocks.iter().any(|block| matches!(block, Block::List { .. })),
         });
-        let size = region_size(slide, region);
+        let size = region_size(slide, region, &mut notices);
         let region = &RegionDef { align: region_align(slide, region, &mut notices), size, scale: size / region.size, ..*region };
         let (Some(first), Some(last)) = (blocks.first(), blocks.last()) else {
             let RegionDef { name, size, bold, align, .. } = *region;
@@ -389,6 +412,8 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                     if let Some((_, taken)) = each_regions.last_mut() {
                         *taken = steps;
                     }
+                    let bottom = pieces.iter().map(|piece| piece.rect.y + piece.rect.h).fold(0.0, f32::max);
+                    note_overflow(&mut notices, region.name, bottom, room_below(slide, layout, placing, region.name, rect, footer_top));
                     for (step, piece) in pieces.into_iter().enumerate() {
                         let rect = Rect { x: rect.x + piece.rect.x, y: rect.y + piece.rect.y, ..piece.rect };
                         layers.push(LayerSpec {
@@ -418,21 +443,43 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
             }
         }
         let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
+        note_overflow(&mut notices, region.name, drawing.height, room_below(slide, layout, placing, region.name, rect, footer_top));
         let (items, native) = (drawing.items, drawing.native);
         layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
     }
+    // Back tags go after the background, before the regions, in the order written.
+    let mut back_at = 1;
+    let mut covers = Vec::new();
     for block in &slide.blocks {
-        if let Block::Tag(tag) = block
-            && is_positioned(tag)
-        {
-            let placing = tag_placing(placing, &tag.range);
-            let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices, &slide.inline_elements));
-            layer.varies = varies;
-            layers.push(layer);
-            texts.push(LayerText { whole: true, ..text });
+        let Block::Tag(tag) = block else { continue };
+        if !is_positioned(tag) {
+            if tag.attr("layer").is_some() {
+                add_notice(&mut notices, LAYER_UNPLACED.to_string());
+            }
+            continue;
+        }
+        let placing = tag_placing(placing, &tag.range);
+        let ((mut layer, text), varies) = noting_asks(env, |env| positioned_layer(tag, placing, &theme, env, &mut notices, &slide.inline_elements));
+        layer.varies = varies;
+        let text = LayerText { whole: true, ..text };
+        match tag_layer(tag, &mut notices) {
+            TagLayer::Back => {
+                layers.insert(back_at, layer);
+                texts.insert(back_at, text);
+                back_at += 1;
+            }
+            TagLayer::Front => {
+                if is_solid(tag, &theme) {
+                    let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
+                    covers.push(Cover { name: tag.name.clone(), at: (layer.rect.x, layer.rect.y), bounds: turned_bounds(layer.rect, centre, layer.rotate) });
+                }
+                layers.push(layer);
+                texts.push(text);
+            }
         }
     }
+    covered_notices(&covers, &layers, &texts, &mut notices);
     if let Some(footer) = footer_layer(talk, index, &theme, env.fonts) {
         layers.push(footer);
         texts.push(LayerText::default());
@@ -457,11 +504,12 @@ pub(crate) fn footer_words(talk: &Talk, index: usize) -> Option<(String, Option<
     if slide.settings.as_ref().and_then(|settings| settings.get("footer.hidden")) == Some("true") {
         return None;
     }
+    // A hidden slide isn't among the shown, so it has no page, unless every slide is hidden and
+    // the whole talk is numbered.
     let shown = crate::deck::shown_slides_of(talk);
     let page = shown
         .iter()
         .position(|&at| at == index)
-        .filter(|_| !is_hidden(slide))
         .map(|place| format!("{} / {}", place + 1, shown.len()));
     Some((name.to_string(), page))
 }
@@ -757,6 +805,96 @@ pub(crate) fn button_target_problem(on: &ButtonOn, layers: &[LayerSpec], steps: 
     }
 }
 
+/// Where a placed tag is drawn among the slide's layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagLayer {
+    /// After the background and before the regions.
+    Back,
+    /// After the regions, before the footer.
+    Front,
+}
+
+/// What's said of `layer` on a tag that isn't placed on the slide.
+const LAYER_UNPLACED: &str = "Only a tag placed on the slide can go behind, so layer is ignored here.";
+
+/// Where `tag` asks to be drawn by its `layer`: `back` or `front`, in any case. Left out it's
+/// in front, and anything else says it's in front and is a notice.
+fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
+    let Some(value) = tag.attr("layer") else { return TagLayer::Front };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "back" => TagLayer::Back,
+        "front" => TagLayer::Front,
+        _ => {
+            add_notice(notices, format!("A tag's layer can be back or front, not {}, so it's drawn in front.", value.trim()));
+            TagLayer::Front
+        }
+    }
+}
+
+/// Whether nothing behind `tag` shows through it: a picture, a video, a model or a map, or a
+/// box or a shape filled with one colour that can't be seen through. A line or an arrow is only
+/// its stroke, whatever its fill.
+fn is_solid(tag: &Tag, theme: &Theme) -> bool {
+    match tag.name.as_str() {
+        "Picture" | VIDEO_TAG | MODEL_TAG | MAP_TAG => true,
+        "Shape" if matches!(tag.attr("kind"), Some("line" | "arrow")) => false,
+        "Box" | "Shape" => tag.attr("fill-to").is_none() && tag.attr("fill").and_then(|fill| resolve_colour(fill, theme)).is_some_and(|fill| fill.a == 255),
+        _ => false,
+    }
+}
+
+/// A solid tag drawn in front of the regions.
+struct Cover {
+    name: String,
+    /// The corner its place gives, before it's turned, as it's written.
+    at: (f32, f32),
+    /// The box around it as it's drawn, turned.
+    bounds: Rect,
+}
+
+/// Says so of each region whose drawn lines of text are under one of `covers`, once for each
+/// region and tag. `texts` are what `layers` drew.
+fn covered_notices(covers: &[Cover], layers: &[LayerSpec], texts: &[LayerText], notices: &mut Vec<Notice>) {
+    for (layer, text) in layers.iter().zip(texts) {
+        let Some((region, _)) = text.region else { continue };
+        let centre = (layer.rect.x + layer.rect.w / 2.0, layer.rect.y + layer.rect.h / 2.0);
+        let lines: Vec<Rect> = line_boxes(text).into_iter().map(|line| turned_bounds(line, centre, layer.rotate)).collect();
+        for Cover { name, at: (x, y), bounds } in covers {
+            if lines.iter().any(|line| overlap(*line, *bounds)) {
+                add_notice(notices, format!("Region {region}'s text is under the {name} at {}, {}.", x.round() as i64, y.round() as i64));
+            }
+        }
+    }
+}
+
+/// Whether `a` and `b` share an area above zero.
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x.max(b.x) < (a.x + a.w).min(b.x + b.w) && a.y.max(b.y) < (a.y + a.h).min(b.y + b.h)
+}
+
+/// Says so if text `drawn` units tall runs more than a unit past the bottom of a region `height` tall.
+/// How far down from `rect`'s top its text can run before it's cut off or meets something: to
+/// the top of the nearest other region below it that shares columns with it, else `floor` (the
+/// footer's top, or the slide's bottom). Never less than the region's own height.
+fn room_below(slide: &Slide, layout: &LayoutDef, placing: &[Placing], name: &str, rect: Rect, floor: f32) -> f32 {
+    let mut limit = floor;
+    for other in layout.regions.iter().filter(|other| other.name != name) {
+        let (at, rotate, _) = placement(slide, other);
+        let (at, _) = region_placing(placing, other.name).map_or((at, rotate), |placing| placed_at(at, rotate, placing));
+        let shares_columns = at.x < rect.x + rect.w && rect.x < at.x + at.w;
+        if shares_columns && at.y > rect.y {
+            limit = limit.min(at.y);
+        }
+    }
+    (limit - rect.y).max(rect.h)
+}
+
+fn note_overflow(notices: &mut Vec<Notice>, name: &str, drawn: f32, height: f32) {
+    if drawn > height + 1.0 {
+        add_notice(notices, format!("The text in region {name} runs {} units past its height.", (drawn - height).round()));
+    }
+}
+
 /// Adds `text` to `notices`, shortened, unless it's there already.
 fn add_notice(notices: &mut Vec<Notice>, text: String) {
     let notice = Notice(shortened(&text, MAX_NOTICE_CHARS));
@@ -832,15 +970,17 @@ fn read_align(value: &str, what: &str, notices: &mut Vec<Notice>) -> Option<Alig
 }
 
 /// How big a region's text is on this slide: as its `region.<name>` settings line's `size`
-/// says, held to the limits of text, or as the layout has it. A word that isn't a finite
-/// number is ignored.
-fn region_size(slide: &Slide, region: &RegionDef) -> f32 {
-    let size = region_line(slide, region)
-        .split_whitespace()
-        .filter_map(|pair| pair.strip_prefix("size="))
-        .filter_map(|value| value.parse::<f32>().ok().filter(|value| value.is_finite()))
-        .next_back();
-    size.map_or(region.size, limited_size)
+/// says, a number from 1 to 512, or as the layout has it. A `size` that isn't such a number is
+/// a notice and is skipped; the last good one wins.
+fn region_size(slide: &Slide, region: &RegionDef, notices: &mut Vec<Notice>) -> f32 {
+    let mut size = region.size;
+    for value in region_line(slide, region).split_whitespace().filter_map(|pair| pair.strip_prefix("size=")) {
+        match value.parse::<f32>() {
+            Ok(number) if (MIN_TEXT_SIZE..=MAX_TEXT_SIZE).contains(&number) => size = number,
+            _ => add_notice(notices, format!("size={value} isn't a text size; it needs a number from 1 to 512.")),
+        }
+    }
+    size
 }
 
 /// How a region's text is aligned on this slide: as its `region.<name>` settings line's
@@ -1161,8 +1301,9 @@ mod region_words {
             };
             prop_assert_eq!(region_align(slide, region, &mut notices), align);
 
-            let size = value("size").map_or(region.size, |value| limited_size(value.parse::<f32>().expect("a number")));
-            prop_assert_eq!(region_size(slide, region), size);
+            // The last `size=` that is a number from 1 to 512 wins, as the engine reads it.
+            let size = words.iter().filter_map(|word| word.strip_prefix("size=")).filter_map(|value| value.parse::<f32>().ok()).rfind(|size| (1.0..=512.0).contains(size)).unwrap_or(region.size);
+            prop_assert_eq!(region_size(slide, region, &mut notices), size);
         }
     }
 }
