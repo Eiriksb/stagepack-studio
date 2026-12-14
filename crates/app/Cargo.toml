@@ -31,6 +31,8 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 dirs = "=6.0.0"
 futures = "0.3"
 gpui-kit = { version = "=0.9.0", features = ["gpui-fast"] }
+# The show's window's native handle, for the live web page's view. Already built for the kit.
+raw-window-handle = "=0.6.2"
 notify = "8"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -67,21 +69,11 @@ ruzstd = "=0.9.1"
 
 [target.'cfg(windows)'.dependencies]
 # A command run from a terminal prints into it, though the shipped program has no console of its own.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-
-# A live web page on a slide (`<Web>`): the system's own engine (WebKitGTK 4.1, WebView2) as a child
-# of the show's window. Only src/web_view/wry_view.rs names it.
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-wry = "=0.58.2"
-
-# What wry needs from the app on Linux: GTK started and its events run, and the X11 window under the
-# page, so a click can give it the keys. All three come with wry; none adds a build.
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "=0.19.0"
-gdkx11 = "=0.19.0"
-x11-dl = "=2.21.0"
+# And the live web page's engine library is loaded only when a show opens its first page.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader"] }
 
 [target.'cfg(unix)'.dependencies]
+# Also loads the live web page's engine library (`dlopen`) only when a show opens its first page.
 libc = "0.2"
 
 [dev-dependencies]

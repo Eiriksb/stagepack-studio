@@ -8178,15 +8178,14 @@ dependencies = [
  "dirs 6.0.0",
  "ed25519-dalek",
  "futures",
- "gdkx11",
  "gpui-kit",
- "gtk",
  "icu_normalizer",
  "image",
  "libc",
  "miniz_oxide 0.8.9",
  "notify",
  "proptest",
+ "raw-window-handle",
  "ruzstd",
  "serde",
  "serde_json",
@@ -8211,10 +8210,19 @@ dependencies = [
  "uuid",
  "wat",
  "windows-sys 0.61.2",
- "wry",
- "x11-dl",
  "xtask",
  "zip",
+]
+
+[[package]]
+name = "stagepack-web-view"
+version = "0.1.0"
+dependencies = [
+ "gdkx11",
+ "gtk",
+ "windows-sys 0.61.2",
+ "wry",
+ "x11-dl",
 ]
 
 [[package]]

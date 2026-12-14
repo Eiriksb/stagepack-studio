@@ -1,0 +1,28 @@
+[package]
+name = "stagepack-web-view"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# The live web page's engine (`<Web>`), as a library the app loads only when a show opens its first
+# page: the app itself never links WebKitGTK, so it starts without it, and only the page's box says
+# it's missing. Its whole interface is the C functions in src/lib.rs, named `swv_*`.
+[lib]
+name = "stagepack_web_view"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+# The system's own engine (WebKitGTK 4.1, WebView2) as a child of the show's window.
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+wry = "=0.58.2"
+
+# What wry needs from its program on Linux: GTK started and its events run, and the X11 window under
+# the page, so a click can give it the keys. All three come with wry; none adds a build.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "=0.19.0"
+gdkx11 = "=0.19.0"
+x11-dl = "=2.21.0"
+
+[target.'cfg(windows)'.dependencies]
+# Whether the page has the keyboard.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

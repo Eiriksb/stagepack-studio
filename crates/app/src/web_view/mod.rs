@@ -2,7 +2,9 @@
 //! Linux, WebView2 on Windows) as a native child of the window, placed over the box.
 //!
 //! The rest of the app drives a page only through [`WebSurface`], and its tests through
-//! [`FakeSurface`]. Only `wry_view.rs` names the crate that embeds the engine.
+//! [`FakeSurface`]. The engine is a library of its own (crates/web-view), loaded by `engine.rs`
+//! the first time a page opens: the app never links it, so it starts on a computer without
+//! WebKitGTK, and a talk without `<Web>` never loads it.
 //!
 //! The view floats above everything GPUI draws, so whoever owns it hides it whenever something
 //! should cover it. On Linux, GTK runs inside the app: [`pump`] must be called often (every frame,
@@ -12,9 +14,11 @@
 use std::path::Path;
 
 use gpui_kit::Window;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-#[cfg(any(target_os = "linux", windows))]
-mod wry_view;
+mod engine;
+
+pub use engine::{ENGINE_ENV, ENGINE_NAME, check_engine_at, find_engine};
 
 /// A box in the window, in logical window pixels (GPUI's pixels, before the screen's scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +37,8 @@ pub trait WebSurface {
     fn set_visible(&mut self, on: bool);
     /// Gives the page the keyboard.
     fn focus(&mut self);
+    /// Gives the keyboard back to the window the page is in, if the page has it.
+    fn release_focus(&mut self);
     /// Whether the page has the keyboard, by a click in it or by [`WebSurface::focus`].
     fn has_focus(&self) -> bool;
     /// Opens `url` in the page.
@@ -51,24 +57,37 @@ pub enum WebViewError {
 }
 
 /// Makes a page's view in `window`, over `b`, keeping the page's session data (cookies, local
-/// storage) in `data_dir`. The page is blank until [`WebSurface::load`].
+/// storage) in `data_dir`. The page is blank until [`WebSurface::load`]. The engine is loaded the
+/// first time this is called.
 ///
-/// A window with no native handle, as under tests, gives [`WebViewError::NoWindowHandle`].
+/// A window with no native handle, as under tests, gives [`WebViewError::NoWindowHandle`], and
+/// loads nothing. No engine library, or one that can't load (WebKitGTK missing), gives
+/// [`WebViewError::NoEngine`].
 pub fn open_surface(
     window: &Window,
     data_dir: &Path,
     b: PaneBox,
     zoom: f64,
 ) -> Result<Box<dyn WebSurface>, WebViewError> {
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        wry_view::open(window, data_dir, b, zoom)
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        let _ = (window, data_dir, b, zoom);
-        Err(WebViewError::NoEngine)
-    }
+    // A test window has no handle (`HandleError::NotSupported`).
+    let raw = match HasWindowHandle::window_handle(window) {
+        Ok(handle) => handle.as_raw(),
+        Err(_) => return Err(WebViewError::NoWindowHandle),
+    };
+    let parent = match raw {
+        RawWindowHandle::Xcb(h) => u64::from(h.window.get()),
+        // An Xlib window is a `c_ulong`: 64 bits here, 32 on some systems.
+        #[allow(clippy::useless_conversion)]
+        RawWindowHandle::Xlib(h) => u64::from(h.window),
+        RawWindowHandle::Win32(h) => h.hwnd.get() as u64,
+        _ => {
+            return Err(WebViewError::Failed(
+                "a web page can only be shown in an X11 window (X11 or XWayland) or on Windows, and this window isn't one"
+                    .into(),
+            ));
+        }
+    };
+    engine::open(parent, data_dir, b, f64::from(window.scale_factor()), zoom)
 }
 
 /// The page's zoom that lays it out as if the box, `box_px_w` window pixels wide, were
@@ -77,23 +96,18 @@ pub fn zoom_for(box_px_w: f32, box_units_w: f32) -> f64 {
     f64::from(box_px_w) / f64::from(box_units_w)
 }
 
-/// Runs the engine's waiting events: on Linux, GTK's. Cheap when no view is open. Call it from
-/// the frame loop, or a short timer, while [`surfaces_open`].
+/// Runs the engine's waiting events: on Linux, GTK's. Does nothing until a page has been opened,
+/// and is cheap when none is open. Call it from the frame loop, or a short timer, while
+/// [`surfaces_open`].
 pub fn pump() {
-    #[cfg(target_os = "linux")]
-    wry_view::pump();
+    if let Some(engine) = engine::loaded() {
+        engine.pump();
+    }
 }
 
 /// Whether any page's view is open in this program.
 pub fn surfaces_open() -> bool {
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        wry_view::open_count() > 0
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        false
-    }
+    engine::loaded().is_some_and(|engine| engine.open_count() > 0)
 }
 
 /// What a [`FakeSurface`] was asked to do, in order.
@@ -103,6 +117,7 @@ pub enum SurfaceCall {
     SetBox(PaneBox, f64),
     SetVisible(bool),
     Focus,
+    ReleaseFocus,
     Load(String),
     /// It was dropped.
     Closed,
@@ -143,6 +158,11 @@ impl WebSurface for FakeSurface {
     fn focus(&mut self) {
         self.focused.set(true);
         self.calls.borrow_mut().push(SurfaceCall::Focus);
+    }
+
+    fn release_focus(&mut self) {
+        self.focused.set(false);
+        self.calls.borrow_mut().push(SurfaceCall::ReleaseFocus);
     }
 
     fn has_focus(&self) -> bool {
