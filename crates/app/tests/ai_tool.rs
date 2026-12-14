@@ -638,6 +638,7 @@ fn every_example_in_the_guide_checks_clean() {
         std::fs::create_dir_all(talk.join("assets")).unwrap();
         std::fs::write(talk.join("slides.md"), example).unwrap();
         std::fs::write(talk.join("assets/photo.png"), flat_png([200, 120, 40])).unwrap();
+        std::fs::write(talk.join("assets/studio.png"), flat_png([40, 120, 200])).unwrap();
         std::fs::write(talk.join("assets/run.cast"), slides_terminal::make_demo_cast()).unwrap();
         std::fs::write(talk.join("assets/sales.csv"), "Quarter,Sales\nQ1,120\nQ2,180\nQ3,150\nQ4,240\n").unwrap();
         for name in ["fields.geojson", "walk.gpx", "stops.csv", "stops.style.json", "basemap.pmtiles"] {

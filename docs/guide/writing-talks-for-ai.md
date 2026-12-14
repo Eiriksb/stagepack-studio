@@ -311,18 +311,24 @@ Look here.
 <Terminal run="bash" src="assets/run.cast" cols="100" rows="30" x="460" y="300" w="1000" h="560" />
 ```
 
-### Web pages
+### Live web pages
 
-`<Web>` shows a web page live in the show, over its box. Give it a `src`, which must be an `http` or `https` address on the owner's own computer: the host `localhost`, `127.0.0.1` or `[::1]`, with any port, path, query or fragment and no `user@`. Anything else is refused, and `check` says so. It must be placed on the slide, with `x`, `y`, `w` and `h`. Everywhere but the show it is its still: the `poster` picture if you give one, or a card that says *Web page* above the address. The exports (PDF, PowerPoint) draw the still, and Slidev gets a live `iframe` for an address it may show.
+`<Web>` shows a web page live in the show, over its box: the owner can click, scroll and type in it as in a browser. It must be placed on the slide, with `x`, `y`, `w` and `h`. Its attributes:
 
-- `run="…"` is a command that starts what serves the page, such as `make up`. It is written and checked as a live terminal's `run` is: spaces set its words apart, double quotes group them, and no shell is added. `stop="…"` is a command that stops it when the show ends. This tool never runs either. The owner is asked once at the start of the show, with the exact commands shown, and asked again if one changes. Always give a `poster` beside a `run`, a picture of the page, which shows until the page answers and in the PDF and PowerPoint exports; `check` says when there is none.
+- `src="…"` is the page's address. It must be an `http` or `https` address on the owner's own computer: the host exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, path, query or fragment, and no `user@`. Pages on the internet are left out on purpose: anything else is refused, the box shows the address instead, and `check` says so. A `<Web>` with no `src` shows nothing.
+- `run="…"` is a command that starts what serves the page, such as `make up`. It is written and checked as a live terminal's `run` is: spaces set its words apart, double quotes group them, no shell is added, and the program is found only in the system's own folders. It runs in the talk's folder. To start something in another folder, say so in the command itself, for example `run="make -C /path/to/project up"`. Every `<Web>` `run` in the talk is started when the show starts, not when its slide is reached, so a slow server has time to come up. A page that already answers isn't started again. Only a `run` that ends with an error counts as failing: one that ends at once and leaves a server behind, as `make up` does, is fine.
+- `stop="…"` is a command, written the same way, that stops what `run` started when the show ends, for example `stop="make -C /path/to/project down"`. A `run` still going then is ended first. It runs only if the show started that `run`.
 - `wait="N"` is how many seconds to wait for the page to answer, from 1 to 600. It is 90 if left out.
-- A page that doesn't answer in time shows *The page at {src} didn't answer within {n} seconds.* in its box, and the show goes on.
+- `poster="assets/…png"` is a picture of the page. Always give one, and always beside a `run`: it shows while the page starts (with *Starting…*), in the editor, in thumbnails, in `picture` and in the PDF and PowerPoint exports. `check` says when a `run` has none. Without one, those places show a card that says *Web page* above the address.
+
+This tool never runs `run` or `stop`: not `check`, `outline`, `describe`, `picture`, or anything else it does. Only the owner's app runs them, and only after the owner has said yes: one question when the show starts lists every `run` and `stop` in the talk, with the exact commands, and a changed command asks again. So tell the owner that the talk has them. Never write a command that deletes, sends or changes anything beyond starting and stopping the page's own server.
+
+A page that doesn't answer in time shows *The page at {src} didn't answer within {n} seconds.* in its box, and a `run` that ends with an error shows *{command} stopped with an error.*; the show goes on either way. A click in the page gives it the keys, and a click on the slide outside the box gives them back to the show. The Slidev export writes a page whose address is allowed as an `iframe`, with no `run` and no `stop`.
 
 ```markdown
-# A live page
+# The studio
 
-<Web src="http://localhost:3000/" run="make up" stop="make down" wait="60" poster="assets/photo.png" x="460" y="300" w="1000" h="560" />
+<Web src="http://127.0.0.1:8765/studio.html" run="make -C /path/to/project up" stop="make -C /path/to/project down" poster="assets/studio.png" x="160" y="140" w="1600" h="860" />
 ```
 
 ### Buttons
