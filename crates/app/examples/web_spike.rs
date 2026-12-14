@@ -1,7 +1,9 @@
 //! The hand check for a live web page in a gpui-kit window: one window with a page over its middle,
 //! moved every 2 seconds and hidden or shown every 5. Every 14 seconds the page is closed at 12 s
-//! and opened again, blank and fresh, at 14 s. Click in the page and type to check it takes the
-//! keys; click outside it to give them back. The line at the top says what the app thinks.
+//! and opened again, blank and fresh, at 14 s. Closes take turns: the first with the page settled,
+//! the next just after it was told to load again (so the close lands while a load is under way),
+//! and so on; each is said on stderr. Click in the page and type to check it takes the keys; click
+//! outside it to give them back. The line at the top says what the app thinks.
 //!
 //! The engine is a library of its own, built first:
 //!
@@ -26,6 +28,8 @@ const TOGGLE_EVERY: Duration = Duration::from_secs(5);
 /// The page is closed for the last 2 seconds of every 14.
 const CYCLE: Duration = Duration::from_secs(14);
 const CLOSE_AT: Duration = Duration::from_secs(12);
+/// On every other cycle the page is told to load again this long before it is closed.
+const RELOAD_BEFORE_CLOSE: Duration = Duration::from_millis(30);
 /// The page lays out as if it were this wide, and is zoomed to its box.
 const PAGE_UNITS_W: f32 = 800.0;
 
@@ -42,6 +46,8 @@ struct Spike {
     failed: Option<String>,
     /// How many times the page has been opened.
     opened: usize,
+    /// Whether the page was told to load again just before this cycle's close.
+    reloaded: bool,
     place: usize,
     shown: bool,
     /// Whether the page had the keys at the last look.
@@ -61,10 +67,22 @@ impl Spike {
                 web_view::pump();
                 let now = started.elapsed();
                 let alive = this.update_in(cx, |this, window, cx| {
-                    let closed_now = now.as_millis() % CYCLE.as_millis() >= CLOSE_AT.as_millis();
+                    let in_cycle = now.as_millis() % CYCLE.as_millis();
+                    let mid_load = (now.as_millis() / CYCLE.as_millis()) % 2 == 1;
+                    let closed_now = in_cycle >= CLOSE_AT.as_millis();
+                    let reload_now = in_cycle >= (CLOSE_AT - RELOAD_BEFORE_CLOSE).as_millis();
+                    if mid_load && reload_now && !closed_now && !this.reloaded {
+                        this.reloaded = true;
+                        if let Some(surface) = &mut this.surface {
+                            surface.load(&this.url);
+                        }
+                    }
                     if closed_now && this.surface.is_some() {
+                        let how = if this.reloaded { "while a load is under way" } else { "with the page settled" };
+                        eprintln!("web_spike: {:.1} s: closing the page {how}", now.as_secs_f64());
                         // Dropping it closes it: its window must leave the screen, keys and all.
                         this.surface = None;
+                        this.reloaded = false;
                         cx.notify();
                     } else if !closed_now && this.surface.is_none() && this.failed.is_none() {
                         this.open(window);
@@ -103,6 +121,7 @@ impl Spike {
             surface: None,
             failed: None,
             opened: 0,
+            reloaded: false,
             place: 0,
             shown: true,
             keys: false,

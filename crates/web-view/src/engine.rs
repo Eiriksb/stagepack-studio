@@ -30,8 +30,19 @@ pub(crate) fn open_count() -> usize {
 }
 
 /// Runs `f` on the open view `id`; a view that was closed, or never opened, does nothing.
+///
+/// The view is taken out of the open views while `f` calls into `wry` and GTK, and put back after,
+/// so a GTK handler that calls back into this library finds the views free (and that view not
+/// there) rather than ending the program on a second borrow. A close of that view made meanwhile
+/// is carried out when `f` is done.
 pub(crate) fn with_view<R>(id: u64, f: impl FnOnce(&mut View) -> R) -> Option<R> {
-    VIEWS.with(|views| views.borrow_mut().get_mut(id).map(f))
+    let mut view = VIEWS.with(|views| views.borrow_mut().take(id))?;
+    let answer = f(&mut view);
+    // Closed by a call made meanwhile: closed properly now.
+    if let Some(closed) = VIEWS.with(|views| views.borrow_mut().put_back(view)) {
+        close(closed);
+    }
+    Some(answer)
 }
 
 /// Closes the view `id`; a view that was closed, or never opened, does nothing.
@@ -230,29 +241,39 @@ impl View {
     }
 }
 
-/// Destroys a view, already out of the open views.
+/// Destroys a view, already out of the open views. `wry` owns every GTK widget and X window it
+/// made, and tears them down itself when its `WebView` is dropped; nothing here destroys any of
+/// them.
 ///
-/// Linux: `wry`'s own teardown destroys the X window under the page with a raw `XDestroyWindow`
-/// while the GTK window around it lives on, with a resize queued by the page leaving it. GTK then
-/// configures that window (`X_ConfigureWindow`, `BadWindow`): GDK's default answer to an X error is
-/// to end the program. So the GTK window is destroyed here first, while its X window is still
-/// there, and GDK knows not to touch it again; `wry`'s own calls then find nothing to do. The page's
-/// X window id is dropped with its `X11Focus`.
+/// What `wry` 0.58.2 does for a child view on X11 (`webkitgtk/mod.rs`): `InnerWebView::drop`
+/// destroys the WebKit widget; then `X11Data::drop` destroys the X window it made inside ours
+/// (`XDestroyWindow`) and calls `close()` on the GTK window around it. That GTK window was built on
+/// the X window as a foreign `GdkWindow` that was never registered to it, so the close's delete
+/// event finds no widget and the GTK window lives on, still realized, over an X window that's gone.
+/// (Destroying it ourselves, as the round before did, makes GTK unregister that `GdkWindow` and
+/// fail its `user_data == widget` assertion, which aborts.)
 ///
-/// GTK's destroy and unmap are only queued on its X connection, so the connection is flushed and
-/// GTK run before returning (`pump` stops with the last view): otherwise the last page could stay
-/// on screen, holding the keys.
+/// What it leaves undone, done here:
+/// - Before the drop, the view is hidden with `wry`'s own `set_visible(false)`. That unmaps its X
+///   window and hides the GTK window, and GTK never lays out a hidden window again: the resize the
+///   WebKit widget's leaving queues can't configure the X window once it's gone (`BadWindow`).
+/// - The page's keys are given back and its X window id dropped (`X11Focus`) first.
+/// - After the drop, GTK's requests are only queued on its X connection, so the connection is
+///   flushed and GTK run before returning (`pump` stops with the last view): otherwise the last
+///   page could stay on screen, holding the keys.
+///
+/// Every X error on the way is caught (see `linux::start_gtk`). The hidden GTK window and its box
+/// stay behind, empty, as `wry` leaves them.
 fn close(mut view: View) {
     #[cfg(target_os = "linux")]
     if let Some(x11) = view.x11.take() {
         x11.give_keys_back();
     }
     x_errors_caught(|| {
-        #[cfg(target_os = "linux")]
-        if let Some(webview) = &view.view {
-            linux::destroy_gtk_window(webview);
+        if let Some(webview) = view.view.take() {
+            let _ = webview.set_visible(false);
+            drop(webview);
         }
-        drop(view.view.take());
         drop(view);
     });
     #[cfg(target_os = "linux")]
@@ -303,8 +324,8 @@ mod linux {
     use std::cell::Cell;
 
     use gtk::glib::Propagation;
-    use gtk::glib::object::{Cast as _, ObjectExt as _, ObjectType as _};
-    use gtk::prelude::{WidgetExt as _, WidgetExtManual as _};
+    use gtk::glib::object::{Cast as _, ObjectType as _};
+    use gtk::prelude::WidgetExt as _;
     use wry::WebViewExtUnix as _;
     use x11_dl::xlib;
 
@@ -365,17 +386,6 @@ mod linux {
         });
         if pumps >= PUMPS_PER_LOOK {
             log_x_errors();
-        }
-    }
-
-    /// Destroys the GTK window `wry` made around the page, while the X window under it is still
-    /// there (see `close`).
-    pub(super) fn destroy_gtk_window(view: &wry::WebView) {
-        let Some(toplevel) = view.webview().toplevel() else { return };
-        if toplevel.is::<gtk::Window>() {
-            // SAFETY: `wry` holds its own reference to the window; a destroyed GTK window is
-            // still a valid object, and `wry`'s teardown of it then does nothing.
-            unsafe { toplevel.destroy() };
         }
     }
 
