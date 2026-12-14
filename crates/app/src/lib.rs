@@ -63,6 +63,11 @@ pub mod working_copies;
 pub fn run_main() {
     // `stagepack-studio outline TALK` and the other commands print and end, with no window.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // Started again as the guard of a tree a show runs: it does nothing else.
+    #[cfg(unix)]
+    if args.get(1).is_some_and(|arg| arg == crate::live_web::GUARD_ARG) {
+        std::process::exit(crate::live_web::guard_main(&args));
+    }
     if let Some(status) = crate::ai_tool::run_command(&args) {
         // A drawer a picture or a check started is let go of its device before the end.
         crate::model_view::close_drawer(std::time::Duration::from_secs(10));

@@ -13,6 +13,12 @@ use slides_engine::{Deck, Fonts, TalkFiles};
 use stagepack_studio::document::TalkPlace;
 use stagepack_studio::live_terminal::{RunAnswer, RunPermissions, SessionYes};
 use stagepack_studio::live_web::{PageState, WebRuns, page_answers};
+#[cfg(unix)]
+use stagepack_studio::live_web::{GUARD_ARG, use_guard_program};
+
+/// The app's own program, which guards each tree a show starts.
+#[cfg(unix)]
+const APP: &str = env!("CARGO_BIN_EXE_stagepack-studio");
 
 struct NoFiles;
 
@@ -23,6 +29,9 @@ impl TalkFiles for NoFiles {
 }
 
 fn deck_of(source: &str) -> Deck {
+    // What the show starts is guarded by the app's program, as in the app.
+    #[cfg(unix)]
+    use_guard_program(APP.into());
     Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source.to_string())
 }
 
@@ -457,4 +466,85 @@ fn begun_without_an_answer_nothing_starts() {
     assert!(processes_with("sleep 31422").is_empty());
     runs.end();
     assert_eq!(marker_lines(folder.path()), 0);
+}
+
+/// Waits up to `long` for `done`.
+#[cfg(unix)]
+fn within(long: Duration, done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + long;
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A tree in a group of its own, as a run's is, and its guard as the app starts it: the app's own
+/// program in the tree's group, its input a pipe from whoever started it.
+#[cfg(unix)]
+fn guarded_tree(tag: u32) -> (std::process::Child, std::process::Child) {
+    use std::os::unix::process::CommandExt as _;
+    let tree = std::process::Command::new("sh").args(["-c", &format!("sleep {tag}1 & exec sleep {tag}2")]).process_group(0).spawn().unwrap();
+    let group = tree.id();
+    let guard = std::process::Command::new(APP)
+        .args([GUARD_ARG, &group.to_string()])
+        .process_group(group as i32)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(within(Duration::from_secs(5), || processes_with(&format!("sleep {tag}")).len() == 2), "the tree started");
+    (tree, guard)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tree_is_ended_when_the_app_that_started_it_is_gone() {
+    let (mut tree, mut guard) = guarded_tree(3168);
+    // The app is gone however it went (a crash, SIGKILL): its end of the pipe is closed.
+    drop(guard.stdin.take());
+    let gone = within(Duration::from_secs(10), || processes_with("sleep 3168").is_empty());
+    let _ = tree.wait();
+    let _ = guard.wait();
+    assert!(gone, "the guard ended the whole tree: {:?}", processes_with("sleep 3168"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_guard_sent_away_ends_nothing() {
+    use std::io::Write as _;
+    let (mut tree, mut guard) = guarded_tree(3169);
+    // The show ended the tree itself, as it does: its guard is sent away first, and goes.
+    let mut pipe = guard.stdin.take().unwrap();
+    pipe.write_all(b"d").unwrap();
+    drop(pipe);
+    assert!(guard.wait().unwrap().success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(processes_with("sleep 3169").len(), 2, "it ended nothing");
+    // SAFETY: the tree's leader is held unreaped, so its group is still its own.
+    unsafe { libc::killpg(tree.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = tree.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn each_run_has_a_guard_until_the_end_of_the_show() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let source = web(&format!("src=\"{}\" run='sh -c \"sleep 31431\"' {STOP}", nowhere()));
+    let (mut yes, mut perms) = (SessionYes::new(), permissions_in(data.path()));
+    let mut runs = runs_answered(&source, folder.path(), RunAnswer::Run, &mut yes, &mut perms);
+    runs.begin(Instant::now(), &yes, &perms);
+    step_for(&mut runs, Duration::from_millis(1600));
+    assert_eq!(runs.started(), 1);
+    let group = processes_with("sleep 31431");
+    assert_eq!(group.len(), 1);
+    let pgid = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| stat.rsplit(')').next()?.split_whitespace().nth(2)?.parse::<u32>().ok());
+    let guards: Vec<u32> = processes_with(&format!("{APP} {GUARD_ARG}")).into_iter().filter(|guard| pgid(*guard) == pgid(group[0])).collect();
+    assert_eq!(guards.len(), 1, "the run's guard is in its group");
+    runs.end();
+    assert!(processes_with("sleep 31431").is_empty());
+    assert_eq!(marker_lines(folder.path()), 1, "the stop ran");
+    assert!(within(Duration::from_secs(2), || !guards.iter().any(|guard| std::path::Path::new(&format!("/proc/{guard}")).exists())), "the guard went with the show");
 }

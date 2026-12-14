@@ -8,6 +8,8 @@
 //! run: the talk only stops what it started. Only a `run` that exits with an error has failed; one
 //! that exits 0, leaving a service behind, is waited on as one still running is.
 
+#[cfg(unix)]
+mod guard;
 mod probe;
 mod process;
 
@@ -22,6 +24,10 @@ use crate::live_terminal::{Decision, Plan, RunAnswer, RunPermissions, SessionYes
 use process::Running;
 
 pub use probe::page_answers;
+#[cfg(unix)]
+pub use guard::{GUARD_ARG, guard_main};
+#[cfg(all(unix, feature = "test-hooks"))]
+pub use guard::use_guard_program;
 
 /// How long one check of a page may take.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(1);

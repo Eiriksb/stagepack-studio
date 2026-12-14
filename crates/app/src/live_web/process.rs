@@ -1,6 +1,7 @@
 //! A command a talk's web page starts, run as a tree of its own so it can be ended whole: on Unix
-//! in a process group of its own, ended with `killpg`; on Windows in a Job object that ends every
-//! process in it when it's closed. What it prints is read as it comes, and only its last line
+//! in a process group of its own, ended with `killpg`, with a guard in it that ends it if the app
+//! dies without doing so ([`super::guard`]); on Windows in a Job object that ends every process in
+//! it when it's closed, which the app's death does too. What it prints is read as it comes, and only its last line
 //! that isn't blank is kept, to say why it stopped.
 
 use std::io::Read as _;
@@ -50,6 +51,9 @@ pub(crate) struct Running {
     exit: Option<bool>,
     /// Whether the leader has been reaped: after that nothing is sent to its group.
     reaped: bool,
+    /// What ends the tree if the app dies first, until the app ends it itself.
+    #[cfg(unix)]
+    guard: Option<super::guard::Guard>,
     /// Every process it starts is in this job, kept until the tree is ended, so a service left
     /// behind by a first process that has ended lives on until the show ends.
     #[cfg(windows)]
@@ -80,6 +84,17 @@ impl Running {
             command.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let guard = match super::guard::Guard::start(child.id()) {
+            Ok(guard) => guard,
+            Err(error) => {
+                // A tree nothing would end were the app to die isn't left running.
+                // SAFETY: the leader is held unreaped, so the group's id is still its own.
+                unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+                let _ = child.wait();
+                return Err(std::io::Error::new(error.kind(), format!("the guard that ends it with the app couldn't start: {error}")));
+            }
+        };
         #[cfg(windows)]
         let job = job::Job::holding(&child);
         let last = Arc::new(Mutex::new(LastLine::default()));
@@ -109,6 +124,8 @@ impl Running {
             readers,
             exit: None,
             reaped: false,
+            #[cfg(unix)]
+            guard,
             #[cfg(windows)]
             job,
         })
@@ -212,11 +229,21 @@ impl Running {
                 std::thread::sleep(Duration::from_millis(20));
             }
             if self.exited().is_none() {
-                // SAFETY: the leader is alive, so the group's id is still its own.
+                // SAFETY: the leader is alive, so the group's id is still its own. The guard,
+                // in the group, goes with it.
                 unsafe { libc::killpg(group, libc::SIGKILL) };
+                if let Some(guard) = self.guard.take() {
+                    guard.reap();
+                }
                 let _ = self.child.wait();
                 self.reaped = true;
                 return;
+            }
+            // The app ends the rest itself: the guard is sent away first, while the leader is
+            // still held, so nothing it does could reach another group, and so the group is
+            // empty once the tree is.
+            if let Some(guard) = self.guard.take() {
+                guard.send_away();
             }
             // The leader is reaped only now. While anyone is left in its group the id stays
             // the group's, so the group can be watched until it's empty.
