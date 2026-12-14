@@ -5,17 +5,18 @@
 //! calls only the C functions below, so a computer without WebKitGTK still runs the app, and a
 //! talk without `<Web>` never loads the engine.
 //!
-//! Every function runs on the app's main thread. A view is a pointer from [`swv_open`], used until
-//! [`swv_close`]. Boxes are in the window's logical pixels; `scale` is the window's scale (logical
+//! Every function runs on the app's main thread. A view is a number from [`swv_open`] (never 0).
+//! A number that was closed, or never given out, finds nothing: every call with it does nothing
+//! (and [`swv_has_focus`] answers 0). Boxes are in the window's logical pixels; `scale` is the window's scale (logical
 //! to physical). Text is UTF-8, passed as a pointer and a length.
-
-use std::ffi::c_void;
 
 #[cfg(any(target_os = "linux", windows))]
 mod engine;
+#[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
+mod registry;
 
 /// The version of the functions below. The app refuses a library with another.
-pub const SWV_ABI_VERSION: u32 = 1;
+pub const SWV_ABI_VERSION: u32 = 2;
 
 /// [`swv_open`] made a view.
 pub const SWV_OK: i32 = 0;
@@ -72,7 +73,7 @@ pub extern "C" fn swv_abi_version() -> u32 {
 
 /// Makes a view as a child of the window `parent` (an X11 window id on Linux, an `HWND` on
 /// Windows), over `b`, at `zoom`, keeping its session data in the folder `data_dir`, and opens
-/// `url` in it if there is one. On [`SWV_OK`], `*out` is the view.
+/// `url` in it if there is one. On [`SWV_OK`], `*out` is the view's number.
 ///
 /// # Safety
 /// `parent` is a live window of this program; `data_dir`/`url` name readable bytes (or are null);
@@ -88,7 +89,7 @@ pub unsafe extern "C" fn swv_open(
     data_dir_len: usize,
     url: *const u8,
     url_len: usize,
-    out: *mut *mut c_void,
+    out: *mut u64,
     err: *mut u8,
     err_cap: usize,
 ) -> i32 {
@@ -106,9 +107,9 @@ pub unsafe extern "C" fn swv_open(
         }))
             .unwrap_or_else(|_| Err((SWV_FAILED, "the web view engine stopped with an error".into())));
         match opened {
-            Ok(view) => {
+            Ok(id) => {
                 // SAFETY: the caller's promise.
-                unsafe { *out = Box::into_raw(view).cast() };
+                unsafe { *out = id };
                 SWV_OK
             }
             Err((code, message)) => {
@@ -127,78 +128,56 @@ pub unsafe extern "C" fn swv_open(
     }
 }
 
+/// Runs `f` on the open view `id`, if there is one.
 #[cfg(any(target_os = "linux", windows))]
-/// # Safety
-/// `view` came from [`swv_open`] and wasn't closed.
-unsafe fn view<'a>(view: *mut c_void) -> &'a mut engine::View {
-    // SAFETY: the caller's promise.
-    unsafe { &mut *view.cast::<engine::View>() }
+fn with_view<R>(id: u64, f: impl FnOnce(&mut engine::View) -> R) -> Option<R> {
+    engine::with_view(id, f)
 }
 
 /// Places the view over `b` at `zoom`, with the window's scale as it is now.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_set_box(v: *mut c_void, b: SwvBox, scale: f64, zoom: f64) {
+pub extern "C" fn swv_set_box(id: u64, b: SwvBox, scale: f64, zoom: f64) {
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    unsafe { view(v) }.set_box(b, scale, zoom);
+    with_view(id, |v| v.set_box(b, scale, zoom));
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = (v, b, scale, zoom);
+    let _ = (id, b, scale, zoom);
 }
 
 /// Shows (`on` not 0) or hides the view.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_set_visible(v: *mut c_void, on: u8) {
+pub extern "C" fn swv_set_visible(id: u64, on: u8) {
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    unsafe { view(v) }.set_visible(on != 0);
+    with_view(id, |v| v.set_visible(on != 0));
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = (v, on);
+    let _ = (id, on);
 }
 
 /// Gives the page the keyboard.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_focus(v: *mut c_void) {
+pub extern "C" fn swv_focus(id: u64) {
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    unsafe { view(v) }.focus();
+    with_view(id, engine::View::focus);
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = v;
+    let _ = id;
 }
 
 /// Gives the keyboard back to the window the page is in.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_release_focus(v: *mut c_void) {
+pub extern "C" fn swv_release_focus(id: u64) {
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    unsafe { view(v) }.release_focus();
+    with_view(id, engine::View::release_focus);
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = v;
+    let _ = id;
 }
 
 /// 1 if the page has the keyboard, else 0.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_has_focus(v: *mut c_void) -> u8 {
+pub extern "C" fn swv_has_focus(id: u64) -> u8 {
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    return u8::from(unsafe { view(v) }.has_focus());
+    return u8::from(with_view(id, |v| v.has_focus()).unwrap_or(false));
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let _ = v;
+        let _ = id;
         0
     }
 }
@@ -206,31 +185,24 @@ pub unsafe extern "C" fn swv_has_focus(v: *mut c_void) -> u8 {
 /// Opens `url` in the page.
 ///
 /// # Safety
-/// `v` came from [`swv_open`] and wasn't closed; `url` names `url_len` readable bytes.
+/// `url` names `url_len` readable bytes (or is null).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_load(v: *mut c_void, url: *const u8, url_len: usize) {
+pub unsafe extern "C" fn swv_load(id: u64, url: *const u8, url_len: usize) {
     // SAFETY: the caller's promise.
     let Some(url) = (unsafe { text(url, url_len) }) else { return };
     #[cfg(any(target_os = "linux", windows))]
-    // SAFETY: the caller's promise.
-    unsafe { view(v) }.load(url);
+    with_view(id, |v| v.load(url));
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = (v, url);
+    let _ = (id, url);
 }
 
 /// Destroys the view, and makes sure its window is gone from the screen before returning.
-///
-/// # Safety
-/// `v` came from [`swv_open`] and wasn't closed; it isn't used again.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn swv_close(v: *mut c_void) {
+pub extern "C" fn swv_close(id: u64) {
     #[cfg(any(target_os = "linux", windows))]
-    if !v.is_null() {
-        // SAFETY: the caller's promise: this is the box `swv_open` gave out.
-        engine::close(unsafe { Box::from_raw(v.cast::<engine::View>()) });
-    }
+    engine::close_view(id);
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = v;
+    let _ = id;
 }
 
 /// Runs the engine's waiting events (GTK's, on Linux). Cheap when no view is open.
@@ -247,4 +219,40 @@ pub extern "C" fn swv_open_count() -> usize {
     return engine::open_count();
     #[cfg(not(any(target_os = "linux", windows)))]
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No view is opened here (that needs a display): a number never given out, or given out and
+    /// closed, finds nothing, and nothing touches GTK.
+    #[test]
+    fn calls_on_a_view_that_is_not_open_do_nothing() {
+        let b = SwvBox { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
+        for id in [0, 1, 42, u64::MAX] {
+            swv_set_box(id, b, 1.0, 1.0);
+            swv_set_visible(id, 0);
+            swv_set_visible(id, 1);
+            swv_focus(id);
+            swv_release_focus(id);
+            assert_eq!(swv_has_focus(id), 0);
+            let url = "http://127.0.0.1:8765/";
+            // SAFETY: a live string and its length.
+            unsafe { swv_load(id, url.as_ptr(), url.len()) };
+            swv_close(id);
+            swv_close(id);
+        }
+        assert_eq!(swv_open_count(), 0);
+        swv_pump();
+    }
+
+    #[test]
+    fn an_error_is_cut_to_its_buffer_and_ended() {
+        let mut buf = [0xffu8; 6];
+        // SAFETY: a local buffer and its length.
+        unsafe { write_error(buf.as_mut_ptr(), buf.len(), "näive text") };
+        // "näive" is 6 bytes; 5 fit, and "nä" + "iv" ends on a character's edge.
+        assert_eq!(&buf, b"n\xc3\xa4iv\0");
+    }
 }

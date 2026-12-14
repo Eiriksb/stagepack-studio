@@ -6,7 +6,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
+use std::num::NonZeroU64;
 use std::sync::OnceLock;
 
 use super::{PaneBox, WebSurface, WebViewError};
@@ -25,7 +25,7 @@ pub const ENGINE_NAME: &str = if cfg!(windows) {
 };
 
 /// The version of the library's functions this app calls; crates/web-view's `SWV_ABI_VERSION`.
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 /// The library's answers from `swv_open` (crates/web-view's `SWV_*`).
 const SWV_OK: i32 = 0;
 const SWV_NO_ENGINE: i32 = 1;
@@ -56,15 +56,16 @@ type OpenFn = unsafe extern "C" fn(
     usize,
     *const u8,
     usize,
-    *mut *mut c_void,
+    *mut u64,
     *mut u8,
     usize,
 ) -> i32;
-type SetBoxFn = unsafe extern "C" fn(*mut c_void, SwvBox, f64, f64);
-type SetVisibleFn = unsafe extern "C" fn(*mut c_void, u8);
-type ViewFn = unsafe extern "C" fn(*mut c_void);
-type HasFocusFn = unsafe extern "C" fn(*mut c_void) -> u8;
-type LoadFn = unsafe extern "C" fn(*mut c_void, *const u8, usize);
+// A view is the number `swv_open` gave out; once closed, the library ignores it.
+type SetBoxFn = unsafe extern "C" fn(u64, SwvBox, f64, f64);
+type SetVisibleFn = unsafe extern "C" fn(u64, u8);
+type ViewFn = unsafe extern "C" fn(u64);
+type HasFocusFn = unsafe extern "C" fn(u64) -> u8;
+type LoadFn = unsafe extern "C" fn(u64, *const u8, usize);
 type PumpFn = unsafe extern "C" fn();
 type CountFn = unsafe extern "C" fn() -> usize;
 
@@ -187,7 +188,7 @@ pub(super) fn open(
     let data_dir = data_dir
         .to_str()
         .ok_or_else(|| WebViewError::Failed(format!("the folder {} has a name that isn't UTF-8", data_dir.display())))?;
-    let mut view: *mut c_void = std::ptr::null_mut();
+    let mut view: u64 = 0;
     let mut error = [0u8; 512];
     // SAFETY: `parent` is the live window's; the text and out-pointers are locals that outlive
     // the call; `error`'s length is passed with it.
@@ -210,7 +211,7 @@ pub(super) fn open(
         let end = error.iter().position(|&c| c == 0).unwrap_or(error.len());
         String::from_utf8_lossy(&error[..end]).into_owned()
     };
-    match (answer, NonNull::new(view)) {
+    match (answer, NonZeroU64::new(view)) {
         (SWV_OK, Some(view)) => Ok(Box::new(EngineSurface { engine, view, scale })),
         (SWV_NO_ENGINE, _) => Err(WebViewError::NoEngine),
         _ => Err(WebViewError::Failed(words())),
@@ -220,7 +221,7 @@ pub(super) fn open(
 /// A page in the engine library.
 struct EngineSurface {
     engine: Engine,
-    view: NonNull<c_void>,
+    view: NonZeroU64,
     /// The window's scale. gpui-fast reads it once for the whole program on X11 (and the library
     /// ignores it on Windows, where it reads the window's own DPI at every move), so it's the
     /// scale now on every `set_box`.
@@ -229,35 +230,36 @@ struct EngineSurface {
 
 impl WebSurface for EngineSurface {
     fn set_box(&mut self, b: PaneBox, zoom: f64) {
-        // SAFETY (this and below): the view is open until `drop`, and used on the main thread.
-        unsafe { (self.engine.set_box)(self.view.as_ptr(), b.into(), self.scale, zoom) }
+        // SAFETY (this and below): the library's calls take a view's number, and ignore one that
+        // isn't open; all run on the main thread.
+        unsafe { (self.engine.set_box)(self.view.get(), b.into(), self.scale, zoom) }
     }
 
     fn set_visible(&mut self, on: bool) {
-        unsafe { (self.engine.set_visible)(self.view.as_ptr(), u8::from(on)) }
+        unsafe { (self.engine.set_visible)(self.view.get(), u8::from(on)) }
     }
 
     fn focus(&mut self) {
-        unsafe { (self.engine.focus)(self.view.as_ptr()) }
+        unsafe { (self.engine.focus)(self.view.get()) }
     }
 
     fn release_focus(&mut self) {
-        unsafe { (self.engine.release_focus)(self.view.as_ptr()) }
+        unsafe { (self.engine.release_focus)(self.view.get()) }
     }
 
     fn has_focus(&self) -> bool {
-        unsafe { (self.engine.has_focus)(self.view.as_ptr()) != 0 }
+        unsafe { (self.engine.has_focus)(self.view.get()) != 0 }
     }
 
     fn load(&mut self, url: &str) {
-        unsafe { (self.engine.load)(self.view.as_ptr(), url.as_ptr(), url.len()) }
+        unsafe { (self.engine.load)(self.view.get(), url.as_ptr(), url.len()) }
     }
 }
 
 impl Drop for EngineSurface {
     fn drop(&mut self) {
-        // SAFETY: the view is open, and not used again.
-        unsafe { (self.engine.close)(self.view.as_ptr()) }
+        // SAFETY: as above; the number isn't used again.
+        unsafe { (self.engine.close)(self.view.get()) }
     }
 }
 

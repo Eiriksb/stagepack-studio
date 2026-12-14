@@ -11,21 +11,36 @@
 //! has. On Windows they go in logical pixels, and `wry` converts them with the window's DPI at
 //! each call, so the view follows the window to a screen of another scale.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::Path;
 
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
+use crate::registry::Registry;
 use crate::{SWV_FAILED, SwvBox};
 
 thread_local! {
-    /// How many views are open: GTK is run by `pump` only while there are any.
-    static OPEN: Cell<usize> = const { Cell::new(0) };
+    /// The open views. GTK is run by `pump` only while there are any.
+    static VIEWS: RefCell<Registry<View>> = RefCell::new(Registry::default());
 }
 
 pub(crate) fn open_count() -> usize {
-    OPEN.with(Cell::get)
+    VIEWS.with(|views| views.borrow().len())
+}
+
+/// Runs `f` on the open view `id`; a view that was closed, or never opened, does nothing.
+pub(crate) fn with_view<R>(id: u64, f: impl FnOnce(&mut View) -> R) -> Option<R> {
+    VIEWS.with(|views| views.borrow_mut().get_mut(id).map(f))
+}
+
+/// Closes the view `id`; a view that was closed, or never opened, does nothing.
+pub(crate) fn close_view(id: u64) {
+    // Taken out first, so nothing in the teardown runs with the views borrowed.
+    let view = VIEWS.with(|views| views.borrow_mut().remove(id));
+    if let Some(view) = view {
+        close(view);
+    }
 }
 
 /// The parent window's handle, for the length of `build_as_child`.
@@ -51,7 +66,7 @@ pub(crate) fn open(
     zoom: f64,
     data_dir: &Path,
     url: Option<&str>,
-) -> Result<Box<View>, Failure> {
+) -> Result<u64, Failure> {
     let handle = parent_handle(parent)?;
     #[cfg(target_os = "linux")]
     linux::start_gtk()?;
@@ -68,16 +83,15 @@ pub(crate) fn open(
     }
     let view = builder.build_as_child(&Parent(handle)).map_err(engine_error)?;
 
-    let mut view = Box::new(View {
+    let mut view = View {
         #[cfg(target_os = "linux")]
         x11: linux::X11Focus::new(&view, parent),
         view: Some(view),
         _context: context,
         visible: true,
-    });
+    };
     view.set_zoom(scale, zoom);
-    OPEN.with(|n| n.set(n.get() + 1));
-    Ok(view)
+    Ok(VIEWS.with(|views| views.borrow_mut().insert(view)))
 }
 
 #[cfg(target_os = "linux")]
@@ -125,7 +139,8 @@ fn rect(b: SwvBox, _scale: f64) -> Rect {
 }
 
 pub(crate) struct View {
-    /// Taken in `close`, so it is destroyed before GTK is run one last time.
+    /// Taken in `close`, so it is destroyed before GTK is run one last time. Every call on a view
+    /// without it does nothing.
     view: Option<WebView>,
     // Dropped after the view it was made for.
     _context: WebContext,
@@ -135,35 +150,39 @@ pub(crate) struct View {
 }
 
 impl View {
-    fn view(&self) -> &WebView {
-        self.view.as_ref().expect("a view is open until it is closed")
-    }
-
     fn set_zoom(&mut self, scale: f64, zoom: f64) {
+        let Some(view) = &self.view else { return };
         // WebKitGTK zooms in GDK's pixels; when GDK's scale isn't GPUI's (a fractional scale GDK
         // rounds down), the zoom makes up the difference so the page fills its box as it should.
         #[cfg(target_os = "linux")]
-        let zoom = zoom * scale / linux::gdk_scale(self.view());
+        let zoom = zoom * scale / linux::gdk_scale(view);
         // WebView2 zooms relative to the screen's own scale.
         #[cfg(windows)]
         let _ = scale;
-        let _ = self.view().zoom(zoom);
+        let _ = view.zoom(zoom);
     }
 
     pub(crate) fn set_box(&mut self, b: SwvBox, scale: f64, zoom: f64) {
-        let _ = self.view().set_bounds(rect(b, scale));
+        let Some(view) = &self.view else { return };
+        x_errors_caught(|| {
+            let _ = view.set_bounds(rect(b, scale));
+        });
         self.set_zoom(scale, zoom);
     }
 
     pub(crate) fn set_visible(&mut self, on: bool) {
+        let Some(view) = &self.view else { return };
         if on != self.visible {
             self.visible = on;
-            let _ = self.view().set_visible(on);
+            x_errors_caught(|| {
+                let _ = view.set_visible(on);
+            });
         }
     }
 
     pub(crate) fn focus(&mut self) {
-        let _ = self.view().focus();
+        let Some(view) = &self.view else { return };
+        let _ = view.focus();
         #[cfg(target_os = "linux")]
         if self.visible
             && let Some(x11) = &self.x11
@@ -178,7 +197,9 @@ impl View {
             x11.give_keys_back();
         }
         #[cfg(windows)]
-        let _ = self.view().focus_parent();
+        if let Some(view) = &self.view {
+            let _ = view.focus_parent();
+        }
     }
 
     pub(crate) fn has_focus(&self) -> bool {
@@ -192,7 +213,8 @@ impl View {
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
             use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
             use wry::WebViewExtWindows as _;
-            let container = self.view().hwnd().0 as HWND;
+            let Some(view) = &self.view else { return false };
+            let container = view.hwnd().0 as HWND;
             // SAFETY: plain queries of window handles; a stale handle only answers no.
             unsafe {
                 let focused = GetFocus();
@@ -202,28 +224,54 @@ impl View {
     }
 
     pub(crate) fn load(&mut self, url: &str) {
-        let _ = self.view().load_url(url);
+        if let Some(view) = &self.view {
+            let _ = view.load_url(url);
+        }
     }
 }
 
-/// Destroys a view. On Linux, GTK's destroy and unmap are only queued on its X connection, so the
-/// connection is flushed and GTK run before the view stops counting as open (`pump` stops with
-/// the last view): otherwise the last page could stay on screen, holding the keys.
-pub(crate) fn close(mut view: Box<View>) {
+/// Destroys a view, already out of the open views.
+///
+/// Linux: `wry`'s own teardown destroys the X window under the page with a raw `XDestroyWindow`
+/// while the GTK window around it lives on, with a resize queued by the page leaving it. GTK then
+/// configures that window (`X_ConfigureWindow`, `BadWindow`): GDK's default answer to an X error is
+/// to end the program. So the GTK window is destroyed here first, while its X window is still
+/// there, and GDK knows not to touch it again; `wry`'s own calls then find nothing to do. The page's
+/// X window id is dropped with its `X11Focus`.
+///
+/// GTK's destroy and unmap are only queued on its X connection, so the connection is flushed and
+/// GTK run before returning (`pump` stops with the last view): otherwise the last page could stay
+/// on screen, holding the keys.
+fn close(mut view: View) {
     #[cfg(target_os = "linux")]
-    if let Some(x11) = &view.x11 {
+    if let Some(x11) = view.x11.take() {
         x11.give_keys_back();
     }
-    drop(view.view.take());
-    drop(view);
+    x_errors_caught(|| {
+        #[cfg(target_os = "linux")]
+        if let Some(webview) = &view.view {
+            linux::destroy_gtk_window(webview);
+        }
+        drop(view.view.take());
+        drop(view);
+    });
     #[cfg(target_os = "linux")]
     {
         if let Some(display) = gtk::gdk::Display::default() {
             display.flush();
         }
         run_gtk();
+        linux::log_x_errors();
     }
-    OPEN.with(|n| n.set(n.get().saturating_sub(1)));
+}
+
+/// Runs `f` with X errors caught by GDK and ignored, rather than ending the program.
+fn x_errors_caught(f: impl FnOnce()) {
+    #[cfg(target_os = "linux")]
+    gtk::gdk::error_trap_push();
+    f();
+    #[cfg(target_os = "linux")]
+    gtk::gdk::error_trap_pop_ignored();
 }
 
 /// At most this many GTK events are run per `pump`, so a flood of them can't hold up a frame.
@@ -234,6 +282,7 @@ const PUMP_MAX: usize = 64;
 pub(crate) fn pump() {
     if open_count() > 0 {
         run_gtk();
+        linux::log_x_errors_now_and_then();
     }
 }
 
@@ -251,9 +300,11 @@ fn run_gtk() {
 mod linux {
     use std::rc::Rc;
 
+    use std::cell::Cell;
+
     use gtk::glib::Propagation;
-    use gtk::glib::object::{Cast as _, ObjectType as _};
-    use gtk::prelude::WidgetExt as _;
+    use gtk::glib::object::{Cast as _, ObjectExt as _, ObjectType as _};
+    use gtk::prelude::{WidgetExt as _, WidgetExtManual as _};
     use wry::WebViewExtUnix as _;
     use x11_dl::xlib;
 
@@ -262,19 +313,70 @@ mod linux {
     thread_local! {
         /// Whether GTK has started in this program (once, on the first page), or why it didn't.
         static GTK: std::cell::RefCell<Option<Result<(), String>>> = const { std::cell::RefCell::new(None) };
+        /// Pumps since X errors were last looked at.
+        static PUMPS: Cell<u32> = const { Cell::new(0) };
     }
+
+    /// How many pumps (of about a frame each) between looks at the X errors caught.
+    const PUMPS_PER_LOOK: u32 = 64;
 
     /// Starts GTK, on its X11 backend (the page goes into an X11 window), the first time a page is
     /// opened. GTK can't be started twice, so a failure is remembered.
+    ///
+    /// GDK ends the program on an X error that none of its traps catches. So once GTK is up, one
+    /// trap is opened and kept open for the rest of the program, under every trap GDK and this
+    /// library open themselves: an X error anywhere (a request on a window that's gone, say) is
+    /// caught there, said on stderr by `log_x_errors`, and the show goes on.
+    ///
+    /// (An Xlib error handler of our own, `XSetErrorHandler`, would replace GDK's, and with it the
+    /// way GDK's own traps learn of their errors; GDK and `wry` rely on those answers.)
     pub(super) fn start_gtk() -> Result<(), Failure> {
         GTK.with(|g| {
             let mut g = g.borrow_mut();
             let started = g.get_or_insert_with(|| {
                 gtk::gdk::set_allowed_backends("x11");
-                gtk::init().map_err(|e| format!("GTK could not start: {e}"))
+                let started = gtk::init().map_err(|e| format!("GTK could not start: {e}"));
+                if started.is_ok() {
+                    gtk::gdk::error_trap_push();
+                }
+                started
             });
             started.clone().map_err(failed)
         })
+    }
+
+    /// Says on stderr whether the lasting trap caught an X error since the last look, and opens it
+    /// again. Waits for the X server to answer what was sent (a round trip), so it isn't run every
+    /// frame.
+    pub(super) fn log_x_errors() {
+        PUMPS.with(|n| n.set(0));
+        let code = gtk::gdk::error_trap_pop();
+        gtk::gdk::error_trap_push();
+        if code != 0 {
+            eprintln!("stagepack-web-view: an X error (code {code}) was caught and ignored");
+        }
+    }
+
+    /// `log_x_errors`, every `PUMPS_PER_LOOK` pumps.
+    pub(super) fn log_x_errors_now_and_then() {
+        let pumps = PUMPS.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        if pumps >= PUMPS_PER_LOOK {
+            log_x_errors();
+        }
+    }
+
+    /// Destroys the GTK window `wry` made around the page, while the X window under it is still
+    /// there (see `close`).
+    pub(super) fn destroy_gtk_window(view: &wry::WebView) {
+        let Some(toplevel) = view.webview().toplevel() else { return };
+        if toplevel.is::<gtk::Window>() {
+            // SAFETY: `wry` holds its own reference to the window; a destroyed GTK window is
+            // still a valid object, and `wry`'s teardown of it then does nothing.
+            unsafe { toplevel.destroy() };
+        }
     }
 
     /// GDK's whole-number scale for the page's screen.
