@@ -36,7 +36,7 @@ pub const INTERACTIVE_HOVER_ID: &str = "interactive-hover";
 pub use crate::interactive::{MAX_EVENTS, PressedIn, RENDER_EVERY, StateStore};
 
 mod pages;
-pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_SAYS_ID, WEB_STARTING, web_failed, web_timed_out};
+pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_SAYS_ID, WEB_STARTING, wait_pages_ended, web_failed, web_timed_out};
 #[cfg(feature = "test-hooks")]
 pub use pages::{FakePage, FakeSurfaces};
 #[cfg(feature = "test-hooks")]
@@ -188,6 +188,7 @@ pub struct Presentation {
     _talk_changed: Subscription,
     _window_closed: Subscription,
     _owner_changed: Option<Subscription>,
+    _quitting: Subscription,
 }
 
 impl HoldsComponents for Presentation {
@@ -218,6 +219,11 @@ impl Presentation {
             this.update(cx, |this, cx| this.window_closed(closed, cx))
                 .ok();
         });
+        // The program quitting under the show still ends its pages.
+        let quitting = cx.on_app_quit(|show: &mut Presentation, _| {
+            show.quitting();
+            async {}
+        });
         Presentation {
             document,
             session: Session::new(),
@@ -246,6 +252,7 @@ impl Presentation {
             _talk_changed: talk_changed,
             _window_closed: window_closed,
             _owner_changed: owner_changed,
+            _quitting: quitting,
         }
     }
 

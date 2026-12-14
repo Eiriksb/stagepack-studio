@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use gpui_kit::component::WindowExt as _;
 use slides_engine::{Rect, WebLayer};
 
 use super::{Presentation, dialog_in};
@@ -100,6 +101,9 @@ pub(crate) struct ShowPages {
     hint: Hint,
     /// The folder the pages keep their session data in, made with the first view.
     data: Option<PathBuf>,
+    /// Whether there's a question about what serves the pages still to be put: one that couldn't
+    /// be, as another was open, is put again.
+    question_due: bool,
     looking: Option<Task<()>>,
     #[cfg(feature = "test-hooks")]
     fakes: Option<FakeSurfaces>,
@@ -115,6 +119,7 @@ impl ShowPages {
             held: false,
             hint: Hint::NotYet,
             data: None,
+            question_due: false,
             looking: None,
             #[cfg(feature = "test-hooks")]
             fakes: NEXT_FAKES.with(|next| next.borrow_mut().take()),
@@ -298,8 +303,11 @@ impl ShowPages {
         if web.is_none() && data.is_none() {
             return;
         }
+        // Counted before it starts, so the program waits for it before it ends.
+        *lock_ending() += 1;
         // Should the thread not start, the pages are ended here: waited for, but ended.
-        let _ = std::thread::Builder::new().name("web-pages-end".into()).spawn(move || {
+        let started = std::thread::Builder::new().name("web-pages-end".into()).spawn(move || {
+            let _done = Ended;
             if let Some(mut web) = web {
                 web.end();
             }
@@ -307,6 +315,44 @@ impl ShowPages {
                 let _ = std::fs::remove_dir_all(data);
             }
         });
+        if started.is_err() {
+            *lock_ending() -= 1;
+        }
+    }
+}
+
+impl Drop for ShowPages {
+    /// A show that goes without being ended (the program quitting under it) still ends its pages.
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// How many shows' pages are still ending, and the signal that one has ended.
+static ENDING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static ONE_ENDED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn lock_ending() -> std::sync::MutexGuard<'static, usize> {
+    ENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Counts a show's pages as ended when dropped: when its thread is done, however it ends.
+struct Ended;
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        *lock_ending() -= 1;
+        ONE_ENDED.notify_all();
+    }
+}
+
+/// Waits for what served the pages of every show ended so far to end (each `run` ended, each
+/// `stop` run): for once the windows are gone, before the program ends. It's bounded by how long
+/// ending them may take.
+pub fn wait_pages_ended() {
+    let mut ending = lock_ending();
+    while *ending > 0 {
+        ending = ONE_ENDED.wait(ending).unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 }
 
@@ -453,6 +499,10 @@ impl Presentation {
                     if show.pages.look(now) {
                         cx.notify();
                     }
+                    // A question that couldn't be put is put once no other is open.
+                    if show.pages.question_due && !show.ended && !show.ask_pending && !show.question_showing(cx) {
+                        show.ask_pages(cx);
+                    }
                     !show.ended
                 });
                 if !going.unwrap_or(false) {
@@ -460,30 +510,48 @@ impl Presentation {
                 }
             }
         }));
+        self.ask_pages(cx);
+    }
+
+    /// Asks about what serves the pages, if anything is still to be asked, and otherwise starts
+    /// them. A question that can't be put now, as another is open, stays due: the show's look
+    /// puts it again once none is.
+    fn ask_pages(&mut self, cx: &mut Context<Self>) {
+        self.pages.question_due = false;
         let Some((workspace, _)) = self.owner.clone() else {
             // A show no window has the say over runs nothing; a page already up still shows.
             self.pages_answered(None, cx);
             return;
         };
-        let question = workspace.update(cx, |workspace, _| workspace.with_run_yes(|yes, perms| self.pages.web.as_ref().and_then(|web| web.question(yes, perms)))).ok().flatten();
-        let Some(question) = question else {
+        // Asked as it is now: a yes given meanwhile, to a terminal's same command, is kept.
+        let question = workspace.update(cx, |workspace, _| workspace.with_run_yes(|yes, perms| self.pages.web.as_ref().and_then(|web| web.question(yes, perms))));
+        let Ok(Some(question)) = question else {
+            // Nothing to ask, or no window of the talk to ask for.
             self.pages_answered(None, cx);
             return;
         };
+        self.pages.question_due = true;
         let show = cx.entity().downgrade();
         self.ask_in_window(cx, move |_, window, cx| {
             let answered = show.clone();
-            let asked = ask_web_to_run(window, cx, question, move |answer, _, cx| {
+            let asked = !refused_for_test() && ask_web_to_run(window, cx, question, move |answer, _, cx| {
                 answered.update(cx, |show, cx| show.pages_answered(Some(answer), cx)).ok();
             });
-            // Another question is open: the pages go on without a yes, starting nothing.
-            if !asked {
-                let app: &mut App = cx;
-                app.defer(move |cx| {
-                    show.update(cx, |show, cx| show.pages_answered(None, cx)).ok();
-                });
+            if asked {
+                show.update(cx, |show, _| show.pages.question_due = false).ok();
             }
         });
+    }
+
+    /// Whether a question is open in one of the show's windows.
+    fn question_showing(&self, cx: &mut App) -> bool {
+        self.windows().into_iter().flatten().any(|window| window.update(cx, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false))
+    }
+
+    /// Ends the pages' views now, and what served them on a thread the program waits for, as the
+    /// program quits under a show that's still on.
+    pub(super) fn quitting(&mut self) {
+        self.pages.end();
     }
 
     /// Takes in `answer` to the question about the pages, if there was one, and starts them.
@@ -623,7 +691,27 @@ thread_local! {
 }
 
 #[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Whether the next show's page question is to be refused once, as another question would.
+    static REFUSE_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this page question is refused, for a test: once.
+fn refused_for_test() -> bool {
+    #[cfg(feature = "test-hooks")]
+    return REFUSE_NEXT.with(|refuse| refuse.replace(false));
+    #[cfg(not(feature = "test-hooks"))]
+    false
+}
+
+#[cfg(feature = "test-hooks")]
 impl Presentation {
+    /// Has the next page question of a show on this thread be refused, once, as it is while
+    /// another question is open.
+    pub fn refuse_next_page_question() {
+        REFUSE_NEXT.with(|refuse| refuse.set(true));
+    }
+
     /// Has the next show started on this thread make its pages' views as [`FakeSurfaces`], which
     /// the test reads, in place of the engine's.
     pub fn use_fake_surfaces() -> FakeSurfaces {

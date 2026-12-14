@@ -95,4 +95,6 @@ pub fn run_main() {
         });
     // The windows are gone: the drawer of 3D models is let go of its device before the end.
     crate::model_view::wait_closed();
+    // And what served a show's web pages has ended, each `stop` run.
+    crate::present_view::wait_pages_ended();
 }

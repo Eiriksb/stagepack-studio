@@ -27,7 +27,7 @@ use slides_engine::Fonts;
 use stagepack_studio::document::Document;
 use stagepack_studio::live_terminal::{RUN_ASK_ID, RUN_LINE_ID, RUN_NO_ID, RUN_YES_ID, RunPermissions};
 use stagepack_studio::present_view::{
-    COUNTER_ID, FakeSurfaces, Presentation, WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_SAYS_ID, WEB_STARTING, start_show,
+    COUNTER_ID, FakeSurfaces, Presentation, wait_pages_ended, WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_SAYS_ID, WEB_STARTING, start_show,
 };
 use stagepack_studio::slide_canvas::SlideCanvas;
 use stagepack_studio::web_view::{PaneBox, SurfaceCall};
@@ -466,4 +466,77 @@ fn asked_once_at_show_start(cx: &mut TestAppContext) {
     assert!(!dialog_open(cx, show.presenter));
     show.end(cx);
     assert!(processes_with("sh -c sleep 3162").is_empty() && processes_with("sleep 3162").is_empty(), "nothing was started");
+}
+
+/// A talk in its own window whose one page answers once its run has started, and whose stop writes
+/// `stopped.txt`; started, said yes to, and shown. `tag` is the number its sleep is told by.
+fn served_and_shown(cx: &mut TestAppContext, scratch: &Path, tag: u32) -> (typing::Typing, Show, PathBuf, Server) {
+    set_up(cx);
+    let folder: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let looked = folder.clone();
+    let page = Server::start(move |_| {
+        let up = looked.lock().unwrap().as_ref().is_some_and(|folder: &PathBuf| folder.join("up.txt").exists());
+        if up { ok("a page") } else { Reply::Close }
+    });
+    let source = format!(
+        "{}\n",
+        web(&format!("src=\"{}\" run='sh -c \"touch up.txt; exec sleep {tag}\"' stop='sh -c \"sleep 1; echo stopped >> stopped.txt\"'", page.url("/")))
+    );
+    let typing = typing::open(cx, &source);
+    let talk = typing.file.parent().unwrap().to_path_buf();
+    *folder.lock().unwrap() = Some(talk.clone());
+    let show = rehearse_from(&typing, cx, RunPermissions::load(scratch.join("terminal-permissions.json")));
+    assert!(show.until(cx, 5, |show, cx| dialog_open(cx, show.presenter)), "the show asks");
+    click(cx, show.presenter, RUN_YES_ID);
+    show.until_shown(cx);
+    (typing, show, talk, page)
+}
+
+#[gpui_kit::test]
+fn the_end_of_the_program_waits_for_the_pages_to_stop(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let (_typing, show, talk, _page) = served_and_shown(cx, scratch.path(), 31641);
+    assert_eq!(processes_with("sleep 31641").len(), 1);
+    show.end(cx);
+    // What the program does once its windows are gone: its stop, which takes a second, has run.
+    wait_pages_ended();
+    assert_eq!(marker_lines(&talk), 1, "the stop ran before the program ended");
+    assert!(processes_with("sleep 31641").is_empty(), "the run was ended");
+}
+
+#[gpui_kit::test]
+fn quitting_during_the_show_still_stops_its_pages(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let (_typing, _show, talk, _page) = served_and_shown(cx, scratch.path(), 31642);
+    cx.update(|cx| cx.shutdown());
+    cx.run_until_parked();
+    wait_pages_ended();
+    assert_eq!(marker_lines(&talk), 1, "the stop ran before the program ended");
+    assert!(processes_with("sleep 31642").is_empty(), "the run was ended");
+}
+
+#[gpui_kit::test]
+fn the_page_question_is_asked_again_if_it_could_not_be_put(cx: &mut TestAppContext) {
+    set_up(cx);
+    let scratch = tempfile::tempdir().unwrap();
+    let source = format!("{}\n", web(&format!("src=\"{}\" run='sh -c \"sleep 31651\"'", nowhere())));
+    let typing = typing::open(cx, &source);
+    // As when another question is open in the presenter's window as the show starts.
+    Presentation::refuse_next_page_question();
+    let show = rehearse_from(&typing, cx, RunPermissions::load(scratch.path().join("terminal-permissions.json")));
+    assert!(!dialog_open(cx, show.presenter), "the first time, it couldn't be put");
+    assert!(show.until(cx, 5, |show, cx| dialog_open(cx, show.presenter)), "it's put again");
+    let lines: Vec<String> = cx
+        .update_window(show.presenter, |_, window, cx| {
+            window.render_frame(cx);
+            (0..20usize).filter_map(|n| window.try_find((RUN_LINE_ID, n)).and_then(|line| line.label().map(str::to_string))).collect()
+        })
+        .unwrap();
+    assert!(lines.len() == 1 && lines[0].contains("sleep 31651"), "{lines:?}");
+    click(cx, show.presenter, RUN_YES_ID);
+    assert!(show.until(cx, 5, |_, _| processes_with("sleep 31651").len() == 1), "the page began, and its run started");
+    assert!(!dialog_open(cx, show.presenter), "and it's asked no more");
+    show.end(cx);
+    wait_pages_ended();
+    assert!(processes_with("sleep 31651").is_empty());
 }
