@@ -36,7 +36,7 @@ pub const INTERACTIVE_HOVER_ID: &str = "interactive-hover";
 pub use crate::interactive::{MAX_EVENTS, PressedIn, RENDER_EVERY, StateStore};
 
 mod pages;
-pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_SAYS_ID, WEB_STARTING, wait_pages_ended, web_failed, web_timed_out};
+pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_NO_ENGINE_WINDOWS, WEB_SAYS_ID, WEB_STARTING, wait_pages_ended, web_failed, web_timed_out, web_view_problem};
 #[cfg(feature = "test-hooks")]
 pub use pages::{FakePage, FakeSurfaces};
 #[cfg(feature = "test-hooks")]
@@ -1963,10 +1963,28 @@ impl AudienceView {
                 &mut view.next_moment
             });
         }
-        // The pages show only over a slide that's still and on screen, with nothing over it.
+    }
+
+    /// What places the show's pages, if it has any: in the paint of this frame, over the slide as
+    /// this frame draws it, so that a window that changes has them in the slide's new place at
+    /// once. Each shows only over a slide that's still and on screen, with nothing over it.
+    fn page_placer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.show.read(cx).has_pages() {
+            return None;
+        }
         let covered = self.outgoing(cx).is_some() || pages::question_open(&self.show, window, cx);
-        let current = self.current.clone();
-        self.show.update(cx, |show, cx| show.place_pages(&current, covered, window, cx));
+        let show = self.show.downgrade();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |area, _, window, cx| {
+                    let slide = Some(crate::slide_canvas::letterbox(area, window.scale_factor())).filter(|slide| slide.size.width > px(0.));
+                    show.update(cx, |show, cx| show.place_pages(slide, covered, window, cx)).ok();
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
     }
 }
 
@@ -1986,6 +2004,7 @@ impl Render for AudienceView {
         let outline = hovered.and_then(|thing| hover_outline(&self.current, &document, &thing, cx));
         let current = self.current.clone();
         let pages = self.show.update(cx, |show, cx| show.page_boxes(&current, false, cx));
+        let placer = self.page_placer(window, cx);
         window_root(&self.show, &self.focus_handle, title, self.show.read(cx).keys_held())
             .bg(black())
             .child(
@@ -2022,6 +2041,7 @@ impl Render for AudienceView {
                     }))
                     .child(self.leaving.clone())
                     .child(self.current.clone())
+                    .children(placer)
                     .children(pages)
                     .children(pressed)
                     .children(outline),

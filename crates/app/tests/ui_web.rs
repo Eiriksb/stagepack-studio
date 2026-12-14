@@ -186,6 +186,8 @@ impl Show {
 }
 
 fn set_up(cx: &mut TestAppContext) {
+    // What the show starts is guarded by the app's own program, as in the app.
+    stagepack_studio::live_web::use_guard_program(env!("CARGO_BIN_EXE_stagepack-studio").into());
     cx.update(|cx: &mut App| {
         gpui_kit::init(cx);
         workspace_view::bind_keys(cx);
@@ -302,13 +304,19 @@ fn the_page_follows_the_box_when_the_window_changes(cx: &mut TestAppContext) {
     let show = rehearse(cx, &format!("{}\n", web(&format!("src=\"{}\"", page.url("/")))));
     show.until_shown(cx);
     let before = show.expected_box(cx);
+    // One frame after the change: the page is where the slide is drawn in that frame.
     VisualTestContext::from_window(show.audience, cx).simulate_resize(size(px(700.), px(500.)));
-    show.settle(cx);
-    show.settle(cx);
     let after = show.expected_box(cx);
     assert!(!same_box(before, after), "the window changed the slide's size");
     let placed = last_box(&show.first_calls()).expect("it was placed");
     assert!(same_box(placed, after), "{placed:?} is not {after:?}");
+
+    // A window as wide, but shorter, has the slide at the same size, higher up: still one frame.
+    VisualTestContext::from_window(show.audience, cx).simulate_resize(size(px(700.), px(450.)));
+    let moved = show.expected_box(cx);
+    assert!((moved.0.w - after.0.w).abs() < 0.01 && (moved.0.y - after.0.y).abs() > 1., "the slide moved without changing size: {after:?} {moved:?}");
+    let placed = last_box(&show.first_calls()).expect("it was placed");
+    assert!(same_box(placed, moved), "{placed:?} is not {moved:?}");
     show.end(cx);
 }
 
@@ -539,4 +547,47 @@ fn the_page_question_is_asked_again_if_it_could_not_be_put(cx: &mut TestAppConte
     show.end(cx);
     wait_pages_ended();
     assert!(processes_with("sleep 31651").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_show_started_while_the_last_one_ends_waits_for_its_stop(cx: &mut TestAppContext) {
+    set_up(cx);
+    let scratch = tempfile::tempdir().unwrap();
+    let folder: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let looked = folder.clone();
+    let page = Server::start(move |_| {
+        let up = looked.lock().unwrap().as_ref().is_some_and(|folder: &PathBuf| folder.join("up.txt").exists());
+        if up { ok("a page") } else { Reply::Close }
+    });
+    // The stop is slow, and only at its end is the page down, as `docker compose down` is.
+    let source = format!(
+        "{}\n",
+        web(&format!(
+            "src=\"{}\" run='sh -c \"touch up.txt; exec sleep 31661\"' stop='sh -c \"sleep 2; rm -f up.txt; echo stopped >> stopped.txt\"'",
+            page.url("/")
+        ))
+    );
+    let typing = typing::open(cx, &source);
+    let talk = typing.file.parent().unwrap().to_path_buf();
+    *folder.lock().unwrap() = Some(talk.clone());
+    let first = rehearse_from(&typing, cx, RunPermissions::load(scratch.path().join("terminal-permissions.json")));
+    assert!(first.until(cx, 5, |show, cx| dialog_open(cx, show.presenter)), "the show asks");
+    click(cx, first.presenter, RUN_YES_ID);
+    first.until_shown(cx);
+    assert_eq!(processes_with("sleep 31661").len(), 1);
+
+    // Ended, and started again at once: the first show's stop is still running.
+    first.end(cx);
+    let second = rehearse_from(&typing, cx, RunPermissions::load(scratch.path().join("terminal-permissions.json")));
+    assert_eq!(marker_lines(&talk), 0, "the first show's stop hasn't finished yet");
+    assert_eq!(second.says(cx, second.audience), vec![WEB_STARTING.to_string()]);
+    // The second show starts its own run, once the first show's stop is done.
+    assert!(second.until(cx, 15, |_, _| processes_with("sleep 31661").len() == 1), "the second show started its run");
+    assert_eq!(marker_lines(&talk), 1, "after the first show's stop");
+    second.until_shown(cx);
+    // And it's the second show's to stop.
+    second.end(cx);
+    wait_pages_ended();
+    assert_eq!(marker_lines(&talk), 2, "the second show ran its stop");
+    assert!(processes_with("sleep 31661").is_empty(), "the run was ended");
 }

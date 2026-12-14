@@ -125,10 +125,18 @@ fn parent_handle(parent: u64) -> Result<RawWindowHandle, Failure> {
 fn engine_error(e: wry::Error) -> Failure {
     #[cfg(windows)]
     if let wry::Error::WebView2Error(_) = e {
-        // Most often: the WebView2 runtime isn't installed.
-        return (crate::SWV_NO_ENGINE, e.to_string());
+        // Only a runtime that can't be found is a missing engine; any other failure says why.
+        return (webview2_code(true, wry::webview_version().is_ok()), e.to_string());
     }
     failed(e.to_string())
+}
+
+/// What a view that couldn't be built is: the engine missing only for a WebView2 failure
+/// (`webview2`) on a computer where no WebView2 Runtime can be found (`runtime_found`), and
+/// otherwise a failure, with its own words.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn webview2_code(webview2: bool, runtime_found: bool) -> i32 {
+    if webview2 && !runtime_found { crate::SWV_NO_ENGINE } else { SWV_FAILED }
 }
 
 #[cfg(target_os = "linux")]
@@ -479,5 +487,18 @@ mod linux {
             unsafe { (self.xlib.XGetInputFocus)(self.display, &mut focused, &mut revert) };
             focused == self.window
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::webview2_code;
+    use crate::{SWV_FAILED, SWV_NO_ENGINE};
+
+    #[test]
+    fn only_a_missing_webview2_runtime_is_a_missing_engine() {
+        assert_eq!(webview2_code(true, false), SWV_NO_ENGINE);
+        assert_eq!(webview2_code(true, true), SWV_FAILED, "a runtime that's there failed for another reason");
+        assert_eq!(webview2_code(false, false), SWV_FAILED);
     }
 }

@@ -27,8 +27,10 @@ use crate::web_view::{self, PaneBox, WebSurface, WebViewError, zoom_for};
 
 /// What a page's box says while it waits for its page to answer.
 pub const WEB_STARTING: &str = "Starting…";
-/// What a page's box says on a computer that can't show web pages.
+/// What a page's box says on a Linux computer that can't show web pages.
 pub const WEB_NO_ENGINE: &str = "This computer can't show web pages: WebKitGTK 4.1 is missing. Install it with: sudo apt install libwebkit2gtk-4.1-0";
+/// What a page's box says on a Windows computer that can't show web pages.
+pub const WEB_NO_ENGINE_WINDOWS: &str = "This computer can't show web pages: the Microsoft Edge WebView2 Runtime is missing. Install it from Microsoft's WebView2 download page.";
 /// What the presenter's copy of a live page's box says.
 pub const WEB_LIVE_ELSEWHERE: &str = "Live on the audience screen";
 /// The hint under a page the first time it takes the keys in a show.
@@ -49,6 +51,18 @@ const PUMP_EVERY: Duration = Duration::from_millis(16);
 /// What a page's box says when its page didn't answer within `secs`.
 pub fn web_timed_out(src: &str, secs: u32) -> String {
     format!("The page at {src} didn't answer within {secs} seconds.")
+}
+
+/// What a page's box says when its view couldn't be made for `error`, on Windows if `windows`
+/// and on Linux otherwise: a missing engine names what to install, and any other failure says why.
+/// A window with no native handle (every test window) says nothing.
+pub fn web_view_problem(error: &WebViewError, windows: bool) -> Option<String> {
+    match error {
+        WebViewError::NoEngine if windows => Some(WEB_NO_ENGINE_WINDOWS.to_string()),
+        WebViewError::NoEngine => Some(WEB_NO_ENGINE.to_string()),
+        WebViewError::Failed(why) => Some(format!("This computer couldn't open the web page: {why}")),
+        WebViewError::NoWindowHandle => None,
+    }
 }
 
 /// What a page's box says when its `run`, `command` as written, stopped with an error, with the
@@ -104,6 +118,9 @@ pub(crate) struct ShowPages {
     /// Whether there's a question about what serves the pages still to be put: one that couldn't
     /// be, as another was open, is put again.
     question_due: bool,
+    /// Whether the pages are answered for, and wait to begin until the pages of the shows ended
+    /// before have ended: a service the last show is still stopping isn't this show's "already up".
+    begin_due: bool,
     looking: Option<Task<()>>,
     #[cfg(feature = "test-hooks")]
     fakes: Option<FakeSurfaces>,
@@ -120,6 +137,7 @@ impl ShowPages {
             hint: Hint::NotYet,
             data: None,
             question_due: false,
+            begin_due: false,
             looking: None,
             #[cfg(feature = "test-hooks")]
             fakes: NEXT_FAKES.with(|next| next.borrow_mut().take()),
@@ -278,13 +296,14 @@ impl ShowPages {
             .filter(|web| web.click.is_none_or(|click| click <= step))
             .map(|web| {
                 let slot = self.pages.get(&(slide, web.layer));
-                let no_engine = slot.is_some_and(|slot| slot.error == Some(WebViewError::NoEngine));
+                // A view that couldn't be made says why, in both windows.
+                let unshown = slot.and_then(|slot| slot.error.as_ref()).and_then(|error| web_view_problem(error, cfg!(windows)));
                 let said = match self.state_of(&web.on.src) {
                     PageState::Starting => Some(WEB_STARTING.to_string()),
                     PageState::TimedOut { secs } => Some(web_timed_out(&web.on.src, secs)),
                     PageState::Failed { command, last_line } => Some(web_failed(&command, last_line.as_deref())),
                     PageState::Card => None,
-                    PageState::Up if no_engine => Some(WEB_NO_ENGINE.to_string()),
+                    PageState::Up if unshown.is_some() => unshown,
                     PageState::Up if presenter => Some(WEB_LIVE_ELSEWHERE.to_string()),
                     PageState::Up => None,
                 };
@@ -344,6 +363,11 @@ impl Drop for Ended {
         *lock_ending() -= 1;
         ONE_ENDED.notify_all();
     }
+}
+
+/// Whether what served the pages of a show ended before is still ending.
+fn pages_ending() -> bool {
+    *lock_ending() > 0
 }
 
 /// Waits for what served the pages of every show ended so far to end (each `run` ended, each
@@ -503,6 +527,10 @@ impl Presentation {
                     if show.pages.question_due && !show.ended && !show.ask_pending && !show.question_showing(cx) {
                         show.ask_pages(cx);
                     }
+                    // Pages that wait for the last show's to end begin once they have.
+                    if show.pages.begin_due && !show.ended && !pages_ending() {
+                        show.begin_pages(cx);
+                    }
                     !show.ended
                 });
                 if !going.unwrap_or(false) {
@@ -554,27 +582,40 @@ impl Presentation {
         self.pages.end();
     }
 
-    /// Takes in `answer` to the question about the pages, if there was one, and starts them.
+    /// Takes in `answer` to the question about the pages, if there was one, and starts them: at
+    /// once, or, while the pages of a show ended before are still ending, from the show's look once
+    /// they have. Meanwhile the boxes say they're starting; no frame waits.
     fn pages_answered(&mut self, answer: Option<RunAnswer>, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
         let Some(web) = self.pages.web.as_mut() else { return };
-        let kept = match self.owner.clone() {
-            Some((workspace, _)) => workspace
-                .update(cx, |workspace, _| {
-                    workspace.with_run_yes(|yes, perms| {
-                        let kept = answer.is_none_or(|answer| web.answered(answer, yes, perms));
-                        web.begin(now, yes, perms);
-                        kept
-                    })
-                })
-                .unwrap_or(true),
-            None => {
-                web.begin(now, &SessionYes::new(), &RunPermissions::load(PathBuf::new()));
-                true
-            }
+        let kept = match (answer, self.owner.clone()) {
+            (Some(answer), Some((workspace, _))) => workspace.update(cx, |workspace, _| workspace.with_run_yes(|yes, perms| web.answered(answer, yes, perms))).unwrap_or(true),
+            _ => true,
         };
         if !kept {
             self.tell("The permission couldn't be kept, so it's only for now.".to_string(), cx);
+        }
+        if pages_ending() {
+            self.pages.begin_due = true;
+        } else {
+            self.begin_pages(cx);
+        }
+        cx.notify();
+    }
+
+    /// Begins the pages: each command's yes is looked at as it is now, and each page is checked.
+    fn begin_pages(&mut self, cx: &mut Context<Self>) {
+        self.pages.begin_due = false;
+        let now = cx.background_executor().now();
+        let Some(web) = self.pages.web.as_mut() else { return };
+        match self.owner.clone() {
+            Some((workspace, _)) => {
+                let begun = workspace.update(cx, |workspace, _| workspace.with_run_yes(|yes, perms| web.begin(now, yes, perms)));
+                if begun.is_err() {
+                    // No window has the say any more: nothing runs; a page already up still shows.
+                    web.begin(now, &SessionYes::new(), &RunPermissions::load(PathBuf::new()));
+                }
+            }
+            None => web.begin(now, &SessionYes::new(), &RunPermissions::load(PathBuf::new())),
         }
         cx.notify();
     }
@@ -590,17 +631,21 @@ impl Presentation {
         (slide, place.step, webs)
     }
 
-    /// Places the pages of the slide the show is on, drawn on `canvas` in `window`, the audience's:
-    /// each shows while nothing moves on the slide or is over it (`covered`), and is hidden
-    /// otherwise. Every frame of that window calls this.
-    pub(super) fn place_pages(&mut self, canvas: &Entity<SlideCanvas>, covered: bool, window: &Window, cx: &mut Context<Self>) {
+    /// Whether the talk has any web page.
+    pub(super) fn has_pages(&self) -> bool {
+        self.pages.any()
+    }
+
+    /// Places the pages of the slide the show is on, drawn at `bounds` in `window`, the audience's,
+    /// in this frame: each shows while nothing moves on the slide or is over it (`covered`), and
+    /// is hidden otherwise. The paint of every frame of that window calls this.
+    pub(super) fn place_pages(&mut self, bounds: Option<Bounds<Pixels>>, covered: bool, window: &Window, cx: &mut Context<Self>) {
         if !self.pages.any() {
             return;
         }
         let now = cx.background_executor().now();
         let still = !self.ended && !covered && self.arrival_at(now).is_none() && self.reveal_at(now).is_none();
         let (slide, step, webs) = self.webs_here(cx);
-        let bounds = canvas.read(cx).slide_bounds();
         self.pages.place(slide, step, &webs, bounds, still, window);
     }
 
@@ -718,5 +763,26 @@ impl Presentation {
         let fakes = FakeSurfaces::default();
         NEXT_FAKES.with(|next| *next.borrow_mut() = Some(fakes.clone()));
         fakes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WebViewError, web_view_problem};
+
+    #[test]
+    fn what_a_box_says_of_a_view_that_could_not_be_made_depends_on_the_computer() {
+        let linux = web_view_problem(&WebViewError::NoEngine, false);
+        assert_eq!(linux.as_deref(), Some("This computer can't show web pages: WebKitGTK 4.1 is missing. Install it with: sudo apt install libwebkit2gtk-4.1-0"));
+        let windows = web_view_problem(&WebViewError::NoEngine, true);
+        assert_eq!(
+            windows.as_deref(),
+            Some("This computer can't show web pages: the Microsoft Edge WebView2 Runtime is missing. Install it from Microsoft's WebView2 download page.")
+        );
+        for windows in [false, true] {
+            let failed = web_view_problem(&WebViewError::Failed("the window isn't an X11 window".into()), windows);
+            assert_eq!(failed.as_deref(), Some("This computer couldn't open the web page: the window isn't an X11 window"));
+            assert_eq!(web_view_problem(&WebViewError::NoWindowHandle, windows), None);
+        }
     }
 }
