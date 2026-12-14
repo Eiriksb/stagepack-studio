@@ -254,6 +254,17 @@ pub struct WebOn {
     pub rotate: f32,
 }
 
+/// A live web page among a slide's layers: the place of its layer among them, where its tag is
+/// written, the click it appears on, its `id`, and what it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebLayer {
+    pub layer: usize,
+    pub source: Option<Range<usize>>,
+    pub click: Option<u32>,
+    pub id: Option<String>,
+    pub on: WebOn,
+}
+
 /// A button among a slide's layers: the place of its layer among them, where its tag is written,
 /// the click it appears on, and what it is.
 #[derive(Clone, Debug, PartialEq)]

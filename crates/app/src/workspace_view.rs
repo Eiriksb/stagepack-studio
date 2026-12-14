@@ -1006,6 +1006,15 @@ impl WorkspaceView {
         self.run_permissions = Some(permissions);
     }
 
+    /// Runs `f` with what this window has been told about running commands: the yes and no of the
+    /// session, and those kept for good. A window with no file to keep them in lends an empty one,
+    /// which keeps nothing.
+    pub(crate) fn with_run_yes<R>(&mut self, f: impl FnOnce(&mut SessionYes, &mut RunPermissions) -> R) -> R {
+        let mut none = RunPermissions::load(PathBuf::new());
+        let remembered = self.run_permissions.as_mut().unwrap_or(&mut none);
+        f(&mut self.run_yes, remembered)
+    }
+
     /// What may be done about running `command`, the words of a talk's `run`, for this talk now.
     pub fn run_decision(&self, command: &[String], cx: &App) -> Decision {
         let Some(document) = &self.document else {

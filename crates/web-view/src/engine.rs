@@ -88,6 +88,8 @@ pub(crate) fn open(
         .with_focused(false)
         // A link that opens a window, and a download, do nothing.
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        // The page goes nowhere off this computer: not by a link, a redirect or a script.
+        .with_navigation_handler(crate::address::navigation_handler())
         .with_download_started_handler(|_, _| false);
     if let Some(url) = url {
         builder = builder.with_url(url);

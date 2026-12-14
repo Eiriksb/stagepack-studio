@@ -26,3 +26,7 @@ x11-dl = "=2.21.0"
 [target.'cfg(windows)'.dependencies]
 # Whether the page has the keyboard.
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# The navigation rule is held to the engine's own `web_address_ok`.
+slides-engine = { path = "../engine" }

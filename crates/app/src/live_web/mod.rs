@@ -368,6 +368,11 @@ impl WebRuns {
         PageState::Starting
     }
 
+    /// What each page's box shows, in the order written: it changes when any of them does.
+    pub fn states(&self) -> Vec<PageState> {
+        self.pages.iter().map(|page| self.state_of(&page.src)).collect()
+    }
+
     /// How many `run`s this show started.
     pub fn started(&self) -> usize {
         self.commands.iter().filter(|command| command.ours).count()

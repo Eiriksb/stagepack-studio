@@ -25,7 +25,7 @@ pub const ENGINE_NAME: &str = if cfg!(windows) {
 };
 
 /// The version of the library's functions this app calls; crates/web-view's `SWV_ABI_VERSION`.
-const ABI_VERSION: u32 = 2;
+const ABI_VERSION: u32 = 3;
 /// The library's answers from `swv_open` (crates/web-view's `SWV_*`).
 const SWV_OK: i32 = 0;
 const SWV_NO_ENGINE: i32 = 1;

@@ -1,0 +1,634 @@
+//! A show's live web pages (`<Web>`). What serves them is started once, at the start of the show,
+//! after the owner's yes, asked in one question that doesn't hold the show up. Each page gets a
+//! native view the first time its slide shows it, kept with its state until the show ends.
+//!
+//! A view floats over everything the window draws. So it shows only while its slide is still and
+//! on screen, its click has come, nothing is over it (a transition, a question) and its page
+//! answers; the rest of the time it's hidden, and the box shows its still with what the page is
+//! doing written over it.
+//!
+//! Ending what the pages ran can take seconds (a `stop` is given ten), so it's done on a thread of
+//! its own, never in a frame.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use slides_engine::{Rect, WebLayer};
+
+use super::{Presentation, dialog_in};
+use crate::interactive::{InteractiveKind, InteractiveThing};
+use crate::live_terminal::{RunAnswer, RunPermissions, SessionYes, ask_web_to_run};
+use crate::live_web::{PageState, WebRuns};
+use crate::slide_canvas::{KEYS_FRAME_WIDTH, SLIDE_WIDTH, SlideCanvas};
+use crate::web_view::{self, PaneBox, WebSurface, WebViewError, zoom_for};
+
+/// What a page's box says while it waits for its page to answer.
+pub const WEB_STARTING: &str = "Starting…";
+/// What a page's box says on a computer that can't show web pages.
+pub const WEB_NO_ENGINE: &str = "This computer can't show web pages: WebKitGTK 4.1 is missing. Install it with: sudo apt install libwebkit2gtk-4.1-0";
+/// What the presenter's copy of a live page's box says.
+pub const WEB_LIVE_ELSEWHERE: &str = "Live on the audience screen";
+/// The hint under a page the first time it takes the keys in a show.
+pub const WEB_KEYS_HINT: &str = "Click outside the page to get the show's keys back.";
+
+/// The words over a page's box, with what they say as their label: one per box that says anything.
+pub const WEB_SAYS_ID: &str = "web-says";
+/// The frame around a page that has the keys, in the talk's accent.
+pub const WEB_KEYS_FRAME_ID: &str = "web-keys-frame";
+/// [`WEB_KEYS_HINT`], under the page.
+pub const WEB_HINT_ID: &str = "web-keys-hint";
+
+/// How often what serves the pages is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How often the engine's events are run while a view is open: about a frame.
+const PUMP_EVERY: Duration = Duration::from_millis(16);
+
+/// What a page's box says when its page didn't answer within `secs`.
+pub fn web_timed_out(src: &str, secs: u32) -> String {
+    format!("The page at {src} didn't answer within {secs} seconds.")
+}
+
+/// What a page's box says when its `run`, `command` as written, stopped with an error, with the
+/// last line it printed on a line of its own.
+pub fn web_failed(command: &str, last_line: Option<&str>) -> String {
+    match last_line {
+        Some(line) => format!("{command} stopped with an error.\n{line}"),
+        None => format!("{command} stopped with an error."),
+    }
+}
+
+/// One page's view, by its slide and layer: made the first time its slide shows it, and kept until
+/// the show ends.
+#[derive(Default)]
+pub(crate) struct PageSlot {
+    surface: Option<Box<dyn WebSurface>>,
+    /// Whether its address has been opened in it: once, on the first frame it shows.
+    loaded: bool,
+    /// Why no view could be made, once one was tried; it isn't tried again.
+    error: Option<WebViewError>,
+    /// The address it's for: a talk changed under the show may put another page in its place.
+    src: String,
+    shown: bool,
+    placed: Option<(PaneBox, f64)>,
+}
+
+impl PageSlot {
+    fn has_keys(&self) -> bool {
+        self.shown && self.surface.as_ref().is_some_and(|surface| surface.has_focus())
+    }
+}
+
+/// Where the hint about the keys is, in a show: it's shown the first time a page takes them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hint {
+    NotYet,
+    Showing,
+    Done,
+}
+
+/// A show's web pages: what serves them, and their views.
+pub(crate) struct ShowPages {
+    web: Option<WebRuns>,
+    pages: HashMap<(usize, usize), PageSlot>,
+    /// The talk's slide the audience's window last placed pages for.
+    here: Option<usize>,
+    /// What the boxes showed, and whether a page had the keys, at the last look.
+    seen: Vec<PageState>,
+    held: bool,
+    hint: Hint,
+    /// The folder the pages keep their session data in, made with the first view.
+    data: Option<PathBuf>,
+    looking: Option<Task<()>>,
+    #[cfg(feature = "test-hooks")]
+    fakes: Option<FakeSurfaces>,
+}
+
+impl ShowPages {
+    pub(crate) fn new() -> Self {
+        ShowPages {
+            web: None,
+            pages: HashMap::new(),
+            here: None,
+            seen: Vec::new(),
+            held: false,
+            hint: Hint::NotYet,
+            data: None,
+            looking: None,
+            #[cfg(feature = "test-hooks")]
+            fakes: NEXT_FAKES.with(|next| next.borrow_mut().take()),
+        }
+    }
+
+    /// Whether the talk has any web page.
+    fn any(&self) -> bool {
+        self.web.is_some()
+    }
+
+    fn state_of(&self, src: &str) -> PageState {
+        self.web.as_ref().map_or(PageState::Card, |web| web.state_of(src))
+    }
+
+    /// Runs the engine's events, and looks at what serves the pages at `now`. Says whether what
+    /// the windows show of them changed.
+    fn look(&mut self, now: Instant) -> bool {
+        web_view::pump();
+        let Some(web) = &mut self.web else { return false };
+        web.step(now);
+        let states = web.states();
+        let held = self.keys_held();
+        let changed = states != self.seen || held != self.held;
+        self.seen = states;
+        self.note_keys(held);
+        changed
+    }
+
+    fn note_keys(&mut self, held: bool) {
+        self.held = held;
+        self.hint = match (self.hint, held) {
+            (Hint::NotYet, true) => Hint::Showing,
+            (Hint::Showing, false) => Hint::Done,
+            (hint, _) => hint,
+        };
+    }
+
+    /// Whether a page has the keys: then none of the show's keys apply.
+    pub(crate) fn keys_held(&self) -> bool {
+        self.pages.values().any(PageSlot::has_keys)
+    }
+
+    /// Whether the page of layer `layer`, on the slide placed last, shows: only then does a press
+    /// on it give it the keys.
+    pub(crate) fn shows(&self, layer: usize) -> bool {
+        self.here.and_then(|slide| self.pages.get(&(slide, layer))).is_some_and(|slot| slot.shown && slot.surface.is_some())
+    }
+
+    /// Gives the page of layer `layer`, on the slide placed last, the keys, if it shows.
+    fn take_keys(&mut self, layer: usize) -> bool {
+        let Some(slot) = self.here.and_then(|slide| self.pages.get_mut(&(slide, layer))) else { return false };
+        let Some(surface) = slot.surface.as_mut().filter(|_| slot.shown) else { return false };
+        surface.focus();
+        self.note_keys(true);
+        true
+    }
+
+    /// Gives the show back the keys a page has. Says whether one had them.
+    fn give_keys_back(&mut self) -> bool {
+        let mut gave = false;
+        for slot in self.pages.values_mut() {
+            if let Some(surface) = slot.surface.as_mut().filter(|surface| surface.has_focus()) {
+                surface.release_focus();
+                gave = true;
+            }
+        }
+        if gave {
+            self.note_keys(false);
+        }
+        gave
+    }
+
+    /// Places the pages of the talk's slide `slide`, at click step `step`: `webs`, drawn with the
+    /// slide at `bounds` in `window`. Each shows if `still` (nothing moves or covers the slide),
+    /// its click has come and its page answers; every other page is hidden.
+    fn place(&mut self, slide: usize, step: u32, webs: &[WebLayer], bounds: Option<Bounds<Pixels>>, still: bool, window: &Window) {
+        self.here = Some(slide);
+        for web in webs {
+            let key = (slide, web.layer);
+            let src = &web.on.src;
+            if self.pages.get(&key).is_some_and(|slot| slot.src != *src) {
+                self.pages.remove(&key);
+            }
+            let pane = bounds.map(|bounds| pane_box(bounds, web.on.rect));
+            let show = still && !src.is_empty() && web.click.is_none_or(|click| click <= step) && self.state_of(src) == PageState::Up;
+            let untried = self.pages.get(&key).is_none_or(|slot| slot.surface.is_none() && slot.error.is_none());
+            let opened = match pane {
+                Some((b, zoom)) if show && untried => Some(self.open(key, window, b, zoom)),
+                _ => None,
+            };
+            let slot = self.pages.entry(key).or_insert_with(|| PageSlot { src: src.clone(), ..PageSlot::default() });
+            match opened {
+                Some(Ok(surface)) => slot.surface = Some(surface),
+                Some(Err(error)) => {
+                    // The box shows its still; what went wrong is for whoever looks.
+                    if let WebViewError::Failed(why) = &error {
+                        eprintln!("stagepack-studio: the web page at {src} can't be shown: {why}");
+                    }
+                    slot.error = Some(error);
+                }
+                None => {}
+            }
+            let Some(surface) = slot.surface.as_mut() else { continue };
+            if let Some(placed) = pane
+                && slot.placed != Some(placed)
+            {
+                surface.set_box(placed.0, placed.1);
+                slot.placed = Some(placed);
+            }
+            if show && !slot.loaded {
+                surface.load(src);
+                slot.loaded = true;
+            }
+            if show != slot.shown {
+                hide_or_show(surface.as_mut(), show);
+                slot.shown = show;
+            }
+        }
+        for (key, slot) in &mut self.pages {
+            if slot.shown && !webs.iter().any(|web| (slide, web.layer) == *key) {
+                if let Some(surface) = slot.surface.as_mut() {
+                    hide_or_show(surface.as_mut(), false);
+                }
+                slot.shown = false;
+            }
+        }
+        let held = self.keys_held();
+        if held != self.held {
+            self.note_keys(held);
+        }
+    }
+
+    /// Makes the view of the page `key` over `b`, at `zoom`.
+    fn open(&mut self, key: (usize, usize), window: &Window, b: PaneBox, zoom: f64) -> Result<Box<dyn WebSurface>, WebViewError> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(fakes) = &self.fakes {
+            return Ok(fakes.make(key));
+        }
+        let _ = key;
+        let data = match &self.data {
+            Some(data) => data.clone(),
+            None => {
+                let data = data_folder().map_err(|error| WebViewError::Failed(error.to_string()))?;
+                self.data = Some(data.clone());
+                data
+            }
+        };
+        web_view::open_surface(window, &data, b, zoom)
+    }
+
+    /// What the boxes of `webs`, on the talk's slide `slide` at click step `step`, have over them:
+    /// in the presenter's window, a page that's live says it's live on the audience's screen.
+    fn boxes(&self, slide: usize, step: u32, webs: &[WebLayer], presenter: bool) -> Vec<BoxSays> {
+        webs.iter()
+            .filter(|web| web.click.is_none_or(|click| click <= step))
+            .map(|web| {
+                let slot = self.pages.get(&(slide, web.layer));
+                let no_engine = slot.is_some_and(|slot| slot.error == Some(WebViewError::NoEngine));
+                let said = match self.state_of(&web.on.src) {
+                    PageState::Starting => Some(WEB_STARTING.to_string()),
+                    PageState::TimedOut { secs } => Some(web_timed_out(&web.on.src, secs)),
+                    PageState::Failed { command, last_line } => Some(web_failed(&command, last_line.as_deref())),
+                    PageState::Card => None,
+                    PageState::Up if no_engine => Some(WEB_NO_ENGINE.to_string()),
+                    PageState::Up if presenter => Some(WEB_LIVE_ELSEWHERE.to_string()),
+                    PageState::Up => None,
+                };
+                let keys = !presenter && slot.is_some_and(PageSlot::has_keys);
+                BoxSays { rect: web.on.rect, said, keys, hint: keys && self.hint == Hint::Showing }
+            })
+            .collect()
+    }
+
+    /// Ends the show's pages, once: the views close now, here, and what served them is ended on a
+    /// thread of its own, with the folder of their data.
+    fn end(&mut self) {
+        self.looking = None;
+        self.pages.clear();
+        let (web, data) = (self.web.take(), self.data.take());
+        if web.is_none() && data.is_none() {
+            return;
+        }
+        // Should the thread not start, the pages are ended here: waited for, but ended.
+        let _ = std::thread::Builder::new().name("web-pages-end".into()).spawn(move || {
+            if let Some(mut web) = web {
+                web.end();
+            }
+            if let Some(data) = data {
+                let _ = std::fs::remove_dir_all(data);
+            }
+        });
+    }
+}
+
+/// Shows or hides a page's view; one hidden gives back the keys first.
+fn hide_or_show(surface: &mut dyn WebSurface, show: bool) {
+    if !show && surface.has_focus() {
+        surface.release_focus();
+    }
+    surface.set_visible(show);
+}
+
+/// The box, in the window, of `rect` on the slide drawn at `slide`, and the zoom that lays its page
+/// out at its size in slide units.
+fn pane_box(slide: Bounds<Pixels>, rect: Rect) -> (PaneBox, f64) {
+    let unit = f32::from(slide.size.width) / SLIDE_WIDTH;
+    let b = PaneBox {
+        x: f32::from(slide.origin.x) + rect.x * unit,
+        y: f32::from(slide.origin.y) + rect.y * unit,
+        w: rect.w * unit,
+        h: rect.h * unit,
+    };
+    (b, zoom_for(b.w, rect.w))
+}
+
+/// A new empty folder of the app's own, for the pages of one show to keep their session data in.
+fn data_folder() -> std::io::Result<PathBuf> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let folder = std::env::temp_dir().join(format!("stagepack-pages-{}-{nanos}-{count}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    // What a page keeps (its cookies) is no one else's to read.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder)?;
+    Ok(folder)
+}
+
+/// What one page's box has over it.
+struct BoxSays {
+    rect: Rect,
+    said: Option<String>,
+    /// Whether the page has the keys, and the hint goes under it.
+    keys: bool,
+    hint: bool,
+}
+
+/// What the boxes say, a page that has the keys framed, and the hint, over the slide drawn on
+/// `canvas`, in a show's window: the window's alone, and never in the slide's pictures.
+fn draw_boxes(canvas: &SlideCanvas, boxes: Vec<BoxSays>, accent: Rgba) -> Vec<AnyElement> {
+    let (Some(slide), Some(area)) = (canvas.slide_bounds(), canvas.area()) else { return Vec::new() };
+    let unit = f32::from(slide.size.width) / SLIDE_WIDTH;
+    let across = slide.origin - area.origin;
+    let mut drawn = Vec::new();
+    for (at, says) in boxes.into_iter().enumerate() {
+        let rect = says.rect;
+        let (left, top) = (across.x + px(rect.x * unit), across.y + px(rect.y * unit));
+        let (w, h) = (px(rect.w * unit), px(rect.h * unit));
+        if let Some(said) = says.said {
+            let label = SharedString::from(said.clone());
+            let lines = said.lines().map(|line| div().child(SharedString::from(line.to_string()))).collect::<Vec<_>>();
+            drawn.push(
+                div()
+                    .id((WEB_SAYS_ID, at))
+                    .test_support()
+                    .aria_label(label)
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(w)
+                    .h(h)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(black().opacity(0.7))
+                            .text_color(white())
+                            .text_center()
+                            .whitespace_normal()
+                            .children(lines),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if says.keys {
+            // Outside the box, as the page covers what's drawn in it.
+            let frame = px(KEYS_FRAME_WIDTH);
+            drawn.push(
+                div()
+                    .id((WEB_KEYS_FRAME_ID, at))
+                    .test_support()
+                    .absolute()
+                    .left(left - frame)
+                    .top(top - frame)
+                    .w(w + frame * 2.)
+                    .h(h + frame * 2.)
+                    .border(frame)
+                    .border_color(accent)
+                    .into_any_element(),
+            );
+        }
+        if says.hint {
+            drawn.push(
+                div()
+                    .id((WEB_HINT_ID, at))
+                    .test_support()
+                    .aria_label(WEB_KEYS_HINT)
+                    .absolute()
+                    .left(left)
+                    .top(top + h + px(KEYS_FRAME_WIDTH + 4.))
+                    .px_1()
+                    .bg(black().opacity(0.6))
+                    .text_xs()
+                    .text_color(white())
+                    .child(WEB_KEYS_HINT)
+                    .into_any_element(),
+            );
+        }
+    }
+    drawn
+}
+
+impl Presentation {
+    /// Starts the talk's web pages, if it has any, once the show's windows are open: what serves
+    /// them is asked about, in one question in the window the presenter looks at, and started
+    /// after the answer. The show doesn't wait: meanwhile the pages say they're starting.
+    pub(super) fn start_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(web) = self.document.update(cx, |document, _| document.web_runs()) else { return };
+        self.pages.web = Some(web);
+        self.pages.looking = Some(cx.spawn(async move |show, cx| {
+            loop {
+                let wait = if web_view::surfaces_open() { PUMP_EVERY } else { LOOK_EVERY };
+                cx.background_executor().timer(wait).await;
+                let going = show.update(cx, |show, cx| {
+                    let now = cx.background_executor().now();
+                    if show.pages.look(now) {
+                        cx.notify();
+                    }
+                    !show.ended
+                });
+                if !going.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+        let Some((workspace, _)) = self.owner.clone() else {
+            // A show no window has the say over runs nothing; a page already up still shows.
+            self.pages_answered(None, cx);
+            return;
+        };
+        let question = workspace.update(cx, |workspace, _| workspace.with_run_yes(|yes, perms| self.pages.web.as_ref().and_then(|web| web.question(yes, perms)))).ok().flatten();
+        let Some(question) = question else {
+            self.pages_answered(None, cx);
+            return;
+        };
+        let show = cx.entity().downgrade();
+        self.ask_in_window(cx, move |_, window, cx| {
+            let answered = show.clone();
+            let asked = ask_web_to_run(window, cx, question, move |answer, _, cx| {
+                answered.update(cx, |show, cx| show.pages_answered(Some(answer), cx)).ok();
+            });
+            // Another question is open: the pages go on without a yes, starting nothing.
+            if !asked {
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    show.update(cx, |show, cx| show.pages_answered(None, cx)).ok();
+                });
+            }
+        });
+    }
+
+    /// Takes in `answer` to the question about the pages, if there was one, and starts them.
+    fn pages_answered(&mut self, answer: Option<RunAnswer>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(web) = self.pages.web.as_mut() else { return };
+        let kept = match self.owner.clone() {
+            Some((workspace, _)) => workspace
+                .update(cx, |workspace, _| {
+                    workspace.with_run_yes(|yes, perms| {
+                        let kept = answer.is_none_or(|answer| web.answered(answer, yes, perms));
+                        web.begin(now, yes, perms);
+                        kept
+                    })
+                })
+                .unwrap_or(true),
+            None => {
+                web.begin(now, &SessionYes::new(), &RunPermissions::load(PathBuf::new()));
+                true
+            }
+        };
+        if !kept {
+            self.tell("The permission couldn't be kept, so it's only for now.".to_string(), cx);
+        }
+        cx.notify();
+    }
+
+    /// The talk's slide the show is on, and its web pages as they are now.
+    fn webs_here(&self, cx: &mut App) -> (usize, u32, Vec<WebLayer>) {
+        let place = self.session.place();
+        let moment = self.moment_at(place, self.time_at(cx.background_executor().now()));
+        let (slide, webs) = self.document.update(cx, |document, _| {
+            let slide = document.shown_slide(place.slide);
+            (slide, document.web_layers_at(slide, moment))
+        });
+        (slide, place.step, webs)
+    }
+
+    /// Places the pages of the slide the show is on, drawn on `canvas` in `window`, the audience's:
+    /// each shows while nothing moves on the slide or is over it (`covered`), and is hidden
+    /// otherwise. Every frame of that window calls this.
+    pub(super) fn place_pages(&mut self, canvas: &Entity<SlideCanvas>, covered: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.pages.any() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let still = !self.ended && !covered && self.arrival_at(now).is_none() && self.reveal_at(now).is_none();
+        let (slide, step, webs) = self.webs_here(cx);
+        let bounds = canvas.read(cx).slide_bounds();
+        self.pages.place(slide, step, &webs, bounds, still, window);
+    }
+
+    /// What the boxes of the slide the show is on have over them, drawn over `canvas`: in the
+    /// presenter's window, the boxes of pages live on the audience's screen say so.
+    pub(super) fn page_boxes(&self, canvas: &Entity<SlideCanvas>, presenter: bool, cx: &mut App) -> Vec<AnyElement> {
+        if !self.pages.any() {
+            return Vec::new();
+        }
+        let (slide, step, webs) = self.webs_here(cx);
+        let boxes = self.pages.boxes(slide, step, &webs, presenter);
+        let accent = self.document.read(cx).theme().accent;
+        let accent = Rgba { r: f32::from(accent.r) / 255., g: f32::from(accent.g) / 255., b: f32::from(accent.b) / 255., a: f32::from(accent.a) / 255. };
+        draw_boxes(canvas.read(cx), boxes, accent)
+    }
+
+    /// Whether a page has the keys.
+    pub(super) fn page_keys_held(&self) -> bool {
+        self.pages.keys_held()
+    }
+
+    /// A press on the slide in the audience's window, on `hit`: on a page that shows, it gives the
+    /// page the keys; anywhere else it takes back keys a page has. Says whether it did either.
+    pub(super) fn press_for_page(&mut self, hit: Option<&InteractiveThing>, cx: &mut Context<Self>) -> bool {
+        let done = match hit.map(|thing| &thing.kind) {
+            Some(InteractiveKind::Web(layer)) => self.pages.take_keys(*layer),
+            _ => self.pages.give_keys_back(),
+        };
+        if done {
+            cx.notify();
+        }
+        done
+    }
+
+    /// Ends the show's pages: see [`ShowPages::end`].
+    pub(super) fn end_pages(&mut self) {
+        self.pages.end();
+    }
+}
+
+/// Whether a question is open in a show's windows, as the audience's window looks.
+pub(super) fn question_open(show: &Entity<Presentation>, window: &mut Window, cx: &mut App) -> bool {
+    let windows = show.read(cx).windows();
+    dialog_in(windows, window, cx)
+}
+
+/// The views a show makes for its pages in tests, in place of the engine's: each records what it
+/// was asked to do, and has the keys when its test says so.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Default)]
+pub struct FakeSurfaces(std::rc::Rc<std::cell::RefCell<Vec<FakePage>>>);
+
+/// One page's view in a test: the talk's slide and layer of its page, what it was asked, and
+/// whether it has the keys.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone)]
+pub struct FakePage {
+    pub slide: usize,
+    pub layer: usize,
+    pub calls: std::rc::Rc<std::cell::RefCell<Vec<web_view::SurfaceCall>>>,
+    pub focused: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl FakeSurfaces {
+    fn make(&self, (slide, layer): (usize, usize)) -> Box<dyn WebSurface> {
+        let surface = web_view::FakeSurface::new();
+        self.0.borrow_mut().push(FakePage { slide, layer, calls: surface.calls.clone(), focused: surface.focused.clone() });
+        Box::new(surface)
+    }
+
+    /// The views made so far, first to last.
+    pub fn pages(&self) -> Vec<FakePage> {
+        self.0.borrow().clone()
+    }
+
+    /// What the view of the page on the talk's slide `slide`, layer `layer`, was asked, if it was
+    /// made.
+    pub fn calls(&self, slide: usize, layer: usize) -> Vec<web_view::SurfaceCall> {
+        self.0.borrow().iter().find(|page| page.slide == slide && page.layer == layer).map(|page| page.calls.borrow().clone()).unwrap_or_default()
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The fakes the next show on this thread makes its pages' views as.
+    static NEXT_FAKES: std::cell::RefCell<Option<FakeSurfaces>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-hooks")]
+impl Presentation {
+    /// Has the next show started on this thread make its pages' views as [`FakeSurfaces`], which
+    /// the test reads, in place of the engine's.
+    pub fn use_fake_surfaces() -> FakeSurfaces {
+        let fakes = FakeSurfaces::default();
+        NEXT_FAKES.with(|next| *next.borrow_mut() = Some(fakes.clone()));
+        fakes
+    }
+}

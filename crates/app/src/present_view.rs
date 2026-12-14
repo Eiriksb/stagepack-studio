@@ -34,6 +34,11 @@ pub const COUNTER_ID: &str = "counter";
 pub const INTERACTIVE_HOVER_ID: &str = "interactive-hover";
 
 pub use crate::interactive::{MAX_EVENTS, PressedIn, RENDER_EVERY, StateStore};
+
+mod pages;
+pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_SAYS_ID, WEB_STARTING, web_failed, web_timed_out};
+#[cfg(feature = "test-hooks")]
+pub use pages::{FakePage, FakeSurfaces};
 #[cfg(feature = "test-hooks")]
 pub use crate::interactive::StandInPress;
 
@@ -173,6 +178,8 @@ pub struct Presentation {
     tiles_answer: crate::map_tiles::TilesAnswer,
     /// Whether the press held has panned a map, so that letting go of it picks nothing.
     press_panned: bool,
+    /// The talk's live web pages, what serves them, and their views.
+    pages: pages::ShowPages,
     /// The tests' boxes, each on a slide by its place among the shown ones, and what reached them.
     #[cfg(feature = "test-hooks")]
     stand_ins: Vec<(usize, Rect)>,
@@ -231,6 +238,7 @@ impl Presentation {
             maps_asked: Vec::new(),
             tiles_answer: crate::map_tiles::TilesAnswer::Unasked,
             press_panned: false,
+            pages: pages::ShowPages::new(),
             #[cfg(feature = "test-hooks")]
             stand_ins: Vec::new(),
             #[cfg(feature = "test-hooks")]
@@ -251,9 +259,10 @@ impl Presentation {
         self.presenter.as_ref()?.get()
     }
 
-    /// Whether a live terminal has the keys: then every key goes to its program.
+    /// Whether a live terminal has the keys, and every key goes to its program, or a web page has
+    /// them: then none of the show's keys apply.
     fn keys_held(&self) -> bool {
-        self.owner.as_ref().is_some_and(|(_, live)| live.keys().is_some())
+        self.owner.as_ref().is_some_and(|(_, live)| live.keys().is_some()) || self.page_keys_held()
     }
 
     /// A key while a live terminal may have the keys: if one has them, the key goes to it, except
@@ -477,6 +486,8 @@ impl Presentation {
         if std::mem::replace(&mut self.ended, true) {
             return;
         }
+        // The pages' views close, and what served them ends, off this thread.
+        self.end_pages();
         // What the slide's components kept, and what the deck draws them from, go with the show.
         interactive::forget(self, cx);
         self.maps.clear();
@@ -600,6 +611,7 @@ impl Presentation {
             .iter()
             .filter(|thing| match &thing.kind {
                 InteractiveKind::Terminal(id) => live.is_some_and(|live| live.is_running(id)),
+                InteractiveKind::Web(layer) => self.pages.shows(*layer),
                 _ => true,
             })
             .cloned()
@@ -640,9 +652,9 @@ impl Presentation {
         }
         let Some(thing) = over.filter(|thing| thing.source == source) else { return };
         match thing.kind {
-            // A terminal took the keys as it was pressed, and a model turns as it's dragged. A
-            // component was told above.
-            InteractiveKind::Terminal(_) | InteractiveKind::Model(_) | InteractiveKind::Component { .. } => {}
+            // A terminal or a page took the keys as it was pressed, and a model turns as it's
+            // dragged. A component was told above.
+            InteractiveKind::Terminal(_) | InteractiveKind::Web(_) | InteractiveKind::Model(_) | InteractiveKind::Component { .. } => {}
             // A map picks what's under the press, unless it was dragged, which panned it.
             InteractiveKind::Map(_) => {
                 if !self.press_panned
@@ -1944,6 +1956,10 @@ impl AudienceView {
                 &mut view.next_moment
             });
         }
+        // The pages show only over a slide that's still and on screen, with nothing over it.
+        let covered = self.outgoing(cx).is_some() || pages::question_open(&self.show, window, cx);
+        let current = self.current.clone();
+        self.show.update(cx, |show, cx| show.place_pages(&current, covered, window, cx));
     }
 }
 
@@ -1961,6 +1977,8 @@ impl Render for AudienceView {
         let document = self.show.read(cx).document.clone();
         let pressed = hovered.as_ref().and_then(|thing| pressed_look(&self.current, self.show.read(cx), thing, PressedIn::Audience, cx));
         let outline = hovered.and_then(|thing| hover_outline(&self.current, &document, &thing, cx));
+        let current = self.current.clone();
+        let pages = self.show.update(cx, |show, cx| show.page_boxes(&current, false, cx));
         window_root(&self.show, &self.focus_handle, title, self.show.read(cx).keys_held())
             .bg(black())
             .child(
@@ -1997,6 +2015,7 @@ impl Render for AudienceView {
                     }))
                     .child(self.leaving.clone())
                     .child(self.current.clone())
+                    .children(pages)
                     .children(pressed)
                     .children(outline),
             )
@@ -2007,7 +2026,8 @@ impl Render for AudienceView {
 /// on none: on a running terminal it gives that terminal the keys, and anywhere else with the keys
 /// given elsewhere it takes them back. Says whether it was one.
 fn press_for_keys(show: &Entity<Presentation>, hit: Option<&InteractiveThing>, cx: &mut App) -> bool {
-    let Some((_, live)) = show.read(cx).owner.clone() else { return false };
+    let page = show.update(cx, |show, cx| show.press_for_page(hit, cx));
+    let Some((_, live)) = show.read(cx).owner.clone() else { return page };
     let handled = match hit.map(|thing| &thing.kind) {
         Some(InteractiveKind::Terminal(id)) => live.give_keys(id),
         _ => live.release_keys(),
@@ -2015,7 +2035,7 @@ fn press_for_keys(show: &Entity<Presentation>, hit: Option<&InteractiveThing>, c
     if handled {
         show.update(cx, |_, cx| cx.notify());
     }
-    handled
+    handled || page
 }
 
 /// The terminals of `slide` at `moment` that run a command and are there at the place's step.
@@ -2201,10 +2221,12 @@ impl PresenterView {
         self.current.update(cx, |canvas, cx| canvas.place_live(places, fonts, cx));
     }
 
-    /// The interactive thing at `position` in the window that takes a press now, if there's one.
+    /// The interactive thing at `position` in the window that takes a press now, if there's one. A
+    /// web page is live in the audience's window only, and takes no press here.
     fn thing_at(&self, position: Point<Pixels>, cx: &App) -> Option<InteractiveThing> {
         let at = slide_point(&self.current, position, cx)?;
-        interactive_at(&self.show.read(cx).taking_presses(&self.things), at).cloned()
+        let taking: Vec<InteractiveThing> = self.show.read(cx).taking_presses(&self.things).into_iter().filter(|thing| !matches!(thing.kind, InteractiveKind::Web(_))).collect();
+        interactive_at(&taking, at).cloned()
     }
 
     /// A press on the slide, routed as in the audience's window: on a running terminal it takes the
@@ -2316,13 +2338,12 @@ impl Render for PresenterView {
         let at_the_end = self.at_the_end;
         let title = self.rehearsing.then_some("Presenter");
         let document = show.document.clone();
-        let hovered = self
-            .pointer
-            .and_then(|pointer| slide_point(&self.current, pointer, cx))
-            .and_then(|at| interactive_at(&show.taking_presses(&self.things), at).cloned());
+        let hovered = self.pointer.and_then(|pointer| self.thing_at(pointer, cx));
         self.hovered = hovered.as_ref().map(|thing| thing.source.clone());
         let pressed = hovered.as_ref().and_then(|thing| pressed_look(&self.current, show, thing, PressedIn::Presenter, cx));
         let outline = hovered.and_then(|thing| hover_outline(&self.current, &document, &thing, cx));
+        let current = self.current.clone();
+        let pages = self.show.update(cx, |show, cx| show.page_boxes(&current, true, cx));
 
         let slide_and_figures = v_flex()
             .flex_1()
@@ -2343,6 +2364,7 @@ impl Render for PresenterView {
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.let_go(event.position, cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.let_go(event.position, cx)))
                     .child(self.current.clone())
+                    .children(pages)
                     .children(pressed)
                     .children(outline),
             )
@@ -2538,6 +2560,12 @@ pub fn start_show_for(
         .map(ShowWindow::opened)
     });
     show.update(cx, |show, _| show.opened(audience, presenter));
+    // Asked in the windows just opened, without holding the show up.
+    show.update(cx, |show, cx| {
+        if !show.ended {
+            show.start_pages(cx);
+        }
+    });
     cx.activate(true);
     show
 }

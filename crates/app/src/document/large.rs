@@ -1036,6 +1036,23 @@ impl Document {
         guarded(|| self.deck.terminals_at(index, moment)).unwrap_or_default()
     }
 
+    /// The live web pages on slide `index`, of those a show goes through, at `moment`, among the
+    /// layers [`Self::layers_at`] gives then.
+    pub fn web_layers_at(&mut self, index: usize, moment: slides_engine::Moment) -> Vec<slides_engine::WebLayer> {
+        guarded(|| self.deck.web_layers_at(index, moment)).unwrap_or_default()
+    }
+
+    /// The live web pages of the talk and what serves them, for a show: none for a talk that names
+    /// no `<Web>`, which is told by its text alone, so that a talk without one lays out no slide
+    /// for it.
+    pub fn web_runs(&mut self) -> Option<crate::live_web::WebRuns> {
+        if !self.source().contains("<Web") {
+            return None;
+        }
+        let place = self.place.clone();
+        guarded(|| crate::live_web::WebRuns::of(&mut self.deck, &place)).ok()
+    }
+
     /// Whether more than one thing on slide `index` has the `id` `id`, which a button then acts on
     /// neither of.
     pub fn id_named_twice(&mut self, index: usize, id: &str) -> bool {

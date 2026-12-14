@@ -1048,6 +1048,22 @@ impl Deck {
         webs_of(self.specs(index))
     }
 
+    /// The live web pages on slide `index` at `moment`, among its layers as `layers_at` gives them
+    /// then.
+    pub fn web_layers_at(&mut self, index: usize, moment: Moment) -> Vec<crate::WebLayer> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        let moment = self.ensure_laid_at(index, moment);
+        self.slides[index]
+            .laid_at(moment)
+            .specs
+            .iter()
+            .enumerate()
+            .filter_map(|(layer, spec)| Some(crate::WebLayer { layer, source: spec.source.clone(), click: spec.click, id: spec.id.clone(), on: spec.web.clone()? }))
+            .collect()
+    }
+
     /// The live web pages of the whole deck: the slide, the place of the layer among the
     /// slide's, and what it shows.
     pub fn webs(&mut self) -> Vec<(usize, usize, crate::WebOn)> {

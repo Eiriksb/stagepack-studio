@@ -8220,6 +8220,7 @@ version = "0.1.0"
 dependencies = [
  "gdkx11",
  "gtk",
+ "slides-engine",
  "windows-sys 0.61.2",
  "wry",
  "x11-dl",

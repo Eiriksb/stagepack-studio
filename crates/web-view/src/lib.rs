@@ -10,13 +10,15 @@
 //! (and [`swv_has_focus`] answers 0). Boxes are in the window's logical pixels; `scale` is the window's scale (logical
 //! to physical). Text is UTF-8, passed as a pointer and a length.
 
+#[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
+mod address;
 #[cfg(any(target_os = "linux", windows))]
 mod engine;
 #[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
 mod registry;
 
 /// The version of the functions below. The app refuses a library with another.
-pub const SWV_ABI_VERSION: u32 = 2;
+pub const SWV_ABI_VERSION: u32 = 3;
 
 /// [`swv_open`] made a view.
 pub const SWV_OK: i32 = 0;
@@ -73,7 +75,9 @@ pub extern "C" fn swv_abi_version() -> u32 {
 
 /// Makes a view as a child of the window `parent` (an X11 window id on Linux, an `HWND` on
 /// Windows), over `b`, at `zoom`, keeping its session data in the folder `data_dir`, and opens
-/// `url` in it if there is one. On [`SWV_OK`], `*out` is the view's number.
+/// `url` in it if there is one. On [`SWV_OK`], `*out` is the view's number. The page can't go off
+/// this computer: every top-level navigation (a link, a redirect, a script) to an address a
+/// `<Web>` tag's `src` couldn't name is refused (since version 3).
 ///
 /// # Safety
 /// `parent` is a live window of this program; `data_dir`/`url` name readable bytes (or are null);

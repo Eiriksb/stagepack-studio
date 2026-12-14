@@ -210,3 +210,19 @@ fn each_web_page_has_its_own_problem() {
     assert_eq!(problem(&mut deck, &tags[2]), Some(format!("{SRC_REFUSED}ftp://b/.")));
     assert_eq!(problem(&mut deck, &tags[3]), Some("A <Web> has no src, so it shows nothing.".to_string()));
 }
+
+#[test]
+fn a_web_layer_at_a_moment_has_its_source_click_and_id() {
+    let source = "<Web id=\"demo\" click=\"1\" src=\"http://localhost:3000/\" x=\"100\" y=\"100\" w=\"1000\" h=\"560\" />\n";
+    let mut deck = deck_of(source, &[]);
+    let webs = deck.web_layers_at(0, Moment::at(1, 0.0));
+    assert_eq!(webs.len(), 1, "{webs:?}");
+    let web = &webs[0];
+    assert_eq!(web.layer, deck.webs_at(0)[0].0);
+    assert_eq!(web.click, Some(1));
+    assert_eq!(web.id.as_deref(), Some("demo"));
+    let written = web.source.clone().expect("where its tag is written");
+    assert!(source[written].starts_with("<Web"));
+    assert_eq!(web.on, deck.webs_at(0)[0].1);
+    assert!(deck.web_layers_at(1, Moment::at(0, 0.0)).is_empty());
+}

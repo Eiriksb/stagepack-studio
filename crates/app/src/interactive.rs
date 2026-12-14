@@ -31,6 +31,9 @@ pub(crate) enum InteractiveKind {
     /// A talk's own component that says it's interactive: what the pointer does on it, and a
     /// button's `do`, are sent to it. `hits` are what it named under the pointer, and where.
     Component { hits: Vec<(String, Rect)> },
+    /// A live web page, by the place of its layer among the slide's: a press on it, while it shows,
+    /// gives it the keys.
+    Web(usize),
     /// A plain box the tests put on a slide, which says what reached it.
     #[cfg(feature = "test-hooks")]
     StandIn,
@@ -78,7 +81,12 @@ pub(crate) fn interactive_on(document: &mut Document, slide: usize, moment: Mome
         let on = component.on;
         (component.layer, InteractiveThing { source: component.source, rect: on.rect, rotate: on.rotate, kind: InteractiveKind::Component { hits: on.hits }, id: component.id })
     });
-    let mut things: Vec<(usize, InteractiveThing)> = terminals.chain(models).chain(maps).chain(buttons).chain(components).collect();
+    // A page whose address was refused shows its card, and takes no press.
+    let webs = document.web_layers_at(slide, moment).into_iter().filter(|web| shown(web.click) && !web.on.src.is_empty()).filter_map(|web| {
+        let source = web.source?;
+        Some((web.layer, InteractiveThing { source, rect: web.on.rect, rotate: web.on.rotate, kind: InteractiveKind::Web(web.layer), id: web.id }))
+    });
+    let mut things: Vec<(usize, InteractiveThing)> = terminals.chain(models).chain(maps).chain(buttons).chain(components).chain(webs).collect();
     things.sort_by_key(|(layer, _)| *layer);
     things.into_iter().map(|(_, thing)| thing).collect()
 }
