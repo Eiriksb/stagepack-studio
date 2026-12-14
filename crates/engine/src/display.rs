@@ -51,6 +51,8 @@ pub struct LayerSpec {
     pub model: Option<ModelOn>,
     /// The terminal recording this layer is the last screen of, which plays over it when asked.
     pub terminal: Option<TerminalOn>,
+    /// The live web page this layer is the still of, which is shown over it in the show.
+    pub web: Option<WebOn>,
     /// The button this layer draws, which a press in the show acts on.
     pub button: Option<ButtonOn>,
     /// The interactive component this layer draws, which presses and actions in the show go to.
@@ -236,6 +238,20 @@ impl PartialEq for TerminalOn {
     fn eq(&self, other: &TerminalOn) -> bool {
         (&self.src, &self.run, self.cols, self.rows, self.rect, self.rotate, self.stops) == (&other.src, &other.run, other.cols, other.rows, other.rect, other.rotate, other.stops)
     }
+}
+
+/// A live web page on a slide: the address it shows, the commands that start and stop what serves
+/// it, how long to wait for it, its poster, and where it is, as its layer is placed. An empty
+/// `src` is an address that was refused: the box shows its card and nothing is ever loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebOn {
+    pub src: String,
+    pub run: Option<String>,
+    pub stop: Option<String>,
+    pub wait_secs: u32,
+    pub poster: Option<String>,
+    pub rect: Rect,
+    pub rotate: f32,
 }
 
 /// A button among a slide's layers: the place of its layer among them, where its tag is written,

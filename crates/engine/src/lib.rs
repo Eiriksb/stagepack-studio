@@ -20,6 +20,7 @@ mod terminal_screen;
 mod text;
 mod text_geometry;
 mod timeline;
+mod web;
 pub use builtins::{BUTTON_IN_NOTHING, BUTTON_IN_TEXT, BUTTON_MANY_ACTIONS, BUTTON_NO_ACTION, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, MAP_TAG, builtin_registry, button_fault_notice};
 pub use chart::ChartKind;
 /// The chart's workings, for its tests.
@@ -61,3 +62,4 @@ pub use terminal_screen::{TERMINAL_BAD_SIZE, TERMINAL_IN_TEXT, TERMINAL_NO_FILE,
 pub use text::*;
 pub use text_geometry::{CaretRect, DrawnInline, ElementBox, Hit, LineMove, PlacedPara, RegionBox, SelectionRects, TextLayout};
 pub use timeline::*;
+pub use web::{WEB_TAG, WEB_UNPLACED, web_address_ok};

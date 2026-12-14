@@ -441,7 +441,8 @@ fn keeps_shape(block: &Block) -> bool {
         Block::Tag(tag) => tag.name == PICTURE_TAG || tag.name == ICON_TAG || tag.name == crate::elements::VIDEO_TAG
             || tag.name == crate::elements::MODEL_TAG
             || tag.name == crate::builtins::MAP_TAG
-            || tag.name == crate::terminal_screen::TERMINAL_TAG,
+            || tag.name == crate::terminal_screen::TERMINAL_TAG
+            || tag.name == crate::web::WEB_TAG,
         _ => false,
     }
 }

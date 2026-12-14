@@ -179,6 +179,26 @@ fn map_component() -> NativeComponent {
     NativeComponent { name: MAP_TAG, schema, render }
 }
 
+/// A live web page on a slide, laid out by the engine itself as its poster or a card naming its
+/// address.
+fn web_component() -> NativeComponent {
+    fn schema() -> ComponentSchema {
+        let pictures = ["png", "jpg", "jpeg", "webp", "svg"].map(String::from).to_vec();
+        let fields = vec![
+            PropField::new("src", PropKind::Text, false),
+            PropField::new("run", PropKind::Text, true),
+            PropField::new("stop", PropKind::Text, true),
+            PropField::new("wait", PropKind::Number, true),
+            PropField::new("poster", PropKind::File(pictures), true),
+        ];
+        ComponentSchema::new(crate::web::WEB_TAG, fields, false)
+    }
+    fn render(_: &Props, _: &Ctx) -> Element {
+        Element::Empty
+    }
+    NativeComponent { name: crate::web::WEB_TAG, schema, render }
+}
+
 /// A terminal on a slide, laid out by the engine itself as its recording's last screen or a panel
 /// naming its command.
 fn terminal_component() -> NativeComponent {
@@ -303,7 +323,7 @@ pub(crate) fn button_colours(look: ButtonLook, theme: &Theme) -> (Color, Color) 
 
 pub fn builtin_registry() -> Registry {
     let mut registry = Registry::default();
-    let components = [boxed::Box_component(), Shape_component(), Icon_component(), Picture_component(), crate::chart::Chart_component(), video_component(), model_component(), map_component(), terminal_component(), button_component()];
+    let components = [boxed::Box_component(), Shape_component(), Icon_component(), Picture_component(), crate::chart::Chart_component(), video_component(), model_component(), map_component(), terminal_component(), web_component(), button_component()];
     for component in components {
         registry.add(component);
     }

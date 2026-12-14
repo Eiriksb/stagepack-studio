@@ -276,6 +276,7 @@ fn not_in_a_line(name: &str) -> Option<Option<String>> {
         MAP_TAG => MAP_IN_TEXT.to_string(),
         BUTTON_TAG => BUTTON_IN_TEXT.to_string(),
         crate::terminal_screen::TERMINAL_TAG => crate::TERMINAL_IN_TEXT.to_string(),
+        crate::web::WEB_TAG => crate::web::WEB_UNPLACED.to_string(),
         "Picture" | "Chart" => crate::slide::in_the_middle_of_a_line(name),
         _ => return None,
     };
@@ -460,6 +461,10 @@ impl Flow<'_, '_> {
         if tag.name == crate::terminal_screen::TERMINAL_TAG {
             self.notice(crate::TERMINAL_IN_TEXT.to_string());
             return Some(self.block_placeholder(crate::terminal_screen::TERMINAL_LABEL.to_string()));
+        }
+        if tag.name == crate::web::WEB_TAG {
+            self.notice(crate::web::WEB_UNPLACED.to_string());
+            return Some(self.block_placeholder(crate::web::WEB_LABEL.to_string()));
         }
         match self.render_tag(tag, (self.width, 0.0), false) {
             Some(element) => self.tag_element(tag, &element, align, false),

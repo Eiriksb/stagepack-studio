@@ -781,6 +781,7 @@ impl Deck {
                 let size = size.unwrap_or(DEFAULT_ICON_SIZE).min(MAX_SIZE);
                 (size, size)
             }
+            crate::web::WEB_TAG => (1280.0, 720.0),
             _ => OTHERWISE,
         }
     }
@@ -968,6 +969,19 @@ impl Deck {
         maps_of(self.specs(index))
     }
 
+    /// The plain sentence saying why the web page at `source` on slide `index` can't be shown,
+    /// if it has no `src` or one that's refused. It's among the slide's notices too.
+    pub fn web_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
+        if index >= self.slides.len() {
+            return None;
+        }
+        let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.web.clone()?;
+        if !on.src.is_empty() {
+            return None;
+        }
+        crate::web::src_problem(&self.notices_whole(index))
+    }
+
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be
     /// played, if it's a recording and it's been read and can't be, or it has no file. It's among
     /// the slide's notices too.
@@ -1023,6 +1037,21 @@ impl Deck {
         }
         let moment = self.ensure_laid_at(index, moment);
         terminals_of(&self.slides[index].laid_at(moment).specs)
+    }
+
+    /// The live web pages on slide `index` in its whole state: the place of each one's layer
+    /// among the slide's, and what it shows.
+    pub fn webs_at(&mut self, index: usize) -> Vec<(usize, crate::WebOn)> {
+        if index >= self.slides.len() {
+            return Vec::new();
+        }
+        webs_of(self.specs(index))
+    }
+
+    /// The live web pages of the whole deck: the slide, the place of the layer among the
+    /// slide's, and what it shows.
+    pub fn webs(&mut self) -> Vec<(usize, usize, crate::WebOn)> {
+        (0..self.slides.len()).flat_map(|slide| webs_of(self.specs(slide)).into_iter().map(move |(layer, on)| (slide, layer, on))).collect()
     }
 
     /// The 3D models on slide `index` in its whole state, among its layers as `specs` and
@@ -2038,6 +2067,11 @@ fn drawn_of<'a>(drawn: &'a Drawn, key: &LayerKey) -> Option<(&'a LayerKey, &'a A
     any
 }
 
+/// The live web pages among `specs`, each with the place of its layer.
+fn webs_of(specs: &[LayerSpec]) -> Vec<(usize, crate::WebOn)> {
+    specs.iter().enumerate().filter_map(|(layer, spec)| Some((layer, spec.web.clone()?))).collect()
+}
+
 /// The terminal recordings among `specs`.
 fn terminals_of(specs: &[LayerSpec]) -> Vec<TerminalLayer> {
     specs
@@ -2163,6 +2197,7 @@ mod tests {
             video: None,
             model: None,
             terminal: Some(terminal),
+            web: None,
             button: None,
             component: None,
             map: None,

@@ -16,10 +16,11 @@ use crate::text::{MAX_TEXT_SIZE, MIN_TEXT_SIZE};
 use crate::text_geometry::{DrawnInline, LayerText, RegionBox, line_boxes, turned_bounds};
 use crate::{
     Align, ComponentAsks, NativeContent, NativeElement, NativeParagraph, NativeRun, DisplayItem, Enter, Fonts, LayerSpec, LayoutDef, Moment, Notice, PictureCache, Rect, RegionDef, TalkComponents, TalkFiles, TextRun,
-    Transition, VideoOn, ModelOn, TerminalOn, ButtonAction, ButtonOn, ComponentOn, TableLook, layout_by_name, shape_text, talk_table_look, weight_for,
+    Transition, VideoOn, ModelOn, TerminalOn, WebOn, ButtonAction, ButtonOn, ComponentOn, TableLook, layout_by_name, shape_text, talk_table_look, weight_for,
 };
 use crate::maps::read_map_tag;
 use crate::builtins::{MAP_TAG, BUTTON_IN_NOTHING, BUTTON_ON_NOTHING, BUTTON_STEP_PAST, BUTTON_TAG, button_fault_notice, read_button_action, read_button_look};
+use crate::web::{WEB_TAG, poster_unread, read_web, web_still};
 use crate::terminal_screen::{LaidTerminal, TERMINAL_TAG, lay_out_terminal, read_terminal};
 
 /// How wide and high a slide is, in slide units.
@@ -429,7 +430,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
                             varies,
                             video: None,
                             model: None,
-                            terminal: None,
+                            terminal: None, web: None,
                             button: None,
                             component: None,
                             map: None,
@@ -445,7 +446,7 @@ pub(crate) fn layout_slide_placed(talk: &Talk, index: usize, env: &mut LayoutEnv
         let (drawing, varies) = noting_asks(env, |env| flow_region(blocks, region, rect.w, &theme, env, &mut notices, &slide.inline_elements));
         note_overflow(&mut notices, region.name, drawing.height, room_below(slide, layout, placing, region.name, rect, footer_top));
         let (items, native) = (drawing.items, drawing.native);
-        layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, button: None, component: None, map: None, id: None });
+        layers.push(LayerSpec { source: Some(source), rect, rotate, items: items.into(), click, enter: timing.enter, native, is_title, varies, video: None, model: None, terminal: None, web: None, button: None, component: None, map: None, id: None });
         texts.push(LayerText { region: Some((region.name, rect)), ..drawing.text });
     }
     // Back tags go after the background, before the regions, in the order written.
@@ -551,7 +552,7 @@ pub(crate) fn footer_layer(talk: &Talk, index: usize, theme: &Theme, fonts: &mut
         varies: false,
         video: None,
         model: None,
-        terminal: None,
+        terminal: None, web: None,
         button: None,
         component: None,
         map: None,
@@ -656,6 +657,9 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
             notices.push(notice);
         }
     }
+    if tag.name == WEB_TAG {
+        return (web_layer(tag, &place, theme, env, notices), LayerText::default());
+    }
     if tag.name == TERMINAL_TAG {
         return (terminal_layer(tag, &place, placing.is_some(), theme, env, notices), LayerText::default());
     }
@@ -710,7 +714,7 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
         varies: false,
         video,
         model,
-        terminal: None,
+        terminal: None, web: None,
         button,
         component,
         map,
@@ -718,6 +722,49 @@ fn positioned_layer(tag: &Tag, placing: Option<&Placing>, theme: &Theme, env: &m
     };
     (layer, drawing.text)
 }
+
+/// The layer of a live web page placed at `place`: its poster or its card, drawn the size of its
+/// box, which the page is shown over in the show. It has nothing of its own for export, which
+/// takes it as its picture.
+fn web_layer(tag: &Tag, place: &TagPlace, theme: &Theme, env: &mut LayoutEnv, notices: &mut Vec<Notice>) -> LayerSpec {
+    let read = read_web(tag);
+    for said in read.said {
+        add_notice(notices, said);
+    }
+    let (w, h) = crate::elements::box_size((place.w, place.h), Some(WEB_ROOM));
+    let rect = Rect { x: place.x.unwrap_or(0.0), y: place.y.unwrap_or(0.0), w, h };
+    let rotate = place.rotate.unwrap_or(0.0);
+    let picture = read.poster.as_deref().and_then(|poster| {
+        let picture = env.pictures.get(poster, env.files);
+        if picture.is_none() {
+            add_notice(notices, poster_unread(poster));
+        }
+        picture.map(|picture| (picture, poster))
+    });
+    let items = web_still(picture, &read.written, (w, h), theme, env.fonts);
+    LayerSpec {
+        source: Some(tag.range.clone()),
+        rect,
+        rotate,
+        items: items.into(),
+        click: place.click,
+        enter: place.enter,
+        native: Vec::new(),
+        is_title: false,
+        varies: false,
+        video: None,
+        model: None,
+        terminal: None,
+        web: Some(WebOn { src: read.src, run: read.run, stop: read.stop, wait_secs: read.wait_secs, poster: read.poster, rect, rotate }),
+        button: None,
+        component: None,
+        map: None,
+        id: place.id.clone(),
+    }
+}
+
+/// The size a web page's box is when its tag gives neither side.
+const WEB_ROOM: (f32, f32) = (1280.0, 720.0);
 
 /// The layer of a terminal recording placed at `place`: its last screen, which it plays over
 /// when asked. It's drawn by the engine alone, so it has nothing of its own for export, which
@@ -743,6 +790,7 @@ fn terminal_layer(tag: &Tag, place: &TagPlace, placing: bool, theme: &Theme, env
         video: None,
         model: None,
         terminal: Some(TerminalOn { src: written.src, run: written.run, cols: written.cols, rows: written.rows, rect, rotate, stops, pending }),
+        web: None,
         button: None,
         component: None,
         map: None,
@@ -836,7 +884,7 @@ fn tag_layer(tag: &Tag, notices: &mut Vec<Notice>) -> TagLayer {
 /// its stroke, whatever its fill.
 fn is_solid(tag: &Tag, theme: &Theme) -> bool {
     match tag.name.as_str() {
-        "Picture" | VIDEO_TAG | MODEL_TAG | MAP_TAG => true,
+        "Picture" | VIDEO_TAG | MODEL_TAG | MAP_TAG | WEB_TAG => true,
         "Shape" if matches!(tag.attr("kind"), Some("line" | "arrow")) => false,
         "Box" | "Shape" => tag.attr("fill-to").is_none() && tag.attr("fill").and_then(|fill| resolve_colour(fill, theme)).is_some_and(|fill| fill.a == 255),
         _ => false,
@@ -1111,7 +1159,7 @@ pub(crate) fn empty_region_layer(region: &EmptyRegion, theme: &Theme, fonts: &mu
         varies: false,
         video: None,
         model: None,
-        terminal: None,
+        terminal: None, web: None,
         button: None,
         component: None,
         map: None,
@@ -1134,7 +1182,7 @@ fn error_layer(slide: &Slide, message: &str, theme: &Theme, fonts: &mut Fonts) -
         varies: false,
         video: None,
         model: None,
-        terminal: None,
+        terminal: None, web: None,
         button: None,
         component: None,
         map: None,
@@ -1232,7 +1280,7 @@ fn background(theme: &Theme) -> LayerSpec {
         varies: false,
         video: None,
         model: None,
-        terminal: None,
+        terminal: None, web: None,
         button: None,
         component: None,
         map: None,

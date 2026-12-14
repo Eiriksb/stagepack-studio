@@ -502,7 +502,7 @@ mod tests {
             varies: false,
             video: None,
             model: None,
-            terminal: None,
+            terminal: None, web: None,
             button: None,
             component: None,
             map: None,
