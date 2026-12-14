@@ -311,6 +311,20 @@ Look here.
 <Terminal run="bash" src="assets/run.cast" cols="100" rows="30" x="460" y="300" w="1000" h="560" />
 ```
 
+### Web pages
+
+`<Web>` shows a web page live in the show, over its box. Give it a `src`, which must be an `http` or `https` address on the owner's own computer: the host `localhost`, `127.0.0.1` or `[::1]`, with any port, path, query or fragment and no `user@`. Anything else is refused, and `check` says so. It must be placed on the slide, with `x`, `y`, `w` and `h`. Everywhere but the show it is its still: the `poster` picture if you give one, or a card that says *Web page* above the address. The exports (PDF, PowerPoint) draw the still, and Slidev gets a live `iframe` for an address it may show.
+
+- `run="…"` is a command that starts what serves the page, such as `make up`. It is written and checked as a live terminal's `run` is: spaces set its words apart, double quotes group them, and no shell is added. `stop="…"` is a command that stops it when the show ends. This tool never runs either. The owner is asked once at the start of the show, with the exact commands shown, and asked again if one changes. Always give a `poster` beside a `run`, a picture of the page, which shows until the page answers and in the PDF and PowerPoint exports; `check` says when there is none.
+- `wait="N"` is how many seconds to wait for the page to answer, from 1 to 600. It is 90 if left out.
+- A page that doesn't answer in time shows *The page at {src} didn't answer within {n} seconds.* in its box, and the show goes on.
+
+```markdown
+# A live page
+
+<Web src="http://localhost:3000/" run="make up" stop="make down" wait="60" poster="assets/photo.png" x="460" y="300" w="1000" h="560" />
+```
+
 ### Buttons
 
 `<Button>` is a button the owner presses in the show. Give it a `label` and exactly one action. A button with none shows *This button has no action.*, and one with more than one shows *This button has more than one action: run, do or step.* Pressing it does nothing then. `look` is `primary` (the default), `secondary` or `quiet`. Any placed tag can take an `id`, which is how a button names it; no two things on a slide may share one. A button whose `in` or `on` names an `id` that two things share acts on neither, and shows *Two things on this slide have the id "…".* A button is pressed with a left click only. It looks pressed while the pointer is down on it, and acts when the pointer is let go over it. A click on a button never advances the show, and the keys still do.
@@ -410,7 +424,7 @@ The rating is <Icon name="star" /> out of five.
 - Done <Icon name="idea" />
 ```
 
-It is drawn on the line, at the size of the text. Keep its attributes literal (`kind="ok"`, not a computed value) so the owner can still type in the sentence. Other tags in a sentence show their words as plain text with a notice, which `check` reports: an interactive component, `Video`, `Model`, `Map`, `Button`, `Terminal`, `Region` and `Notes` all go on a line of their own. A tag can't go inside another tag's words in a sentence, nor in a table cell. A talk's own component may ask whether it sits in a sentence with `ctx.inline()`, and for the text's size with `ctx.text_size()`.
+It is drawn on the line, at the size of the text. Keep its attributes literal (`kind="ok"`, not a computed value) so the owner can still type in the sentence. Other tags in a sentence show their words as plain text with a notice, which `check` reports: an interactive component, `Video`, `Model`, `Map`, `Button`, `Terminal`, `Web`, `Region` and `Notes` all go on a line of their own. A tag can't go inside another tag's words in a sentence, nor in a table cell. A talk's own component may ask whether it sits in a sentence with `ctx.inline()`, and for the text's size with `ctx.text_size()`.
 
 ## Pictures, videos and the files they use
 

@@ -597,6 +597,17 @@ fn exports_show_a_live_terminal_as_its_still() {
     }
 }
 
+#[test]
+fn exporting_a_web_page_says_it_is_a_picture() {
+    let web = "<Web src=\"http://127.0.0.1:8765/\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n";
+    for kind in [ExportKind::PowerPoint, ExportKind::Pdf] {
+        let (_dir, out) = target(&format!("talk.{}", kind.extension()));
+        let notices = run_export(input(&format!("# One\n\nWords.\n\n---\n\n# Two\n\n{web}")), kind, &out).unwrap();
+        let said: Vec<&String> = notices.iter().filter(|notice| notice.contains("web page")).collect();
+        assert_eq!(said, ["Slide 2's web page is a picture here; it's live only in the show."], "{kind:?}: {notices:?}");
+    }
+}
+
 // Maps, which PowerPoint and PDF get as the still of their starting view.
 
 /// A made-up square at 0, 0, as GeoJSON.

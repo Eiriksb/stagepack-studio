@@ -155,7 +155,7 @@ fn describe_without_a_talk_lists_every_built_in() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let tags = json["tags"].as_array().unwrap();
-    for tag in ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Terminal", "Chart"] {
+    for tag in ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Terminal", "Web", "Chart"] {
         let found = tags.iter().find(|entry| entry["tag"] == tag).unwrap_or_else(|| panic!("no {tag}"));
         assert_eq!(found["built_in"], true);
     }
@@ -860,7 +860,7 @@ fn describe_lists_map_among_the_built_ins() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let tags = json["tags"].as_array().unwrap();
     let order: Vec<&str> = tags.iter().filter(|entry| entry["built_in"] == true).map(|entry| entry["tag"].as_str().unwrap()).collect();
-    assert_eq!(order, ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Map", "Terminal", "Chart", "Button"]);
+    assert_eq!(order, ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Map", "Terminal", "Web", "Chart", "Button"]);
     let map = tags.iter().find(|entry| entry["tag"] == "Map").expect("Map is listed");
     assert_eq!(map["takes_content"], false);
     let settings = map["settings"].as_array().unwrap();
@@ -1098,4 +1098,60 @@ fn a_box_colour_that_names_none_is_a_problem() {
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
     let printed = text(&output.stdout);
     assert!(printed.contains("Slide 1: \"nope\" isn't a colour or one of the talk's colour names.\n"), "{printed}");
+}
+
+#[test]
+fn describe_lists_web_with_its_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(&["describe", "--json"], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let web = json["tags"].as_array().unwrap().iter().find(|entry| entry["tag"] == "Web").expect("Web is listed");
+    assert_eq!(web["built_in"], true);
+    assert_eq!(web["takes_content"], false);
+    let settings = web["settings"].as_array().unwrap();
+    let setting = |name: &str| settings.iter().find(|item| item["name"] == name).unwrap_or_else(|| panic!("no {name}")).clone();
+    assert_eq!(setting("src")["needed"], true);
+    for name in ["run", "stop", "wait", "poster"] {
+        assert_eq!(setting(name)["needed"], false, "{name}");
+    }
+    assert!(setting("stop")["meaning"].as_str().unwrap().contains("asked first"));
+    for name in ["src", "run", "stop", "wait", "poster"] {
+        assert!(setting(name)["meaning"].as_str().is_some_and(|said| said.len() > 10), "{name}");
+    }
+}
+
+#[test]
+fn check_reports_a_web_without_a_poster_and_a_bad_src() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = picture_talk(
+        dir.path(),
+        "<Web src=\"http://127.0.0.1:8765/\" run=\"make up\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n\n<Web src=\"https://example.org/\" x=\"1000\" y=\"100\" w=\"640\" h=\"360\" />\n\n<Web x=\"100\" y=\"600\" w=\"640\" h=\"360\" />\n",
+    );
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1));
+    let said = text(&output.stdout);
+    assert!(said.contains("A <Web> with a run needs a poster: it shows until the page answers, and in exports."), "{said}");
+    assert!(said.contains("A web page's src must be an http or https address on this computer (localhost, 127.0.0.1 or [::1]), not https://example.org/."), "{said}");
+    assert!(said.contains("A <Web> has no src, so it shows nothing."), "{said}");
+    // A good one is no problem.
+    std::fs::write(talk.join("slides.md"), "# Hi\n\n<Web src=\"http://localhost:3000/\" x=\"100\" y=\"400\" w=\"640\" h=\"360\" />\n").unwrap();
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+#[test]
+fn picture_of_a_web_slide_draws_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = picture_talk(dir.path(), "<Web src=\"http://127.0.0.1:8765/\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n");
+    let out = dir.path().join("out.png");
+    let output = run(&["picture", talk.to_str().unwrap(), "1", "--out", out.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stderr), text(&output.stdout));
+    let png = std::fs::read(&out).unwrap();
+    let image = image::load_from_memory(&png).unwrap().to_rgb8();
+    // The slide is white, and the card is not: its box is not left blank.
+    let marked = image.pixels().filter(|pixel| pixel.0 != [255, 255, 255]).count();
+    assert!(marked > 1000, "{marked} pixels differ from the slide's white");
+    let first = image.get_pixel(0, 0).0;
+    assert!(image.pixels().any(|pixel| pixel.0 != first));
 }

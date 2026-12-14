@@ -16,7 +16,7 @@ mod wasm;
 
 use addon_abi::{decode, encode, Bundle, ARGS, ERROR, OP, REPORT};
 
-pub use export::{export, is_baked, is_code_name, Baked, ExportArgs};
+pub use export::{export, is_baked, is_baked_tag, is_code_name, Baked, ExportArgs};
 pub use import::{import, ImportArgs};
 
 /// The add-on's name, which the app knows it by.

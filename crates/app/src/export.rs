@@ -104,6 +104,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let (recordings, live) = terminals_on(&mut deck, &every);
             notices.extend(terminals_as_screens(recordings));
             notices.extend(live_terminals_as_stills(live));
+            notices.extend(webs_as_pictures(webs_on(&mut deck, &every)));
             Ok((bytes, notices))
         }
         ExportKind::Pdf => {
@@ -114,6 +115,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             let maps = maps_on(&mut deck, &shown);
             let flat_maps = deck.maps_drawn_flat(&shown);
             let (terminals, live) = terminals_on(&mut deck, &shown);
+            let webs = webs_on(&mut deck, &shown);
             let mut notices: Vec<String> = shown
                 .into_iter()
                 .flat_map(|index| {
@@ -128,6 +130,7 @@ fn make(input: ExportInput, kind: ExportKind) -> Result<(Vec<u8>, Vec<String>), 
             notices.extend(maps_as_pictures(maps));
             notices.extend(terminals_as_screens(terminals));
             notices.extend(live_terminals_as_stills(live));
+            notices.extend(webs_as_pictures(webs));
             Ok((bytes, notices))
         }
     }
@@ -275,6 +278,17 @@ fn live_terminals_as_stills(live: usize) -> Option<String> {
         1 => Some("1 live terminal is shown as its recording or a still.".to_string()),
         live => Some(format!("{live} live terminals are shown as their recording or a still.")),
     }
+}
+
+/// The slides among `slides` of `deck`'s talk that have a web page on them, which is its still
+/// in an export.
+fn webs_on(deck: &mut Deck, slides: &[usize]) -> Vec<usize> {
+    slides.iter().copied().filter(|&index| !deck.webs_at(index).is_empty()).collect()
+}
+
+/// What an export says of each of `slides` that has a web page: it's a picture there.
+fn webs_as_pictures(slides: Vec<usize>) -> Vec<String> {
+    slides.into_iter().map(|index| format!("Slide {}'s web page is a picture here; it's live only in the show.", index + 1)).collect()
 }
 
 /// A file name, without an extension, to suggest for a talk called `name`. The name comes from

@@ -91,7 +91,7 @@ fn problem_line(problem: &Diagnostic) -> String {
 }
 
 /// What's wrong with slide `index` (from 0), in the order the window tells it: its parse error,
-/// what laying it out says of it (its parse error is the first), then what's wrong with each video, model, map, terminal and button on it,
+/// what laying it out says of it (its parse error is the first), then what's wrong with each video, model, map, terminal, button and web page on it,
 /// a map's background that isn't packed after what's wrong with the map, then each colour written that names none.
 /// Nothing is built. A slide that can't be laid out gives one sentence saying so.
 pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
@@ -110,6 +110,7 @@ pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
                 "Model" => deck.model_problem(index, &range),
                 "Map" => deck.map_problem(index, &range),
                 "Button" => deck.button_problem(index, &range),
+                "Web" => deck.web_problem(index, &range),
                 _ => deck.terminal_problem(index, &range),
             };
             problems.extend(problem);
@@ -136,11 +137,11 @@ pub fn slide_problems(talk: &mut OpenTalk, index: usize) -> Vec<String> {
     found.unwrap_or_else(|_| vec![COULDNT_LAY_OUT.to_string()])
 }
 
-/// The `<Video>`, `<Model>`, `<Map>`, `<Terminal>` and `<Button>` tags among `blocks`, at any depth, with where each is.
+/// The `<Video>`, `<Model>`, `<Map>`, `<Terminal>`, `<Button>` and `<Web>` tags among `blocks`, at any depth, with where each is.
 fn tags_on(blocks: &[Block], found: &mut Vec<(String, std::ops::Range<usize>)>) {
     for block in blocks {
         if let Block::Tag(tag) = block {
-            if matches!(tag.name.as_str(), "Video" | "Model" | "Map" | "Terminal" | "Button") {
+            if matches!(tag.name.as_str(), "Video" | "Model" | "Map" | "Terminal" | "Button" | "Web") {
                 found.push((tag.name.clone(), tag.range.clone()));
             }
             tags_on(&tag.children, found);

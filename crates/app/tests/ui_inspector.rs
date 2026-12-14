@@ -602,6 +602,17 @@ fn a_chart_shows_plain_labels(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_web_inspector_shows_its_fields(cx: &mut TestAppContext) {
+    let source = "# T\n\n<Web src=\"http://127.0.0.1:8765/\" run=\"make up\" wait=\"30\" x=\"100\" y=\"300\" w=\"800\" h=\"500\" />\n";
+    let typing = open(cx, source);
+    select(&typing, cx, "<Web");
+    assert_eq!(labels(&typing, cx), ["Address", "Starts it with", "Stops it with", "Wait (seconds)", "Still picture", "Left", "Top", "Width", "Height", "Turn"]);
+    assert_eq!(shown(&typing, cx, "src").as_deref(), Some("http://127.0.0.1:8765/"));
+    assert_eq!(shown(&typing, cx, "run").as_deref(), Some("make up"));
+    assert_eq!(shown(&typing, cx, "wait").as_deref(), Some("30"));
+}
+
+#[gpui_kit::test]
 fn the_same_value_makes_no_undo_step(cx: &mut TestAppContext) {
     let typing = open(cx, SHOWCASE);
     go_to(&typing, cx, THINGS);

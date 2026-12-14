@@ -63,7 +63,7 @@ pub struct Description {
 }
 
 /// The order the built-ins are listed in.
-const BUILT_IN_ORDER: [&str; 10] = ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Map", "Terminal", "Chart", "Button"];
+const BUILT_IN_ORDER: [&str; 11] = ["Shape", "Box", "Icon", "Picture", "Video", "Model", "Map", "Terminal", "Web", "Chart", "Button"];
 
 fn setting(name: &str, meaning: &str, values: Option<&[&str]>) -> SettingInfo {
     SettingInfo { name: name.to_string(), meaning: meaning.to_string(), values: values.map(|all| all.iter().map(ToString::to_string).collect()) }

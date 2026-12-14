@@ -56,12 +56,18 @@ pub fn is_baked(name: &str) -> bool {
     !DRAWN_BY_SLIDEV.contains(&name)
 }
 
+/// Whether the app draws `tag` for an export: as [`is_baked`] says, except for a web page with
+/// an address it may show, which the add-on writes as an `iframe`.
+fn is_baked_tag(tag: &Tag) -> bool {
+    is_baked(&tag.name) && !(tag.name == slides_engine::WEB_TAG && slides_engine::web_address_ok(tag.attr("src").map(str::trim).unwrap_or_default()))
+}
+
 /// The tags of `blocks` drawn here, at any depth, in the order they're written.
 fn baked_tags<'a>(blocks: &'a [Block], found: &mut Vec<&'a Tag>) {
     for block in blocks {
         match block {
             Block::Tag(tag) => {
-                if is_baked(&tag.name) {
+                if is_baked_tag(tag) {
                     found.push(tag);
                 }
                 baked_tags(&tag.children, found);

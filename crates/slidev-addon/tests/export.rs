@@ -717,3 +717,33 @@ fn a_regions_text_size_is_said_to_be_left_out() {
     let (_, report) = export_with("---\nregion.body: size=30\n---\n\n# One\n\nWords.\n", Vec::new());
     assert_eq!(report.notices, vec![notice(1, NoticeKind::Approximation, "The body region's text size isn't carried into Slidev, which shows its text at its own size.")]);
 }
+
+#[test]
+fn slidev_writes_an_iframe_for_a_local_page() {
+    let source = "# Page\n\n<Web src=\"http://127.0.0.1:8765/\" x=\"100\" y=\"200\" w=\"960\" h=\"540\" />\n\n<Icon name=\"star\" />\n";
+    // The page is no baked part, so the icon after it is the first.
+    let files = vec![index(&[baked(1, 0, "Icon", (100.0, 800.0, 64.0, 64.0), &[], false)]), file("baked/1/0.png", PNG)];
+    let (bundle, report) = export_with(source, files);
+    let markdown = slides_md(&bundle);
+    assert!(
+        markdown.contains("<iframe style=\"position:absolute;left:100px;top:200px;width:960px;height:540px;border:0\" src=\"http://127.0.0.1:8765/\"></iframe>"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("stagepack-baked/1-0.png"), "{markdown}");
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+}
+
+#[test]
+fn slidev_bakes_a_refused_page() {
+    let source = "# Page\n\n<Web src=\"https://example.org/\" x=\"100\" y=\"200\" w=\"960\" h=\"540\" />\n\n<Web x=\"100\" y=\"800\" w=\"96\" h=\"54\" />\n";
+    let files = vec![
+        index(&[baked(1, 0, "Web", (100.0, 200.0, 960.0, 540.0), &[], false), baked(1, 1, "Web", (100.0, 800.0, 96.0, 54.0), &[], false)]),
+        file("baked/1/0.png", PNG),
+        file("baked/1/1.png", PNG),
+    ];
+    let (bundle, report) = export_with(source, files);
+    let markdown = slides_md(&bundle);
+    assert!(!markdown.contains("<iframe"), "{markdown}");
+    assert!(markdown.contains("stagepack-baked/1-0.png") && markdown.contains("stagepack-baked/1-1.png"), "{markdown}");
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+}

@@ -40,6 +40,8 @@ const LANG: &str = "en-US";
 const TERMINAL_ALT: &str = "Terminal recording";
 /// What a picture of a terminal that names a command and no recording is described as.
 const LIVE_TERMINAL_ALT: &str = "Live terminal";
+/// What a picture of a web page is described as, before its address, for screen readers.
+const WEB_ALT: &str = "Web page";
 /// The longest edge a terminal recording's picture is drawn at, and the most pixels it's drawn
 /// at for each slide unit.
 const TERMINAL_EDGE: f32 = 3840.0;
@@ -188,18 +190,24 @@ impl SlideEnv<'_> {
     }
 }
 
-/// The layers of slide `index` that are terminal recordings, each drawn as the picture
+/// The layers of slide `index` that are terminal recordings or web pages, each drawn as the picture
 /// PowerPoint gets of it, by the place of its layer: its last screen, or its panel. It's drawn
 /// as it stands, the layer turning it as it turns anything else.
 fn terminal_pictures(deck: &mut Deck, index: usize) -> Vec<(usize, NativeElement)> {
     let (specs, fonts, _) = deck.specs_fonts_and_files(index);
     let mut pictures = Vec::new();
-    for (at, spec) in specs.iter().enumerate().filter(|(_, spec)| spec.terminal.is_some()) {
+    for (at, spec) in specs.iter().enumerate().filter(|(_, spec)| spec.terminal.is_some() || spec.web.is_some()) {
         let rect = Rect { x: 0.0, y: 0.0, ..spec.rect };
         let standing = LayerSpec { rect, rotate: 0.0, ..spec.clone() };
         let scale = (TERMINAL_EDGE / rect.w.max(rect.h).max(1.0)).min(TERMINAL_SCALE);
         let pixmap = render_layer(&standing, scale, fonts).pixmap;
-        pictures.push((at, NativeElement { rect, content: NativeContent::Picture { src: None, alt: if spec.terminal.as_ref().is_some_and(|on| on.src.is_empty()) { LIVE_TERMINAL_ALT } else { TERMINAL_ALT }.to_string(), pixmap } }));
+        let alt = match (&spec.web, &spec.terminal) {
+            (Some(web), _) if web.src.is_empty() => WEB_ALT.to_string(),
+            (Some(web), _) => format!("{WEB_ALT}: {}", web.src),
+            (None, Some(on)) if on.src.is_empty() => LIVE_TERMINAL_ALT.to_string(),
+            _ => TERMINAL_ALT.to_string(),
+        };
+        pictures.push((at, NativeElement { rect, content: NativeContent::Picture { src: None, alt, pixmap } }));
     }
     pictures
 }

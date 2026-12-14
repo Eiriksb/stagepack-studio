@@ -519,6 +519,14 @@ fn a_terminal_recording_is_a_picture_of_its_last_screen() {
 }
 
 #[test]
+fn a_web_page_is_a_picture_in_powerpoint() {
+    let out = export("# One\n\n<Web src=\"http://127.0.0.1:8765/\" x=\"100\" y=\"200\" w=\"960\" h=\"540\" />\n");
+    let slide = part(&out.bytes, "ppt/slides/slide1.xml");
+    assert_eq!(slide.matches("<p:pic>").count(), 1, "{slide}");
+    assert!(slide.contains(r#"descr="Web page: http://127.0.0.1:8765/""#), "{slide}");
+}
+
+#[test]
 fn a_linked_word_in_a_pictured_title_draws_nothing() {
     let out = export("# See [the spec](https://example.org) <Box>new</Box>\n\nBody words.\n");
     let xml = part(&out.bytes, "ppt/slides/slide1.xml");

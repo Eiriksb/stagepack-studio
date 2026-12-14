@@ -61,6 +61,49 @@ pub fn is_baked(name: &str) -> bool {
     !DRAWN_HERE.contains(&name)
 }
 
+/// Whether `src` is an address a web page may show: `http` or `https`, on this computer, as the
+/// host `localhost`, `127.0.0.1` or `[::1]`, with any port, path, query or fragment and no user
+/// info. The engine's check, word for word: this module can't use the engine.
+pub fn web_address_ok(src: &str) -> bool {
+    if src.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return false;
+    }
+    let Some((scheme, rest)) = src.split_once("://") else { return false };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(close) => (&authority[..=close], &authority[close + 1..]),
+            None => return false,
+        }
+    } else {
+        match authority.find(':') {
+            Some(colon) => (&authority[..colon], &authority[colon..]),
+            None => (authority, ""),
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    if !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+    match port.strip_prefix(':') {
+        None => port.is_empty(),
+        Some(digits) => digits.is_empty() || (digits.len() <= 5 && digits.chars().all(|c| c.is_ascii_digit()) && digits.parse::<u32>().is_ok_and(|n| n <= 65535)),
+    }
+}
+
+/// Whether the app draws `tag` as a picture for an export: as [`is_baked`] says, except for a
+/// web page with an address it may show, which is Slidev's own `iframe`.
+pub fn is_baked_tag(tag: &Tag) -> bool {
+    is_baked(&tag.name) && !(tag.name == "Web" && web_address_ok(tag.attr("src").map(str::trim).unwrap_or_default()))
+}
+
 // As the engine holds them, so that a talk is placed where it's drawn.
 const MIN_POSITION: f32 = -3840.0;
 const MAX_POSITION: f32 = 7680.0;
@@ -69,6 +112,8 @@ const MAX_ROTATION: f32 = 360.0;
 const MAX_CLICK: u32 = 999;
 /// The space a box with a fill or an outline keeps around what's in it.
 const DEFAULT_BOX_PADDING: f32 = 24.0;
+/// The size of a web page's box that gives none.
+const WEB_SIZE: (f32, f32) = (1280.0, 720.0);
 /// The size of a shape that gives none.
 const DEFAULT_SHAPE: (f32, f32) = (400.0, 200.0);
 /// The most notices a report holds.
@@ -605,7 +650,7 @@ fn number_baked(blocks: &[Block], numbers: &mut BTreeMap<usize, usize>) {
     for block in blocks {
         match block {
             Block::Tag(tag) => {
-                if is_baked(&tag.name) {
+                if is_baked_tag(tag) {
                     let n = numbers.len();
                     numbers.insert(tag.range.start, n);
                 }
@@ -1310,6 +1355,8 @@ impl<'a> Exporter<'a> {
                 format!("{}\n", open("img", &css, &format!(" src=\"{}\" alt=\"{alt}\"{attrs}", escape::attribute(&url))))
             }
             "Video" => self.video(tag, css, &attrs, timing_css),
+            "Web" if is_baked_tag(tag) => self.baked(tag, &attrs, timing_css),
+            "Web" => self.web(tag, css, &attrs, timing_css),
             _ => self.baked(tag, &attrs, timing_css),
         }
     }
@@ -1359,6 +1406,21 @@ impl<'a> Exporter<'a> {
         }
         css.extend(timing_css);
         format!("{}</video>\n", open("video", &css, &format!("{extra}{attrs}")))
+    }
+
+    /// A web page with an address it may show: Slidev's own `iframe`, live in its slides.
+    fn web(&mut self, tag: &Tag, mut css: Vec<String>, attrs: &str, timing_css: Option<String>) -> String {
+        let src = tag.attr("src").map(str::trim).unwrap_or_default();
+        // The size the engine gives a box that names none.
+        if !css.iter().any(|rule| rule.starts_with("width:")) {
+            css.push(format!("width:{}px", px(WEB_SIZE.0)));
+        }
+        if !css.iter().any(|rule| rule.starts_with("height:")) {
+            css.push(format!("height:{}px", px(WEB_SIZE.1)));
+        }
+        css.push("border:0".into());
+        css.extend(timing_css);
+        format!("{}</iframe>\n", open("iframe", &css, &format!(" src=\"{}\"{attrs}", escape::attribute(src))))
     }
 
     fn baked(&mut self, tag: &Tag, attrs: &str, timing_css: Option<String>) -> String {
