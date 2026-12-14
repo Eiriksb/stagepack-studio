@@ -98,6 +98,154 @@ pub fn ask_to_run(
     question: RunQuestion,
     answer: impl Fn(RunAnswer, &mut Window, &mut App) + 'static,
 ) -> bool {
+    let typed = question.typed.as_ref().is_some();
+    let ask = Ask {
+        title: if typed { TYPE_TITLE } else { RUN_TITLE },
+        label: if typed { TYPE_TITLE } else { RUN_QUESTION },
+        question: Some(RUN_QUESTION),
+        head: (!typed).then(|| head_lines(&question)),
+        typed: question.typed.clone(),
+        words: word_lines(&question).into_iter().map(Shown::Word).collect(),
+        typed_folder: question.typed.as_ref().and(question.folder.clone()),
+        can_always: question.folder.is_some(),
+    };
+    open_ask(window, cx, ask, answer)
+}
+
+/// The title of the one question a show with live web pages asks.
+pub const WEB_TITLE: &str = "This talk starts web pages";
+/// Under a command in the web question, each thing to know about it has this id with its number.
+pub const RUN_NOTE_ID: &str = "run-note";
+
+/// One command the web question asks about: as the run question has it, the words as they will
+/// run (the program as the file that runs), and what to know about its program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebCommand {
+    /// Whether it's a `stop` (`Stops with …`) rather than a `run` (`Runs …`).
+    pub stops: bool,
+    pub words: Vec<String>,
+    pub program_in_talk: bool,
+    pub program_by_path: bool,
+}
+
+impl WebCommand {
+    /// Its line in the question: `Runs {shown words}` or `Stops with {shown words}`.
+    pub fn line(&self) -> String {
+        let shown = shown_command(&self.words);
+        if self.stops { format!("Stops with {shown}") } else { format!("Runs {shown}") }
+    }
+
+    /// What to know about it, under its line.
+    fn notes(&self) -> Vec<SharedString> {
+        let mut notes = Vec::new();
+        if self.program_in_talk {
+            notes.push(RUN_PROGRAM_IN_TALK.into());
+        } else if self.program_by_path {
+            notes.push(RUN_PROGRAM_BY_PATH.into());
+        }
+        if self.words.iter().any(|word| !word.is_ascii()) {
+            notes.push(RUN_NOT_ASCII.into());
+        }
+        notes
+    }
+}
+
+/// What a show asks about its web pages, once: each command, and the folder they run in (none for
+/// a packed or untitled talk, which runs them in a new empty folder and can't offer *Always*).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebQuestion {
+    pub commands: Vec<WebCommand>,
+    pub folder: Option<PathBuf>,
+}
+
+impl WebQuestion {
+    /// Whether *Always for this folder* is offered.
+    pub fn can_always(&self) -> bool {
+        self.folder.is_some()
+    }
+
+    /// The lines of the question, one per command.
+    pub fn lines(&self) -> Vec<String> {
+        self.commands.iter().map(WebCommand::line).collect()
+    }
+}
+
+/// The words of a command as one line of [`WebQuestion`] shows them: a plain word as it is, and
+/// any other quoted, with whatever can't be told by eye written out, as the run question does.
+pub fn shown_command(words: &[String]) -> String {
+    let plain = |word: &String| !word.is_empty() && word.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\');
+    words.iter().map(|word| if plain(word) { word.clone() } else { visible(word) }).collect::<Vec<_>>().join(" ")
+}
+
+/// Asks `question` in `window` as [`ask_to_run`] asks: the same buttons, ids and default (*Don't
+/// run*, also what Escape and Enter choose), where they run and the warning above, and the
+/// commands, each with what to know about it, in a box that scrolls with its bar always drawn.
+/// Tells `answer` what was chosen, once. While another dialog is showing nothing is asked,
+/// `answer` hears nothing, and this says `false`.
+pub fn ask_web_to_run(window: &mut Window, cx: &mut App, question: WebQuestion, answer: impl FnOnce(RunAnswer, &mut Window, &mut App) + 'static) -> bool {
+    let mut words = Vec::new();
+    let mut long = false;
+    for command in &question.commands {
+        let shown: Vec<SharedString> = command.words.iter().map(|word| SharedString::from(visible(word))).collect();
+        long |= is_long(&shown);
+        words.push(Shown::Word(command.line().into()));
+        words.extend(command.notes().into_iter().map(Shown::Note));
+    }
+    let characters: usize = question.commands.iter().map(|command| command.line().chars().count()).sum();
+    long |= words.len() > WORDS_THAT_FIT || characters > CHARACTERS_THAT_FIT;
+    let mut head: Vec<SharedString> = vec!["in".into()];
+    head.push(match &question.folder {
+        Some(folder) => visible(&folder.display().to_string()).into(),
+        None => RUN_IN_NEW_FOLDER.into(),
+    });
+    if long {
+        head.push(RUN_LONG.into());
+    }
+    head.push(RUN_WARNING.into());
+    let ask = Ask {
+        title: WEB_TITLE,
+        label: WEB_TITLE,
+        question: None,
+        head: Some(head),
+        typed: None,
+        words,
+        typed_folder: None,
+        can_always: question.can_always(),
+    };
+    let answer = std::cell::RefCell::new(Some(answer));
+    open_ask(window, cx, ask, move |chosen, window, cx| {
+        if let Some(answer) = answer.borrow_mut().take() {
+            answer(chosen, window, cx);
+        }
+    })
+}
+
+/// One line in the box that scrolls.
+#[derive(Clone)]
+enum Shown {
+    /// A word of a command, or a whole command: [`RUN_LINE_ID`], in the mono font.
+    Word(SharedString),
+    /// What to know about the command above: [`RUN_NOTE_ID`].
+    Note(SharedString),
+}
+
+/// What a question shows.
+struct Ask {
+    title: &'static str,
+    /// What the question says it is, to a screen reader.
+    label: &'static str,
+    /// The line at the top of the head, if there is one.
+    question: Option<&'static str>,
+    /// The head, which doesn't scroll: none when a text to type is asked about.
+    head: Option<Vec<SharedString>>,
+    typed: Option<String>,
+    words: Vec<Shown>,
+    typed_folder: Option<PathBuf>,
+    can_always: bool,
+}
+
+/// Opens the dialog that asks for the yes, and tells `answer` what was chosen, once.
+fn open_ask(window: &mut Window, cx: &mut App, ask: Ask, answer: impl Fn(RunAnswer, &mut Window, &mut App) + 'static) -> bool {
     if window.has_active_dialog(cx) {
         return false;
     }
@@ -131,12 +279,10 @@ pub fn ask_to_run(
             };
             let (escape, enter) = (finish.clone(), finish.clone());
             let mono = cx.theme().mono_font_family.clone();
-            let words = word_lines(&question);
-            let head = head_lines(&question);
-            let (title, label) = if question.typed.is_some() { (TYPE_TITLE, TYPE_TITLE) } else { (RUN_TITLE, RUN_QUESTION) };
+            let (title, label) = (ask.title, ask.label);
             // The text to type, in full and as it can be seen, then *into*, before the command.
             // A text with no spaces wraps at any letter, so all of it is there to scroll to.
-            let typed = question.typed.as_deref().map(|text| {
+            let typed = ask.typed.as_deref().map(|text| {
                 let shown = SharedString::from(visible(text));
                 v_flex()
                     .min_w_0()
@@ -144,10 +290,25 @@ pub fn ask_to_run(
                     .child(div().id(RUN_INTO_ID).test_support().aria_label(TYPE_INTO).child(TYPE_INTO))
             });
             // Which folder *Always* would be for, under the terminal's command.
-            let typed_folder = question.typed.as_ref().and(question.folder.as_ref()).map(|folder| {
+            let typed_folder = ask.typed_folder.as_ref().map(|folder| {
                 let line = SharedString::from(format!("in {}", visible(&folder.display().to_string())));
                 div().id(RUN_TYPED_FOLDER_ID).test_support().aria_label(line.clone()).text_sm().min_w_0().whitespace_normal().child(line)
             });
+            let (mut word_at, mut note_at) = (0usize, 0usize);
+            let words: Vec<AnyElement> = ask
+                .words
+                .iter()
+                .map(|shown| match shown {
+                    Shown::Word(line) => {
+                        word_at += 1;
+                        div().id((RUN_LINE_ID, word_at - 1)).test_support().aria_label(line.clone()).font_family(mono.clone()).child(line.clone()).into_any_element()
+                    }
+                    Shown::Note(line) => {
+                        note_at += 1;
+                        div().id((RUN_NOTE_ID, note_at - 1)).test_support().aria_label(line.clone()).text_sm().min_w_0().whitespace_normal().child(line.clone()).into_any_element()
+                    }
+                })
+                .collect();
             dialog
                 .title(div().id(RUN_TITLE_ID).test_support().aria_label(title).child(title))
                 .close_button(false)
@@ -162,12 +323,12 @@ pub fn ask_to_run(
                         .test_support()
                         .aria_label(label)
                         .gap_2()
-                        .when(question.typed.is_none(), |ask| ask.child(
+                        .when_some(ask.head.clone(), |this, head| this.child(
                             v_flex()
                                 .id(RUN_HEAD_ID)
                                 .test_support()
                                 .gap_1()
-                                .child(div().child(RUN_QUESTION))
+                                .when_some(ask.question, |this, question| this.child(div().child(question)))
                                 .children(head.into_iter().enumerate().map(|(index, line)| {
                                     div().id((RUN_HEAD_LINE_ID, index)).test_support().aria_label(line.clone()).text_sm().child(line)
                                 })),
@@ -192,9 +353,7 @@ pub fn ask_to_run(
                                                 .min_w_0()
                                                 .pr(Scrollbar::width())
                                                 .children(typed)
-                                                .child(v_flex().font_family(mono).children(words.into_iter().enumerate().map(|(index, line)| {
-                                                    div().id((RUN_LINE_ID, index)).test_support().aria_label(line.clone()).child(line)
-                                                })))
+                                                .child(v_flex().children(words))
                                                 .children(typed_folder),
                                         ),
                                 )
@@ -210,7 +369,7 @@ pub fn ask_to_run(
                         .gap_2()
                         .justify_end()
                         .child(Button::new(RUN_NO_ID).primary().label("Don't run").track_focus(&no_focus).on_click(choose(RunAnswer::DontRun)))
-                        .when(question.folder.is_some(), |footer| {
+                        .when(ask.can_always, |footer| {
                             footer.child(Button::new(RUN_ALWAYS_ID).ghost().label("Always for this folder").on_click(choose(RunAnswer::Always)))
                         })
                         .child(Button::new(RUN_YES_ID).ghost().label("Run").on_click(choose(RunAnswer::Run))),
@@ -218,80 +377,6 @@ pub fn ask_to_run(
         }
     });
     // The keyboard starts on Don't run.
-    window.defer(cx, move |window, cx| no_focus_later.focus(window, cx));
-    true
-}
-
-/// The title of the one question a show with live web pages asks.
-pub const WEB_TITLE: &str = "This talk starts web pages";
-
-/// What a show asks about its web pages, once: one line per command, `Runs …` or `Stops with …`,
-/// and whether *Always for this folder* is offered (only for a talk kept in a folder).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebQuestion {
-    pub lines: Vec<String>,
-    pub can_always: bool,
-}
-
-/// The words of a command as one line of [`WebQuestion`] shows them: a plain word as it is, and
-/// any other quoted, with whatever can't be told by eye written out, as the run question does.
-pub fn shown_command(words: &[String]) -> String {
-    let plain = |word: &String| !word.is_empty() && word.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\');
-    words.iter().map(|word| if plain(word) { word.clone() } else { visible(word) }).collect::<Vec<_>>().join(" ")
-}
-
-/// Asks `question` in `window` with the run dialog's buttons, ids and default (*Don't run*, also
-/// what Escape and Enter choose), and tells `answer` what was chosen, once. While another dialog is
-/// showing nothing is asked, `answer` hears nothing, and this says `false`.
-pub fn ask_web_to_run(window: &mut Window, cx: &mut App, question: WebQuestion, answer: impl FnOnce(RunAnswer, &mut Window, &mut App) + 'static) -> bool {
-    if window.has_active_dialog(cx) {
-        return false;
-    }
-    let answer = Rc::new(std::cell::RefCell::new(Some(answer)));
-    let finish = Rc::new(move |chosen: RunAnswer, window: &mut Window, cx: &mut App| -> bool {
-        let Some(answer) = answer.borrow_mut().take() else { return false };
-        answer(chosen, window, cx);
-        true
-    });
-    let no_focus = cx.focus_handle();
-    let no_focus_later = no_focus.clone();
-    window.open_dialog(cx, {
-        let finish = finish.clone();
-        move |dialog, _, cx| {
-            let choose = |chosen: RunAnswer| {
-                let finish = finish.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    if finish(chosen, window, cx) {
-                        window.close_dialog(cx);
-                    }
-                }
-            };
-            let (escape, enter) = (finish.clone(), finish.clone());
-            let mono = cx.theme().mono_font_family.clone();
-            let lines: Vec<SharedString> = question.lines.iter().map(|line| SharedString::from(line.clone())).collect();
-            dialog
-                .title(div().id(RUN_TITLE_ID).test_support().aria_label(WEB_TITLE).child(WEB_TITLE))
-                .close_button(false)
-                .overlay_closable(false)
-                .on_cancel(move |_, window, cx| escape(RunAnswer::DontRun, window, cx))
-                .on_ok(move |_, window, cx| enter(RunAnswer::DontRun, window, cx))
-                .child(
-                    v_flex().id(RUN_ASK_ID).test_support().aria_label(WEB_TITLE).gap_1().font_family(mono).children(lines.into_iter().enumerate().map(
-                        |(index, line)| div().id((RUN_LINE_ID, index)).test_support().aria_label(line.clone()).min_w_0().whitespace_normal().child(line),
-                    )),
-                )
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new(RUN_NO_ID).primary().label("Don't run").track_focus(&no_focus).on_click(choose(RunAnswer::DontRun)))
-                        .when(question.can_always, |footer| {
-                            footer.child(Button::new(RUN_ALWAYS_ID).ghost().label("Always for this folder").on_click(choose(RunAnswer::Always)))
-                        })
-                        .child(Button::new(RUN_YES_ID).ghost().label("Run").on_click(choose(RunAnswer::Run))),
-                )
-        }
-    });
     window.defer(cx, move |window, cx| no_focus_later.focus(window, cx));
     true
 }

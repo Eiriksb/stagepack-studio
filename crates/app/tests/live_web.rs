@@ -372,3 +372,89 @@ fn an_address_with_a_line_break_is_never_asked() {
     assert_eq!(heads[0][0], "GET /a%0d%0aX-Injected:%20yes HTTP/1.1");
     assert!(heads[0].iter().all(|line| !line.starts_with("X-Injected")), "{heads:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_service_left_by_a_run_lives_until_the_end_of_the_show() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    // Its page answers only once the first check is back, so the run is the show's own.
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let late = Server::start({
+        let first = first.clone();
+        move |_| if first.swap(false, std::sync::atomic::Ordering::SeqCst) { Reply::Close } else { ok("up") }
+    });
+    let late_src = late.url("/");
+    let source = web(&format!("src=\"{late_src}\" run='sh -c \"sleep 31419 & exit 0\"'"));
+    let (mut yes, mut perms) = (SessionYes::new(), permissions_in(data.path()));
+    let mut runs = runs_answered(&source, folder.path(), RunAnswer::Run, &mut yes, &mut perms);
+    runs.begin(Instant::now(), &yes, &perms);
+    assert_eq!(step_until(&mut runs, &late_src, Duration::from_secs(5), |state| *state == PageState::Up), PageState::Up);
+    assert_eq!(runs.started(), 1);
+    // Well after its first process has exited 0, what it left is still there.
+    step_for(&mut runs, Duration::from_millis(1500));
+    assert_eq!(runs.state_of(&late_src), PageState::Up);
+    assert_eq!(processes_with("sleep 31419").len(), 1);
+    runs.end();
+    assert!(processes_with("sleep 31419").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_run_doesnt_stop_a_page_that_was_already_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let up = Server::start(|_| ok("up"));
+    let down = nowhere();
+    let run = "run='sh -c \"sleep 31421\"'";
+    let source = format!(
+        "{}{}",
+        web(&format!("src=\"{}\" {run} stop='sh -c \"echo up >> up.txt\"'", up.url("/"))),
+        web(&format!("src=\"{down}\" {run} {STOP}"))
+    );
+    let (mut yes, mut perms) = (SessionYes::new(), permissions_in(data.path()));
+    let mut runs = runs_answered(&source, folder.path(), RunAnswer::Run, &mut yes, &mut perms);
+    runs.begin(Instant::now(), &yes, &perms);
+    step_for(&mut runs, Duration::from_millis(1600));
+    assert_eq!(runs.started(), 1);
+    runs.end();
+    assert_eq!(marker_lines(folder.path()), 1);
+    assert!(!folder.path().join("up.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_wont_end_when_asked_is_made_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let src = nowhere();
+    let source = web(&format!("src=\"{src}\" run='sh -c \"trap \\\"\\\" TERM; sleep 31420; sleep 31420\"' {STOP}"));
+    let (mut yes, mut perms) = (SessionYes::new(), permissions_in(data.path()));
+    let mut runs = runs_answered(&source, folder.path(), RunAnswer::Run, &mut yes, &mut perms);
+    runs.begin(Instant::now(), &yes, &perms);
+    step_for(&mut runs, Duration::from_millis(1300));
+    assert_eq!(processes_with("sleep 31420").len(), 1);
+    let ending = Instant::now();
+    runs.end();
+    assert!(ending.elapsed() < Duration::from_millis(3800), "{:?}", ending.elapsed());
+    assert!(processes_with("sleep 31420").is_empty());
+    assert_eq!(marker_lines(folder.path()), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn begun_without_an_answer_nothing_starts() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let src = nowhere();
+    let source = web(&format!("src=\"{src}\" run='sh -c \"sleep 31422\"' {STOP}"));
+    let (yes, perms) = (SessionYes::new(), permissions_in(data.path()));
+    let mut runs = WebRuns::of(&mut deck_of(&source), &TalkPlace::Folder(folder.path().to_path_buf()));
+    assert_eq!(runs.needs_asking(&yes, &perms).len(), 2);
+    runs.begin(Instant::now(), &yes, &perms);
+    step_for(&mut runs, Duration::from_millis(1300));
+    assert_eq!(runs.started(), 0);
+    assert!(processes_with("sleep 31422").is_empty());
+    runs.end();
+    assert_eq!(marker_lines(folder.path()), 0);
+}

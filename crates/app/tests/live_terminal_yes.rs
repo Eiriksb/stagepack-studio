@@ -1474,3 +1474,109 @@ fn the_archive_digest_is_of_the_exact_bytes() {
     std::fs::remove_file(&file).unwrap();
     assert!(archive_digest(&files, &AtomicBool::new(false)).is_err(), "no archive");
 }
+
+// The web pages' question: the same protections as the run question.
+
+fn ask_web(typing: &Typing, cx: &mut TestAppContext, question: stagepack_studio::live_terminal::WebQuestion) -> std::rc::Rc<std::cell::Cell<Option<RunAnswer>>> {
+    let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let told = heard.clone();
+    let asked = typing.with_window(cx, |window, cx| {
+        stagepack_studio::live_terminal::ask_web_to_run(window, cx, question, move |answer, _, _| told.set(Some(answer)))
+    });
+    assert!(asked);
+    typing.settle(cx);
+    heard
+}
+
+fn notes(typing: &Typing, cx: &mut TestAppContext) -> Vec<String> {
+    typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        (0..50usize)
+            .map_while(|n| window.try_find((stagepack_studio::live_terminal::RUN_NOTE_ID, n)).and_then(|line| line.label().map(str::to_string)))
+            .collect()
+    })
+}
+
+/// The question a show of `source` would ask, for a talk kept at `place`.
+fn web_question(source: &str, place: &TalkPlace) -> stagepack_studio::live_terminal::WebQuestion {
+    struct NoFiles;
+    impl slides_engine::TalkFiles for NoFiles {
+        fn read(&self, _path: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+    let mut deck = slides_engine::Deck::open(Box::new(NoFiles), Fonts::bundled_only(), source.to_string());
+    let runs = stagepack_studio::live_web::WebRuns::of(&mut deck, place);
+    let dir = tempfile::tempdir().unwrap();
+    runs.question(&SessionYes::new(), &permissions_in(dir.path())).expect("something to ask")
+}
+
+#[gpui_kit::test]
+fn the_web_question_of_a_long_command_says_so_in_a_box_with_its_bar(cx: &mut TestAppContext) {
+    use stagepack_studio::live_terminal::{RUN_TITLE_ID, WEB_TITLE};
+    let (typing, _scratch) = window(cx);
+    let place = TalkPlace::Folder(folder_of(&typing));
+    let short = web_question("<Web src=\"http://127.0.0.1:9/\" run=\"echo one\" x=\"0\" y=\"0\" w=\"100\" h=\"100\" />\n", &place);
+    let heard = ask_web(&typing, cx, short);
+    assert_eq!(head(&typing, cx), ["in".to_string(), format!("\"{}\"", folder_of(&typing).display()), RUN_WARNING.to_string()]);
+    assert_eq!(lines(&typing, cx).len(), 1);
+    assert!(lines(&typing, cx)[0].starts_with("Runs ") && lines(&typing, cx)[0].ends_with(" one"));
+    assert!(typing.with_window(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find(RUN_TITLE_ID).label() == Some(WEB_TITLE)
+    }));
+    for id in [RUN_YES_ID, RUN_ALWAYS_ID, RUN_NO_ID] {
+        assert!(showing(&typing, cx, id), "{id}");
+    }
+    the_list_is_a_box_with_its_bar(&typing, cx);
+    typing.press(cx, "escape");
+    assert_eq!(heard.get(), Some(RunAnswer::DontRun), "Escape is Don't run");
+
+    let long_run: Vec<String> = (1..64).map(|n| format!("argument-{n}")).collect();
+    let long = web_question(
+        &format!("<Web src=\"http://127.0.0.1:9/\" run=\"echo {}\" stop=\"echo done\" x=\"0\" y=\"0\" w=\"100\" h=\"100\" />\n", long_run.join(" ")),
+        &place,
+    );
+    ask_web(&typing, cx, long);
+    let said = head(&typing, cx);
+    assert!(said.contains(&RUN_LONG.to_string()), "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some(RUN_WARNING), "the warning still ends the head");
+    let warning = top_of(&typing, cx, (RUN_HEAD_LINE_ID, said.len() - 1));
+    assert!(warning < top_of(&typing, cx, RUN_WORDS_ID), "the warning is above the box");
+    let list = the_list_is_a_box_with_its_bar(&typing, cx);
+    let stop = bounds_of(&typing, cx, (RUN_LINE_ID, 1usize)).expect("the stop's line");
+    assert!(stop.bottom() > list.bottom(), "the run goes on beyond the box: {stop:?} {list:?}");
+    assert!(showing(&typing, cx, RUN_NO_ID) && showing(&typing, cx, RUN_YES_ID));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_web_question_says_where_each_program_comes_from(cx: &mut TestAppContext) {
+    let (typing, _scratch) = window(cx);
+    let folder = folder_of(&typing);
+    program(&folder.join("bin"), "serve");
+    let sh = sys_dir().join("sh");
+    let source = format!(
+        "<Web src=\"http://127.0.0.1:9/a\" run=\"./bin/serve\" stop=\"{} -c done\" x=\"0\" y=\"0\" w=\"100\" h=\"100\" />\n\n<Web src=\"http://127.0.0.1:9/b\" run=\"echo é\" x=\"0\" y=\"0\" w=\"100\" h=\"100\" />\n",
+        sh.display()
+    );
+    let question = web_question(&source, &TalkPlace::Folder(folder.clone()));
+    ask_web(&typing, cx, question);
+    let shown = lines(&typing, cx);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(shown[0], "Runs <talk>/bin/serve");
+    assert!(shown[1].starts_with("Stops with ") && shown[2].starts_with("Runs "), "{shown:?}");
+    assert!(shown[2].contains("[U+") || shown[2].contains("é"), "{shown:?}");
+    assert_eq!(notes(&typing, cx), [RUN_PROGRAM_IN_TALK.to_string(), RUN_PROGRAM_BY_PATH.to_string(), RUN_NOT_ASCII.to_string()]);
+    // Each note is under its own command.
+    assert!(top_of(&typing, cx, (stagepack_studio::live_terminal::RUN_NOTE_ID, 0usize)) < top_of(&typing, cx, (RUN_LINE_ID, 1usize)));
+    assert!(top_of(&typing, cx, (stagepack_studio::live_terminal::RUN_NOTE_ID, 1usize)) < top_of(&typing, cx, (RUN_LINE_ID, 2usize)));
+    typing.press(cx, "escape");
+
+    // A packed talk runs them in a new empty folder, and can't say Always.
+    let packed = web_question(&source.replace("./bin/serve", "echo x"), &TalkPlace::Packed(folder.join("t.sptx")));
+    assert!(!packed.can_always());
+    ask_web(&typing, cx, packed);
+    assert_eq!(head(&typing, cx)[..2], ["in".to_string(), RUN_IN_NEW_FOLDER.to_string()]);
+    assert!(!showing(&typing, cx, RUN_ALWAYS_ID));
+}

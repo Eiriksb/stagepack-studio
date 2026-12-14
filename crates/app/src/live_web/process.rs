@@ -5,7 +5,7 @@
 
 use std::io::Read as _;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -46,6 +46,12 @@ pub(crate) struct Running {
     child: Child,
     last: Arc<Mutex<LastLine>>,
     readers: Vec<JoinHandle<()>>,
+    /// How it ended (exit 0 or not), once seen.
+    exit: Option<bool>,
+    /// Whether the leader has been reaped: after that nothing is sent to its group.
+    reaped: bool,
+    /// Every process it starts is in this job, kept until the tree is ended, so a service left
+    /// behind by a first process that has ended lives on until the show ends.
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -101,14 +107,43 @@ impl Running {
             child,
             last,
             readers,
+            exit: None,
+            reaped: false,
             #[cfg(windows)]
             job,
         })
     }
 
-    /// How it ended, if it has.
-    pub(crate) fn exited(&mut self) -> Option<ExitStatus> {
-        self.child.try_wait().ok().flatten()
+    /// Whether it has ended, and if so whether with exit 0. On Unix the leader is only looked at,
+    /// never reaped, until [`Self::finish_ending`]: while it's held its id can't be given to
+    /// another process, so its group's id stays this show's for as long as the show lasts.
+    pub(crate) fn exited(&mut self) -> Option<bool> {
+        if self.exit.is_none() {
+            self.exit = self.look();
+        }
+        self.exit
+    }
+
+    #[cfg(unix)]
+    fn look(&mut self) -> Option<bool> {
+        if self.reaped {
+            return Some(false);
+        }
+        // SAFETY: a zeroed siginfo_t is a valid one to be written into; waitid with WNOWAIT only
+        // reports on the child this holds, and leaves it to be reaped later.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, flags) != 0 || info.si_pid() == 0 {
+                return None;
+            }
+            Some(info.si_code == libc::CLD_EXITED && info.si_status() == 0)
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn look(&mut self) -> Option<bool> {
+        self.child.try_wait().ok().flatten().map(|status| status.success())
     }
 
     /// Whether everything it printed has been read: both outputs have closed.
@@ -139,57 +174,72 @@ impl Running {
         }
     }
 
-    /// Ends the whole tree: asks it to end, and after `grace` makes it. On Windows there is no
-    /// asking, so the tree is ended at once.
-    pub(crate) fn end_tree(&mut self, grace: Duration) {
+    /// Asks the whole tree to end, whether or not its first process has: on Unix TERM to its
+    /// group; on Windows, where there is no asking, every process in its job is ended at once.
+    pub(crate) fn ask_to_end(&mut self) {
+        if self.reaped {
+            return;
+        }
         #[cfg(unix)]
-        {
-            let group = self.child.id() as libc::pid_t;
-            // SAFETY: killpg only sends a signal, to the group this started. Its leader is still
-            // held unreaped (the caller saw it running), so the group's id is still its own.
-            unsafe { libc::killpg(group, libc::SIGTERM) };
-            let until = Instant::now() + grace;
-            let mut gone = false;
-            while Instant::now() < until && !gone {
-                gone = self.group_gone(group);
-                if !gone {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            if !gone {
-                // SAFETY: the group still had someone in it a moment ago, so its id is still its
-                // own (an id is used again only once no process has it).
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-            }
-            let _ = self.child.wait();
+        // SAFETY: killpg only sends a signal, to the group this started, whose leader is still
+        // held unreaped, so the group's id can't be anyone else's.
+        unsafe {
+            libc::killpg(self.child.id() as libc::pid_t, libc::SIGTERM);
         }
         #[cfg(windows)]
-        {
-            let _ = grace;
-            match self.job.take() {
-                Some(job) => job.end(),
-                None => {
-                    let _ = self.child.kill();
-                }
+        match self.job.take() {
+            Some(job) => job.end(),
+            None => {
+                let _ = self.child.kill();
             }
-            let _ = self.child.wait();
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = grace;
             let _ = self.child.kill();
-            let _ = self.child.wait();
         }
     }
 
-    /// Whether the leader has ended and nothing is left in its group.
-    #[cfg(unix)]
-    fn group_gone(&mut self, group: libc::pid_t) -> bool {
-        if self.child.try_wait().ok().flatten().is_none() {
-            return false;
+    /// After [`Self::ask_to_end`]: waits until `until` for the tree to end, makes whatever is left
+    /// end, and reaps the leader.
+    pub(crate) fn finish_ending(&mut self, until: Instant) {
+        if self.reaped {
+            return;
         }
-        // SAFETY: signal 0 sends nothing; it only says whether the group has anyone left in it.
-        unsafe { libc::killpg(group, 0) != 0 }
+        #[cfg(unix)]
+        {
+            let group = self.child.id() as libc::pid_t;
+            while self.exited().is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if self.exited().is_none() {
+                // SAFETY: the leader is alive, so the group's id is still its own.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+                let _ = self.child.wait();
+                self.reaped = true;
+                return;
+            }
+            // The leader is reaped only now. While anyone is left in its group the id stays
+            // the group's, so the group can be watched until it's empty.
+            let _ = self.child.wait();
+            self.reaped = true;
+            // SAFETY: signal 0 sends nothing; it only says whether anyone is left in the group.
+            while unsafe { libc::killpg(group, 0) } == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // SAFETY: the group had someone in it just now, so its id is still the group's. (An id
+            // is given out again only once no process has it; the window is the call itself.)
+            unsafe {
+                if libc::killpg(group, 0) == 0 {
+                    libc::killpg(group, libc::SIGKILL);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = until;
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
     }
 }
 

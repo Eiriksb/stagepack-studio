@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use slides_engine::Deck;
 
 use crate::document::TalkPlace;
-use crate::live_terminal::{Decision, Plan, RunAnswer, RunPermissions, SessionYes, TalkFolder, decide, plan, shown_command, spelled_plainly, split_command};
+use crate::live_terminal::{Decision, Plan, RunAnswer, RunPermissions, SessionYes, TalkFolder, WebCommand, WebQuestion, decide, plan, spelled_plainly, split_command};
 use process::Running;
 
 pub use probe::page_answers;
@@ -59,7 +59,8 @@ enum Kind {
 /// Where a `run` is.
 enum Life {
     NotStarted,
-    Running { process: Running, exited: Option<(bool, Instant)> },
+    /// Started; `exited` is when its first process ended, and whether with exit 0.
+    Started { exited: Option<(bool, Instant)> },
     /// It ended by itself (`ok` for exit 0), or couldn't start, or was ended.
     Ended { ok: bool, last_line: Option<String> },
 }
@@ -78,6 +79,9 @@ struct Command {
     /// Whether this show started it: only then is its page's `stop` run.
     ours: bool,
     life: Life,
+    /// What it started, kept for the whole show whatever its first process does, so that what
+    /// it leaves behind is ended with the show.
+    process: Option<Running>,
 }
 
 /// One distinct `src`, with the `run`, `stop` and `wait` of the first tag that shows it.
@@ -102,7 +106,8 @@ impl Page {
     }
 }
 
-/// The web pages of one show and what serves them.
+/// The web pages of one show and what serves them. Dropping it ends the show's commands as
+/// [`WebRuns::end`] does, and waits as long, so drop it where a wait does no harm.
 pub struct WebRuns {
     place: TalkPlace,
     commands: Vec<Command>,
@@ -149,7 +154,7 @@ impl WebRuns {
             return index;
         }
         let plan = split.and_then(|words| plan(&self.place, &words));
-        self.commands.push(Command { kind, text: text.to_string(), words, plan, allowed: false, ours: false, life: Life::NotStarted });
+        self.commands.push(Command { kind, text: text.to_string(), words, plan, allowed: false, ours: false, life: Life::NotStarted, process: None });
         self.commands.len() - 1
     }
 
@@ -180,17 +185,29 @@ impl WebRuns {
     /// The lines of the one question, `Runs …` or `Stops with …`, for every command that has no yes
     /// or no yet, in the order written. Empty when there's nothing to ask.
     pub fn needs_asking(&self, yes: &SessionYes, perms: &RunPermissions) -> Vec<String> {
-        self.to_ask(yes, perms)
+        self.question(yes, perms).map(|question| question.lines()).unwrap_or_default()
+    }
+
+    /// The one question to ask with [`ask_web_to_run`](crate::live_terminal::ask_web_to_run), or
+    /// none when there's nothing to ask: each command as [`Self::needs_asking`] lists them, with
+    /// what to know about its program, and the folder they run in.
+    pub fn question(&self, yes: &SessionYes, perms: &RunPermissions) -> Option<WebQuestion> {
+        let commands: Vec<WebCommand> = self
+            .to_ask(yes, perms)
             .into_iter()
             .filter_map(|index| {
                 let command = &self.commands[index];
-                let shown = shown_command(&command.plan.as_ref().ok()?.shown_words());
-                Some(match command.kind {
-                    Kind::Run => format!("Runs {shown}"),
-                    Kind::Stop => format!("Stops with {shown}"),
+                let plan = command.plan.as_ref().ok()?;
+                Some(WebCommand {
+                    stops: command.kind == Kind::Stop,
+                    words: plan.shown_words(),
+                    program_in_talk: plan.program_in_talk(),
+                    program_by_path: plan.program_named_by_path(),
                 })
             })
-            .collect()
+            .collect();
+        let folder = TalkFolder::of(&self.place).map(|folder| spelled_plainly(folder.path()));
+        (!commands.is_empty()).then_some(WebQuestion { commands, folder })
     }
 
     /// Whether *Always for this folder* can be offered: only for a talk kept in a folder.
@@ -266,11 +283,11 @@ impl WebRuns {
             }
         }
         for command in self.commands.iter_mut().filter(|command| command.kind == Kind::Run) {
-            let Life::Running { process, exited } = &mut command.life else { continue };
+            let (Life::Started { exited }, Some(process)) = (&mut command.life, &mut command.process) else { continue };
             if exited.is_none()
-                && let Some(status) = process.exited()
+                && let Some(ok) = process.exited()
             {
-                *exited = Some((status.success(), now));
+                *exited = Some((ok, now));
             }
             if let Some((ok, at)) = *exited
                 && (process.output_read() || now >= at + OUTPUT_WAIT)
@@ -311,7 +328,8 @@ impl WebRuns {
         command.life = match Running::start(&words[0], &words[1..], &folder, true) {
             Ok(process) => {
                 command.ours = true;
-                Life::Running { process, exited: None }
+                command.process = Some(process);
+                Life::Started { exited: None }
             }
             Err(error) => Life::Ended { ok: false, last_line: Some(error.to_string()) },
         };
@@ -367,20 +385,26 @@ impl WebRuns {
         for page in &mut self.pages {
             page.probe = None;
         }
-        for command in self.commands.iter_mut().filter(|command| command.kind == Kind::Run) {
-            if let Life::Running { process, .. } = &mut command.life {
-                if process.exited().is_none() {
-                    process.end_tree(END_GRACE);
-                }
-                command.life = Life::Ended { ok: true, last_line: None };
-            }
+        // Every tree this show started is asked to end at once, whether or not its first process
+        // has (one that exited 0 may have left a service behind), and given one grace together.
+        let mut started: Vec<Running> = self.commands.iter_mut().filter(|command| command.kind == Kind::Run).filter_map(|command| command.process.take()).collect();
+        for process in &mut started {
+            process.ask_to_end();
+        }
+        let until = Instant::now() + END_GRACE;
+        for process in &mut started {
+            process.finish_ending(until);
         }
         for index in 0..self.commands.len() {
             let command = &self.commands[index];
             if command.kind != Kind::Stop || !command.allowed {
                 continue;
             }
-            let ran_ours = self.pages.iter().any(|page| page.stop == Some(index) && page.run.is_some_and(|run| self.commands[run].ours));
+            // Only a page that didn't answer at first had its run started for it.
+            let ran_ours = self
+                .pages
+                .iter()
+                .any(|page| page.stop == Some(index) && page.first == Some(false) && page.run.is_some_and(|run| self.commands[run].ours));
             let Ok(plan) = &command.plan else { continue };
             if !ran_ours {
                 continue;
@@ -389,9 +413,10 @@ impl WebRuns {
             let Ok(folder) = self.folder() else { continue };
             if let Ok(mut process) = Running::start(&words[0], &words[1..], &folder, false) {
                 self.commands[index].ours = true;
-                if !process.wait_for(STOP_WAIT) {
-                    process.end_tree(Duration::ZERO);
-                }
+                process.wait_for(STOP_WAIT);
+                // Whatever it left, or itself if it's still going, ends now.
+                process.ask_to_end();
+                process.finish_ending(Instant::now());
             }
         }
         if let Some(scratch) = self.scratch.take() {
