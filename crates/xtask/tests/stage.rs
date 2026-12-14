@@ -5,12 +5,26 @@
 use slides_terminal_helper::wire::{self, FromHelper, StartSpec, ToHelper};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use xtask::stage::{BUDGET_MB, copy_tree, folder_bytes, may_replace, over_budget, release_flags, repo_root};
+use xtask::stage::{BUDGET_MB, WEB_VIEW, built_files, copy_tree, folder_bytes, may_replace, over_budget, release_flags, repo_root};
 
 #[test]
 fn a_folder_over_the_budget_says_so() {
     assert_eq!(over_budget(601 * 1024 * 1024), "The app folder is 601 MB, over the 600 MB budget.");
     assert_eq!(BUDGET_MB, 600);
+}
+
+#[test]
+fn the_web_pages_engine_goes_beside_the_app() {
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    assert_eq!(built_files(), [format!("stagepack-studio{exe}"), format!("stagepack-terminal{exe}"), WEB_VIEW.to_string()]);
+    // The name the app looks for beside its program.
+    let loader = std::fs::read_to_string(repo_root().join("crates/app/src/web_view/engine.rs")).unwrap();
+    let wanted = if cfg!(windows) { "\"stagepack_web_view.dll\"" } else { "\"libstagepack_web_view.so\"" };
+    assert_eq!(format!("\"{WEB_VIEW}\""), wanted);
+    assert!(loader.contains("pub const ENGINE_NAME") && loader.contains("\"stagepack_web_view.dll\"") && loader.contains("\"libstagepack_web_view.so\""), "the app's ENGINE_NAME changed");
+    // And the library is built in the same release as the app.
+    let stage = std::fs::read_to_string(repo_root().join("crates/xtask/src/stage.rs")).unwrap();
+    assert!(stage.contains("build(\"stagepack-web-view\", &[])"));
 }
 
 #[test]
@@ -124,6 +138,7 @@ fn the_staged_app_needs_nothing_else() {
     for part in [
         "stagepack-studio",
         "stagepack-terminal",
+        WEB_VIEW,
         "bundle/bin/rustc",
         "guide/components.md",
         "guide/writing-talks-for-ai.md",

@@ -8,6 +8,18 @@ pub const BUDGET_MB: u64 = 600;
 
 const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
 
+/// The live web page's engine library (crates/web-view), which the app loads at run time from
+/// beside its own program: the app's `web_view::engine::ENGINE_NAME`. A folder without it says
+/// WebKitGTK is missing. On Windows it carries WebView2's loader inside it (webview2-com-sys links
+/// `WebView2LoaderStatic.lib` for MSVC), so no `WebView2Loader.dll` goes beside it.
+pub const WEB_VIEW: &str = if cfg!(windows) { "stagepack_web_view.dll" } else { "libstagepack_web_view.so" };
+
+/// The files the staged folder takes from the release builds, under the names they're built with:
+/// the app, the terminal helper and the web page's engine.
+pub fn built_files() -> Vec<String> {
+    vec![format!("stagepack-studio{EXE}"), format!("stagepack-terminal{EXE}"), WEB_VIEW.to_string()]
+}
+
 /// The repository's folder.
 pub fn repo_root() -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("the repository folder exists");
@@ -68,8 +80,8 @@ pub fn over_budget(bytes: u64) -> String {
     format!("The app folder is {} MB, over the {BUDGET_MB} MB budget.", bytes.div_ceil(1024 * 1024))
 }
 
-/// Builds the shipped app and its helper in release, and gathers the folder in `out`: the two
-/// programs, the compiler bundle (made here unless `bundle` names one already made), the guides,
+/// Builds the shipped app, its helper and the web page's engine in release, and gathers the folder in
+/// `out`: the two programs and the library ([`built_files`]), the compiler bundle (made here unless `bundle` names one already made), the guides,
 /// the licence, the notices and the icons. Returns the folder's size in bytes, or says it's over
 /// the budget.
 pub fn stage(out: &Path, bundle: Option<&Path>) -> Result<u64, String> {
@@ -108,9 +120,11 @@ pub fn stage(out: &Path, bundle: Option<&Path>) -> Result<u64, String> {
     };
     run(&mut { app }, "building the app")?;
     run(&mut build("slides-terminal-helper", &[]), "building the helper")?;
+    // The web page's engine has no features: the shipped app's `shipped` only changes where the app
+    // looks for it (beside its program, and nowhere else).
+    run(&mut build("stagepack-web-view", &[]), "building the web page's engine")?;
     let release = target.join("release");
-    for name in ["stagepack-studio", "stagepack-terminal"] {
-        let file = format!("{name}{EXE}");
+    for file in built_files() {
         std::fs::copy(release.join(&file), out.join(&file)).map_err(|e| format!("can't copy {file}: {e}"))?;
     }
 

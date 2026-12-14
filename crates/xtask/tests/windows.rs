@@ -172,7 +172,11 @@ fn the_installer_ships_the_helper_and_the_bundle() {
     assert_eq!(files.len(), 1, "[Files] should be the one staged folder: {files:?}");
     assert!(files[0].starts_with("Source: \"{#StagedDir}\\*\"; DestDir: \"{app}\"") && files[0].contains("recursesubdirs") && files[0].contains("createallsubdirs"), "{}", files[0]);
     let stage = read("crates/xtask/src/stage.rs");
-    assert!(stage.contains("\"stagepack-terminal\"") && stage.contains("\"bundle\"") && stage.contains("const EXE: &str = if cfg!(windows) { \".exe\" }"));
+    assert!(stage.contains("\"bundle\"") && stage.contains("const EXE: &str = if cfg!(windows) { \".exe\" }"));
+    // The helper and the web page's engine go beside the app.
+    let built = xtask::stage::built_files();
+    assert!(built.iter().any(|f| f.starts_with("stagepack-terminal")) && built.iter().any(|f| f == xtask::stage::WEB_VIEW), "{built:?}");
+    assert!(stage.contains("build(\"stagepack-web-view\""));
     // The Windows folder is the same staging, run on Windows.
     let windows = read("crates/xtask/src/windows.rs");
     assert!(windows.contains("crate::stage::stage("));

@@ -1,4 +1,4 @@
-//! The licence notices: every crate in the app's and the helper's dependency graph, the fonts, the Rust toolchain and OpenH264,
+//! The licence notices: every crate in the app's, the helper's and the web page engine's dependency graph, the fonts, the Rust toolchain and OpenH264,
 //! then, under a heading of its own, every crate built into the Slidev add-on.
 
 use serde_json::Value;
@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The two programs whose dependency graphs are shipped.
-pub const ROOTS: [&str; 2] = ["stagepack-studio", "slides-terminal-helper"];
+/// The two programs and the web page's engine library, whose dependency graphs are shipped.
+pub const ROOTS: [&str; 3] = ["stagepack-studio", "slides-terminal-helper", "stagepack-web-view"];
 /// The platforms shipped.
 pub const PLATFORMS: [&str; 2] = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"];
 /// The Slidev add-on, whose dependency graph is shipped inside its `.spaddon`. The package holds

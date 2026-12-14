@@ -3,10 +3,13 @@
 FROM ubuntu:22.04
 
 ARG DEBIAN_FRONTEND=noninteractive
+# libwebkit2gtk-4.1-dev is for building the live web page's engine library (crates/web-view); the app
+# itself never links it, and runs without WebKitGTK installed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl build-essential pkg-config cmake nasm zstd binutils \
         libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev \
         libfontconfig-dev libfreetype-dev \
+        libwebkit2gtk-4.1-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # The toolchain lives in /opt/rust, readable by the uid the build runs as.

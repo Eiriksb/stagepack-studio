@@ -479,7 +479,7 @@ fn the_tarball_unpacks_to_one_folder() {
     }
     let installer = installer.expect("install.sh is in the tarball");
     assert!(installer.starts_with("-rwx"), "install.sh should be executable: {installer}");
-    for part in ["uninstall.sh", "stagepack-studio", "stagepack-terminal", "bundle/bin/rustc", "stagepack-studio.desktop.in", "stagepack-studio-mime.xml", "NOTICES.txt"] {
+    for part in ["uninstall.sh", "stagepack-studio", "stagepack-terminal", xtask::stage::WEB_VIEW, "bundle/bin/rustc", "stagepack-studio.desktop.in", "stagepack-studio-mime.xml", "NOTICES.txt"] {
         assert!(text.contains(&format!("{top}/{part}")), "{part} is not in the tarball");
     }
     // Unpacked and installed from the tarball itself, into a scratch home.
