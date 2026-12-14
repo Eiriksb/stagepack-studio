@@ -119,10 +119,9 @@ pub(crate) fn web_still(picture: Option<(Arc<tiny_skia::Pixmap>, &str)>, shown: 
     }
 }
 
-/// The notice among `notices` that says why a web page can't be shown, if one does: its `src`
-/// is missing or refused.
-pub(crate) fn src_problem(notices: &[String]) -> Option<String> {
-    notices.iter().find(|said| said.starts_with("A <Web> has no src") || said.starts_with("A web page's src must")).cloned()
+/// Why `tag`'s `src` can't be shown, if it can't: it's missing or refused.
+pub(crate) fn src_problem(tag: &Tag) -> Option<String> {
+    read_web(tag).said.into_iter().find(|said| said.starts_with("A <Web> has no src") || said.starts_with("A web page's src must"))
 }
 
 /// What's said of a poster that can't be read.

@@ -189,3 +189,24 @@ fn web_problem_says_why_a_page_cannot_be_shown() {
     let mut deck = deck_of(source, &[]);
     assert_eq!(deck.web_problem(0, &(0..source.trim_end().len())), None);
 }
+
+#[test]
+fn each_web_page_has_its_own_problem() {
+    let place = "x=\"100\" y=\"100\" w=\"400\" h=\"300\"";
+    let tags = [
+        format!("<Web src=\"file:///a\" {place} />"),
+        format!("<Web src=\"http://localhost/\" {place} />"),
+        format!("<Web src=\"ftp://b/\" {place} />"),
+        format!("<Web {place} />"),
+    ];
+    let source = tags.join("\n\n") + "\n";
+    let mut deck = deck_of(&source, &[]);
+    let problem = |deck: &mut Deck, tag: &str| {
+        let at = source.find(tag).unwrap();
+        deck.web_problem(0, &(at..at + tag.len()))
+    };
+    assert_eq!(problem(&mut deck, &tags[0]), Some(format!("{SRC_REFUSED}file:///a.")));
+    assert_eq!(problem(&mut deck, &tags[1]), None);
+    assert_eq!(problem(&mut deck, &tags[2]), Some(format!("{SRC_REFUSED}ftp://b/.")));
+    assert_eq!(problem(&mut deck, &tags[3]), Some("A <Web> has no src, so it shows nothing.".to_string()));
+}

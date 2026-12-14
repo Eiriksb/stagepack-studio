@@ -979,7 +979,7 @@ impl Deck {
         if !on.src.is_empty() {
             return None;
         }
-        crate::web::src_problem(&self.notices_whole(index))
+        crate::web::src_problem(crate::slide::placed_tag(&self.talk.slides[index], source)?)
     }
 
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be
