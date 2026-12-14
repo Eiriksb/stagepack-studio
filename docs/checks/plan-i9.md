@@ -60,10 +60,21 @@ SOME STEPS FAILED (logs in target/test-all)
 It is not a clean `all steps ok`. None of the three failures is from I9:
 
 - `dropping_it_ends_the_thread_quickly` is a timing test that failed under load and passed when the script reran it alone.
-- `no_compiler_says_so` (`ui_slides`) failed because the run was started with `STUDIO_BUNDLE` set in its environment, so the test found the compiler bundle it expects to be missing (the workspace step doesn't set it itself). Run alone without it, it passes; with `STUDIO_BUNDLE` set it fails. This branch doesn't touch it. The run was the builder's mistake, not the code's.
+- `no_compiler_says_so` (`ui_slides`) failed because the run was started with `STUDIO_BUNDLE` set in its environment, so the test found the compiler bundle it expects to be missing (the workspace step doesn't set it itself). The script's own rerun inherited the same environment, which is why its summary says it wasn't shown to pass alone. The controller then ran it alone without `STUDIO_BUNDLE`, and it passed. This branch doesn't touch it. The run was the builder's mistake, not the code's.
 - `the_cargo_file_works_with_cargo` (`builds`) fails alone too: `cargo check --offline` can't resolve `serde = "^1"` because the only `serde` in the local cargo cache is 1.0.229, which the crates.io index, refreshed on this machine on 2026-12-14 when `wry` was downloaded, now marks as yanked. It isn't from this branch's code. It passes again once a later `serde` (1.0.230) is in the cache, which needs a download and the owner's yes.
 
 Every other test passed, including every I9 test. The Windows run is still owed.
+
+## The final review's fix wave
+
+The final whole-branch review (`.superpowers/sdd/2026-12-14-plan-i9-web-tag/final-review.md`) found four Important issues and two must-fix minors. Each fix has a test that failed first:
+
+- **`check` and a `<Web>` command that can't be run (I1).** `check` now says what it says of a terminal's: `run` with the terminal's own sentence, `stop` as *The stop command …* (`Deck::web_run_problem`). Test: `check_reports_a_web_run_or_stop_that_cant_be_run` (`ai_tool`).
+- **A show started while the last one's pages are ending (I2).** A new show doesn't begin its pages (check them, start its runs) until every earlier show's ending, `stop`s included, is done; its boxes say *Starting…* meanwhile, and no frame waits. Before, the old service counted as already up, and the old `stop` took it down mid-show. Test: `a_show_started_while_the_last_one_ends_waits_for_its_stop` (`ui_web`).
+- **The run tree after the app dies on Unix (I3).** Each `run` and `stop` tree now has a guard: the app's own program, started again with a hidden argument (`--web-run-guard <group>`), in the tree's process group, holding a pipe from the app. When the app ends a tree itself it sends the guard away first; if the pipe closes with nothing said (a crash, an abort, SIGKILL), the guard sends TERM to the group, waits 3 s, then KILL. Being in the group keeps the group's id from being reused while the guard acts. Windows already had the Job's kill-on-close. Tests: `a_tree_is_ended_when_the_app_that_started_it_is_gone`, `a_guard_sent_away_ends_nothing`, `each_run_has_a_guard_until_the_end_of_the_show` (`live_web`).
+- **The page's box after a window change (I4).** Pages are now placed in the paint of each frame, from the same letterbox the slide is drawn with, so a window that moves the slide without rescaling it has the page in place in that frame. The resize test now draws one frame only (the one the resize makes), and checks a height-only change too; it failed against the old code.
+- **The Windows wording.** On Windows a missing engine says *This computer can't show web pages: the Microsoft Edge WebView2 Runtime is missing. Install it from Microsoft's WebView2 download page.*; Linux keeps the WebKitGTK sentence. Only a WebView2 failure on a computer where no WebView2 Runtime is found (`wry::webview_version` fails) is a missing engine; any other failure is shown, on every platform and in both windows, as *This computer couldn't open the web page: {reason}*. Tests: `what_a_box_says_of_a_view_that_could_not_be_made_depends_on_the_computer` (app unit test) and `only_a_missing_webview2_runtime_is_a_missing_engine` (web-view).
+- **This record** no longer contradicts itself about `no_compiler_says_so`, and the guide's *Live web pages* now says that a packed or untitled talk runs its commands in a new empty folder, that tags sharing a `src` share one start with the first tag's `run`, `stop` and `wait`, and that `check` reports a `run` or `stop` that can't be run.
 
 ## Hand checks for the owner
 
@@ -75,13 +86,15 @@ Done: the spike's (above). None of these has been done:
 - [ ] **Two screens.** The page on the audience screen, and *Live on the audience screen* in the presenter window.
 - [ ] **The keys frame.** A click in the page: the frame and the one-time hint; a click outside gives the show its keys back.
 - [ ] **Without WebKitGTK.** The packaged app on a Linux without `libwebkit2gtk-4.1-0` installs and runs, and a page's box shows *This computer can't show web pages: WebKitGTK 4.1 is missing. Install it with: sudo apt install libwebkit2gtk-4.1-0*.
+- [ ] **The window shrinks (I4).** In a rehearsal, make the audience window shorter while it's bound by its width (bars above and below): the live page moves with the slide at once.
+- [ ] **The app killed mid-show (I3).** Present a talk whose `run` starts a server, then `kill -9` the app: within about 3 s the server is gone (`ps`), and no `--web-run-guard` process is left.
 - [ ] **The package.** `scripts/package-linux.sh` (its image now installs `libwebkit2gtk-4.1-dev`), and `the_staged_app_needs_nothing_else`, which now looks for the library; neither has run.
 
 ## Left over
 
-- On Windows, a missing WebView2 shows the WebKitGTK sentence.
 - `BadWindow` errors after about half the closes are caught and logged, but their source isn't found. Each close leaks a few KB (a hidden GTK window that `wry` never destroys).
 - A `<Web>` that comes only from a layout or a component isn't started (it shows its card); a rotated `<Web>` is placed unrotated.
 - Sub-resources of a page (pictures, scripts, fetches) aren't held to this computer; only top-level navigation is.
-- A second tag with the same `src` quietly takes the first one's `run`, `stop` and `wait`.
+- A second tag with the same `src` takes the first one's `run`, `stop` and `wait` (now said in the guide, not by `check`).
+- A service outside the run's process tree (`docker compose up -d`) can't be ended if the app dies: its `stop` never runs then.
 - The minor findings of each task's review are in the ledger.
