@@ -982,6 +982,17 @@ impl Deck {
         crate::web::src_problem(crate::slide::placed_tag(&self.talk.slides[index], source)?)
     }
 
+    /// The plain sentence saying why the `run` or `stop` of the web page at `source` on slide
+    /// `index` can't be run, if one can't, as [`Self::terminal_run_problem`] says it of a
+    /// terminal's command: `run` first. Read here, never run.
+    pub fn web_run_problem(&mut self, index: usize, source: &std::ops::Range<usize>) -> Option<String> {
+        if index >= self.slides.len() {
+            return None;
+        }
+        let on = self.specs(index).iter().find(|spec| spec.source.as_ref() == Some(source))?.web.clone()?;
+        crate::web::web_command_complaint(on.run.as_deref(), on.stop.as_deref())
+    }
+
     /// The plain sentence saying why the terminal recording at `source` on slide `index` can't be
     /// played, if it's a recording and it's been read and can't be, or it has no file. It's among
     /// the slide's notices too.

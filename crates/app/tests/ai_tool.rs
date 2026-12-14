@@ -1142,6 +1142,20 @@ fn check_reports_a_web_without_a_poster_and_a_bad_src() {
 }
 
 #[test]
+fn check_reports_a_web_run_or_stop_that_cant_be_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let talk = picture_talk(
+        dir.path(),
+        "<Web src=\"http://127.0.0.1:8765/\" run='sh -c \"unclosed' poster=\"still.png\" x=\"100\" y=\"100\" w=\"640\" h=\"360\" />\n\n---\n\n<Web src=\"http://127.0.0.1:8766/\" stop='make \"down' x=\"100\" y=\"600\" w=\"640\" h=\"360\" />\n",
+    );
+    let output = run(&["check", talk.to_str().unwrap()], dir.path());
+    assert_eq!(output.status.code(), Some(1));
+    let said = text(&output.stdout);
+    assert!(said.contains("Slide 1: The command to run has a quote that isn't closed."), "{said}");
+    assert!(said.contains("Slide 2: The stop command has a quote that isn't closed."), "{said}");
+}
+
+#[test]
 fn picture_of_a_web_slide_draws_the_card() {
     let dir = tempfile::tempdir().unwrap();
     let talk = picture_talk(dir.path(), "<Web src=\"http://127.0.0.1:8765/\" x=\"0\" y=\"0\" w=\"1920\" h=\"1080\" />\n");

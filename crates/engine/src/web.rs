@@ -109,6 +109,18 @@ pub(crate) fn read_web(tag: &Tag) -> WebRead {
     WebRead { src, written: written.to_string(), run, stop: command("stop"), wait_secs, poster, said }
 }
 
+/// Why a web page's `run` or `stop` can't be run, in the terminal's words for its own command,
+/// if one can't: `run` first, then `stop`, which is called the stop command. Read, never run.
+pub(crate) fn web_command_complaint(run: Option<&str>, stop: Option<&str>) -> Option<String> {
+    if let Some(Err(why)) = run.map(slides_terminal::split_command) {
+        return Some(why);
+    }
+    match stop.map(slides_terminal::split_command) {
+        Some(Err(why)) => Some(why.replacen("The command to run", "The stop command", 1)),
+        _ => None,
+    }
+}
+
 /// What a web page's box draws: its `poster`, `picture` if it could be read, scaled to fill the
 /// box, or else its card, the label above the address `shown`.
 pub(crate) fn web_still(picture: Option<(Arc<tiny_skia::Pixmap>, &str)>, shown: &str, size: (f32, f32), theme: &Theme, fonts: &mut Fonts) -> Vec<DisplayItem> {
