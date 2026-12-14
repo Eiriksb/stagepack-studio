@@ -222,6 +222,80 @@ pub fn ask_to_run(
     true
 }
 
+/// The title of the one question a show with live web pages asks.
+pub const WEB_TITLE: &str = "This talk starts web pages";
+
+/// What a show asks about its web pages, once: one line per command, `Runs …` or `Stops with …`,
+/// and whether *Always for this folder* is offered (only for a talk kept in a folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebQuestion {
+    pub lines: Vec<String>,
+    pub can_always: bool,
+}
+
+/// The words of a command as one line of [`WebQuestion`] shows them: a plain word as it is, and
+/// any other quoted, with whatever can't be told by eye written out, as the run question does.
+pub fn shown_command(words: &[String]) -> String {
+    let plain = |word: &String| !word.is_empty() && word.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\');
+    words.iter().map(|word| if plain(word) { word.clone() } else { visible(word) }).collect::<Vec<_>>().join(" ")
+}
+
+/// Asks `question` in `window` with the run dialog's buttons, ids and default (*Don't run*, also
+/// what Escape and Enter choose), and tells `answer` what was chosen, once. While another dialog is
+/// showing nothing is asked, `answer` hears nothing, and this says `false`.
+pub fn ask_web_to_run(window: &mut Window, cx: &mut App, question: WebQuestion, answer: impl FnOnce(RunAnswer, &mut Window, &mut App) + 'static) -> bool {
+    if window.has_active_dialog(cx) {
+        return false;
+    }
+    let answer = Rc::new(std::cell::RefCell::new(Some(answer)));
+    let finish = Rc::new(move |chosen: RunAnswer, window: &mut Window, cx: &mut App| -> bool {
+        let Some(answer) = answer.borrow_mut().take() else { return false };
+        answer(chosen, window, cx);
+        true
+    });
+    let no_focus = cx.focus_handle();
+    let no_focus_later = no_focus.clone();
+    window.open_dialog(cx, {
+        let finish = finish.clone();
+        move |dialog, _, cx| {
+            let choose = |chosen: RunAnswer| {
+                let finish = finish.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if finish(chosen, window, cx) {
+                        window.close_dialog(cx);
+                    }
+                }
+            };
+            let (escape, enter) = (finish.clone(), finish.clone());
+            let mono = cx.theme().mono_font_family.clone();
+            let lines: Vec<SharedString> = question.lines.iter().map(|line| SharedString::from(line.clone())).collect();
+            dialog
+                .title(div().id(RUN_TITLE_ID).test_support().aria_label(WEB_TITLE).child(WEB_TITLE))
+                .close_button(false)
+                .overlay_closable(false)
+                .on_cancel(move |_, window, cx| escape(RunAnswer::DontRun, window, cx))
+                .on_ok(move |_, window, cx| enter(RunAnswer::DontRun, window, cx))
+                .child(
+                    v_flex().id(RUN_ASK_ID).test_support().aria_label(WEB_TITLE).gap_1().font_family(mono).children(lines.into_iter().enumerate().map(
+                        |(index, line)| div().id((RUN_LINE_ID, index)).test_support().aria_label(line.clone()).min_w_0().whitespace_normal().child(line),
+                    )),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new(RUN_NO_ID).primary().label("Don't run").track_focus(&no_focus).on_click(choose(RunAnswer::DontRun)))
+                        .when(question.can_always, |footer| {
+                            footer.child(Button::new(RUN_ALWAYS_ID).ghost().label("Always for this folder").on_click(choose(RunAnswer::Always)))
+                        })
+                        .child(Button::new(RUN_YES_ID).ghost().label("Run").on_click(choose(RunAnswer::Run))),
+                )
+        }
+    });
+    window.defer(cx, move |window, cx| no_focus_later.focus(window, cx));
+    true
+}
+
 /// `text` as it can be seen: quoted, with a quote or a backslash escaped as the tag does, and
 /// anything that hides written out, so what shows is exactly what runs.
 fn visible(text: &str) -> String {

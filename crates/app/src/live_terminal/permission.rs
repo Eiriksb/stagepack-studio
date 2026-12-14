@@ -671,7 +671,7 @@ pub fn plan(talk: &TalkPlace, command: &[String]) -> Result<Plan, String> {
     plan_with_path(talk, command, std::env::var_os("PATH").as_deref())
 }
 
-fn decide(plan: &Plan, session: &SessionYes, remembered: &RunPermissions) -> Decision {
+pub(crate) fn decide(plan: &Plan, session: &SessionYes, remembered: &RunPermissions) -> Decision {
     if session.refused(&plan.key) {
         return Decision::Refused;
     }

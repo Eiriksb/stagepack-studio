@@ -22,6 +22,7 @@ pub mod insert_tools;
 mod interactive;
 pub mod large_files;
 pub mod live_terminal;
+pub mod live_web;
 pub mod inspector;
 pub mod layout_picker;
 pub mod library;

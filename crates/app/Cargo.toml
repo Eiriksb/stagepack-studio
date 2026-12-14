@@ -70,7 +70,8 @@ ruzstd = "=0.9.1"
 [target.'cfg(windows)'.dependencies]
 # A command run from a terminal prints into it, though the shipped program has no console of its own.
 # And the live web page's engine library is loaded only when a show opens its first page.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader"] }
+# And what a talk's web page runs is held in a Job object, so the whole tree ends with the show.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 # Also loads the live web page's engine library (`dlopen`) only when a show opens its first page.
