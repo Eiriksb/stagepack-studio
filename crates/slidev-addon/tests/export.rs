@@ -747,3 +747,28 @@ fn slidev_bakes_a_refused_page() {
     assert!(markdown.contains("stagepack-baked/1-0.png") && markdown.contains("stagepack-baked/1-1.png"), "{markdown}");
     assert!(report.notices.is_empty(), "{:?}", report.notices);
 }
+
+#[test]
+fn an_address_with_marks_stays_inside_the_iframes_attribute() {
+    let source = "# Page\n\n<Web src=\"http://localhost/<script>&x=1\" x=\"100\" y=\"200\" w=\"960\" h=\"540\" />\n\n<Web src=\"HTTP://LOCALHOST:3000/a\" x=\"100\" y=\"800\" w=\"96\" h=\"54\" />\n";
+    let (bundle, _) = export_with(source, Vec::new());
+    let markdown = slides_md(&bundle);
+    assert_eq!(markdown.matches("<iframe").count(), 2, "{markdown}");
+    assert!(!markdown.contains("<script") && markdown.contains("&lt;script&gt;"), "{markdown}");
+    assert!(markdown.contains("src=\"HTTP://LOCALHOST:3000/a\""), "{markdown}");
+}
+
+#[test]
+fn a_lookalike_address_is_baked_not_an_iframe() {
+    let lookalikes = ["http://127.0.0.1.evil.com/", "http://localhost@evil.com/", "http://[::1]x/", "http://localhost:99999/"];
+    let source: String = std::iter::once("# Page\n\n".to_string()).chain(lookalikes.iter().enumerate().map(|(at, src)| format!("<Web src=\"{src}\" x=\"100\" y=\"{}\" w=\"96\" h=\"54\" />\n\n", 100 + at * 100))).collect();
+    let mut files = vec![index(&(0..lookalikes.len()).map(|n| baked(1, n, "Web", (100.0, 100.0, 96.0, 54.0), &[], false)).collect::<Vec<_>>())];
+    files.extend((0..lookalikes.len()).map(|n| file(&format!("baked/1/{n}.png"), PNG)));
+    let (bundle, report) = export_with(&source, files);
+    let markdown = slides_md(&bundle);
+    assert!(!markdown.contains("<iframe"), "{markdown}");
+    for n in 0..lookalikes.len() {
+        assert!(markdown.contains(&format!("stagepack-baked/1-{n}.png")), "{markdown}");
+    }
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+}
