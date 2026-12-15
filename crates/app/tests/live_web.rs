@@ -441,7 +441,11 @@ fn a_run_that_wont_end_when_asked_is_made_to() {
     let (mut yes, mut perms) = (SessionYes::new(), permissions_in(data.path()));
     let mut runs = runs_answered(&source, folder.path(), RunAnswer::Run, &mut yes, &mut perms);
     runs.begin(Instant::now(), &yes, &perms);
-    step_for(&mut runs, Duration::from_millis(1300));
+    // A busy computer can take a while to start it.
+    let start = Instant::now();
+    while processes_with("sleep 31420").is_empty() && start.elapsed() < Duration::from_secs(15) {
+        step_for(&mut runs, Duration::from_millis(50));
+    }
     assert_eq!(processes_with("sleep 31420").len(), 1);
     let ending = Instant::now();
     runs.end();
