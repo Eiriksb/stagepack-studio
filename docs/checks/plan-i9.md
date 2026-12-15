@@ -78,13 +78,13 @@ The final whole-branch review (`.superpowers/sdd/2026-12-14-plan-i9-web-tag/fina
 
 ## Hand checks for the owner
 
-Done: the spike's (above). None of these has been done:
+Done: the spike's (above), and on 15 December 2026, on X11 with one show of a small talk (a test page and the drone studio), the two ticked below. The rest haven't been done:
 
 - [ ] **Windows.** Build on the owner's PC (`scripts/test-all.ps1 -Quick`): the Job-object code in `crates/app/src/live_web` and the WebView2 path of `crates/web-view` have never been compiled. Then a page in a show through WebView2, and a `run` whose service is ended with the show.
-- [ ] **The drone studio, end to end.** A talk with `<Web src="http://127.0.0.1:8765/studio.html" run="make -C … up" stop="make -C … down" poster=…>`: the question, `make up`, *Starting…*, the page and its map, then `make down` when the show ends.
+- [x] **The drone studio, end to end.** A talk with `<Web src="http://127.0.0.1:8765/studio.html" run="make -C … up" stop="make -C … down" poster=…>`: the question, `make up`, *Starting…*, the page and its map, then `make down` when the show ends. The owner ran it and said it all worked; afterwards nothing was listening on either page's port and no server, guard or web process was left. Whether the show was ended first or the app was quit during it wasn't noted.
 - [ ] **Quitting mid-show.** Quit the app while a page's show is on, then check with `ps` that `stop` ran and the server is gone.
 - [ ] **Two screens.** The page on the audience screen, and *Live on the audience screen* in the presenter window.
-- [ ] **The keys frame.** A click in the page: the frame and the one-time hint; a click outside gives the show its keys back.
+- [x] **The keys frame.** A click in the page: the frame and the one-time hint; a click outside gives the show its keys back. Worked in the same show.
 - [ ] **Without WebKitGTK.** The packaged app on a Linux without `libwebkit2gtk-4.1-0` installs and runs, and a page's box shows *This computer can't show web pages: WebKitGTK 4.1 is missing. Install it with: sudo apt install libwebkit2gtk-4.1-0*.
 - [ ] **The window shrinks (I4).** In a rehearsal, make the audience window shorter while it's bound by its width (bars above and below): the live page moves with the slide at once.
 - [ ] **The app killed mid-show (I3).** Present a talk whose `run` starts a server, then `kill -9` the app: within about 3 s the server is gone (`ps`), and no `--web-run-guard` process is left.
