@@ -67,7 +67,7 @@ Every other test passed, including every I9 test. The Windows run is still owed.
 
 ## The final review's fix wave
 
-The final whole-branch review (`.superpowers/sdd/2026-12-14-plan-i9-web-tag/final-review.md`) found four Important issues and two must-fix minors. Each fix has a test that failed first:
+The final whole-branch review found four Important issues and two must-fix minors. Each fix has a test that failed first:
 
 - **`check` and a `<Web>` command that can't be run (I1).** `check` now says what it says of a terminal's: `run` with the terminal's own sentence, `stop` as *The stop command …* (`Deck::web_run_problem`). Test: `check_reports_a_web_run_or_stop_that_cant_be_run` (`ai_tool`).
 - **A show started while the last one's pages are ending (I2).** A new show doesn't begin its pages (check them, start its runs) until every earlier show's ending, `stop`s included, is done; its boxes say *Starting…* meanwhile, and no frame waits. Before, the old service counted as already up, and the old `stop` took it down mid-show. Test: `a_show_started_while_the_last_one_ends_waits_for_its_stop` (`ui_web`).
@@ -97,4 +97,12 @@ Done: the spike's (above), and on 15 December 2026, on X11 with one show of a sm
 - Sub-resources of a page (pictures, scripts, fetches) aren't held to this computer; only top-level navigation is.
 - A second tag with the same `src` takes the first one's `run`, `stop` and `wait` (now said in the guide, not by `check`).
 - A service outside the run's process tree (`docker compose up -d`) can't be ended if the app dies: its `stop` never runs then.
-- The minor findings of each task's review are in the ledger.
+- To fix next: if the app's program is replaced while it runs (a reinstall), later runs go unguarded with no sign, as the guard's program is looked for by name; and if the app dies while a `stop` is running, that `stop` is ended after 3 s, half done.
+- A `stop` is given 10 s. The drone studio's `make down` allows its container 30 s; in the owner's show it was done in time.
+- Other minor findings: an unplaced `<Web>` becomes a 1280x720 `iframe` in the Slidev export while the app shows nothing; a `<Web>` in a sentence gets two notices; what a `stop` leaves behind is killed with no grace; `install.sh` doesn't notice a missing engine library; the question's "long" counts written lines, not wrapped ones; `swv_*` calls other than `swv_open` don't catch a panic; asking who has the keys is a round trip to X each time; the address parser and some hide rules are thinly tested.
+
+## The last runs
+
+- On `plan-i9` at 91c9830, `test-all --quick` had four timed tests fail on a busy computer; all pass when rerun. One, `a_run_that_wont_end_when_asked_is_made_to`, didn't wait long enough for its process and now does (64da248). The other three are `slides-components` examples this plan doesn't touch.
+- `the_cargo_file_works_with_cargo` passes again since `serde` 1.0.230 was downloaded.
+- On `main` after the merge (103bca6), `test-all --quick`: **all steps ok** (clippy, workspace, components, packaging).
