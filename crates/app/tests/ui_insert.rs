@@ -254,7 +254,7 @@ fn the_picture_tool_is_on_the_insert_tab(cx: &mut TestAppContext) {
         assert_eq!(window.find(INSERT_PICTURE_ID).label(), Some("Picture"));
         assert_eq!(window.find(INSERT_SHAPES_ID).label(), Some("Shapes"));
         assert_eq!(window.find(INSERT_TEXT_BOX_ID).label(), Some("Text box"));
-        assert!(window.find_by_label("Pictures").visible(), "the group's caption");
+        assert!(window.find_by_label("Media").visible(), "the group's caption");
     });
 }
 

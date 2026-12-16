@@ -112,6 +112,34 @@ struct WaitingPaste {
 }
 
 impl WorkspaceView {
+    /// Puts the web page `chosen` in the Web page tool's panel on the slide, or makes the one
+    /// being changed what was chosen, as one step.
+    pub(super) fn use_web_page(&mut self, chosen: &crate::web_page_tool::WebPageChosen, cx: &mut Context<Self>) {
+        let crate::web_page_tool::WebPageChosen { change, src, run, stop, wait } = chosen;
+        let (run, stop) = (run.as_deref(), stop.as_deref());
+        let Some(thing) = change else {
+            self.edit(|document| document.insert_web_page(src, run, stop, *wait), cx);
+            return;
+        };
+        let wait = wait.map(|wait| wait.to_string());
+        let mut values = vec![("src", Some(src.as_str())), ("run", run), ("stop", stop)];
+        // How long it's waited for stays as it was, unless a way that was found says.
+        if wait.is_some() {
+            values.push(("wait", wait.as_deref()));
+        }
+        self.edit(|document| document.set_attrs_of(thing, &values), cx);
+    }
+
+    /// Opens the Web page tool's panel to change the web page selected, if one is.
+    pub(super) fn change_web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let document = document.read(cx);
+        let Some(thing) = document.selected().cloned() else { return };
+        let Some(tag) = slides_format::find_tag(document.talk(), thing.slide, &thing.source).filter(|tag| tag.name == slides_engine::WEB_TAG) else { return };
+        let values = ["src", "run", "stop"].map(|name| tag.attr(name).unwrap_or_default().to_string());
+        self.ribbon.update(cx, |ribbon, cx| ribbon.change_web_page(thing, values, window, cx));
+    }
+
     /// Asks for pictures in the system's dialog, and puts each on the slide.
     pub(super) fn ask_for_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {

@@ -12,6 +12,7 @@
 mod guard;
 mod probe;
 mod process;
+pub mod suggest;
 
 use std::path::PathBuf;
 use std::thread::JoinHandle;

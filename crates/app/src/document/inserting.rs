@@ -114,6 +114,15 @@ impl Document {
         self.insert_sized(INSERT_BUTTON, slides_engine::BUTTON_TAG, &insert::NEW_BUTTON, insert::BUTTON_SIZE, None)
     }
 
+    /// Puts a live web page at `src` on the current slide as [`Self::insert_sized`] does, with the
+    /// commands that start and stop what serves it and the seconds it's waited for, where given.
+    pub fn insert_web_page(&mut self, src: &str, run: Option<&str>, stop: Option<&str>, wait: Option<u32>) -> Result<Vec<usize>, EditRefused> {
+        let wait = wait.map(|wait| wait.to_string());
+        let given = [("src", Some(src)), ("run", run), ("stop", stop), ("wait", wait.as_deref())];
+        let attrs: Vec<(&str, &str)> = given.into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
+        self.insert_sized(insert::INSERT_WEB_PAGE, slides_engine::WEB_TAG, &attrs, insert::WEB_PAGE_SIZE, None)
+    }
+
     /// Starts typing in a new text box on the current slide, which isn't written until something
     /// is typed in it: the first character typed writes it, with that character, as one step
     /// named "Insert text box". Till then it's nothing of the talk's: no change, no step, nothing

@@ -33,6 +33,7 @@ use crate::document::{Document, EditRefused, OpenProblem, Reload, SLIDES_FILE, T
 use crate::export::{self, ExportKind, stagepack_executable};
 use crate::icon_picker::{self, IconPicked, IconPicker};
 use crate::palette::{self, InsertComponent};
+use crate::web_page_tool::{ChangeWebPage, WebPageChosen, WebPageTool};
 use crate::insert_tools::{InsertButton, InsertMap, InsertModel, InsertPicture, InsertShape, InsertTerminal, InsertTextBox, InsertVideo};
 use crate::layout_picker::SetLayout;
 use crate::inspector::{self, Inspector};
@@ -611,6 +612,7 @@ pub struct WorkspaceView {
     /// The slide shows the steps things come in on while the Animate tab is open.
     _tab_changed: Subscription,
     _component_picked: Subscription,
+    _web_page_chosen: Subscription,
     _start_asked: Option<Subscription>,
 }
 
@@ -763,9 +765,14 @@ impl WorkspaceView {
             this.insert_icon(picked.0, cx);
             this.keyboard_to_the_slide(window, cx);
         });
+        let web_page = cx.new(|cx| WebPageTool::new(document.clone(), window, cx));
+        let web_page_chosen = cx.subscribe_in(&web_page, window, |this, _, chosen: &WebPageChosen, window, cx| {
+            this.use_web_page(chosen, cx);
+            this.keyboard_to_the_slide(window, cx);
+        });
         let slide_focus = slide_editor.read(cx).focus_handle().clone();
         let ribbon = cx.new(|cx| {
-            Ribbon::new(document.clone(), clipboard_tools.clone(), text_tools, icon_picker, slide_focus, panels, cx)
+            Ribbon::new(document.clone(), clipboard_tools.clone(), text_tools, (icon_picker, web_page), slide_focus, panels, cx)
         });
         // Typing in an area goes on while the Animate tab's tools, which act on it, have the keyboard.
         let animate_focus = ribbon.read(cx).animate_focus().clone();
@@ -956,6 +963,7 @@ impl WorkspaceView {
             _table_picked: table_picked,
             _tab_changed: tab_changed,
             _component_picked: component_picked,
+            _web_page_chosen: web_page_chosen,
             _start_asked: None,
         };
         view.always_build = view.is_always_built();
@@ -2420,6 +2428,7 @@ impl Render for WorkspaceView {
                 this.edit(Document::insert_button, cx);
                 this.keyboard_to_the_slide(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ChangeWebPage, window, cx| this.change_web_page(window, cx)))
             .on_action(cx.listener(|this, _: &TableRowAbove, _, cx| this.edit(|document| document.add_row(false), cx)))
             .on_action(cx.listener(|this, _: &TableRowBelow, _, cx| this.edit(|document| document.add_row(true), cx)))
             .on_action(cx.listener(|this, _: &TableColumnLeft, _, cx| this.edit(|document| document.add_column(false), cx)))

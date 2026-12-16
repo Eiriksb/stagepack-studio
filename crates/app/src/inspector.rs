@@ -70,6 +70,8 @@ pub const INSPECTOR_TERMINAL_FACTS_ID: &str = "inspector-terminal-facts";
 pub const INSPECTOR_TERMINAL_PROBLEM_ID: &str = "inspector-terminal-problem";
 /// The line saying how many views a 3D model selected has, one a click in the show.
 pub const INSPECTOR_MODEL_VIEWS_ID: &str = "inspector-model-views";
+/// The button that opens the Web page tool's panel for the web page selected.
+pub const INSPECTOR_WEB_PAGE_ID: &str = "inspector-web-page";
 /// The button that adds the view a 3D model being turned is shown from to its views.
 pub const INSPECTOR_ADD_VIEW_ID: &str = "inspector-add-view";
 /// The button that takes away a 3D model's views.

@@ -36,6 +36,10 @@ pub const INSERT_MODEL: &str = "Insert 3D model";
 pub const INSERT_MAP: &str = "Insert map";
 pub const INSERT_TERMINAL: &str = "Insert terminal recording";
 pub const INSERT_BUTTON: &str = "Insert button";
+pub const INSERT_WEB_PAGE: &str = "Insert web page";
+
+/// The size of a new web page: large enough to be used, with the slide's heading above it.
+pub const WEB_PAGE_SIZE: (f32, f32) = (1600.0, 800.0);
 
 /// What a new button is written with: words on it, and an action every slide has, so that
 /// nothing's wrong with it until it's given its own.

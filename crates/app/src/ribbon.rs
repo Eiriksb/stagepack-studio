@@ -15,12 +15,13 @@ use gpui_kit::*;
 use crate::animate_tools;
 use crate::arrange_tools;
 use crate::clipboard_tools::ClipboardTools;
-use crate::document::Document;
+use crate::document::{Document, Selected};
 use crate::icon_picker::IconPicker;
 use crate::layout_picker::{SetLayout, layout_tiles};
 use crate::palette::ComponentList;
 use crate::table_tools::{self, TableGrid};
 use crate::text_tools::TextTools;
+use crate::web_page_tool::WebPageTool;
 use crate::workspace_view::{
     AddSlide, DeleteSlide, DuplicateSlide, KEY_CONTEXT, NewSlide, Present, Redo, Rehearse, Save,
     ToggleHidden, ToggleInspector, ToggleMarkdown, ToggleNotes, ToggleSlideList, Undo,
@@ -133,6 +134,8 @@ pub struct Ribbon {
     table_grid: Entity<TableGrid>,
     /// What the Insert tab's Component tool opens.
     component_list: Entity<ComponentList>,
+    /// What the Insert tab's Web page tool opens.
+    web_page: Entity<WebPageTool>,
     /// The slide's keyboard, which the Arrange menu gives back once it closes.
     slide_focus: FocusHandle,
     /// What holds the Animate tab's tools: the keyboard can go there, as to a menu they open,
@@ -148,6 +151,7 @@ pub struct Ribbon {
     _picker_changed: Subscription,
     _grid_changed: Subscription,
     _list_changed: Subscription,
+    _web_page_changed: Subscription,
 }
 
 impl Ribbon {
@@ -155,7 +159,7 @@ impl Ribbon {
         document: Option<Entity<Document>>,
         clipboard_tools: Entity<ClipboardTools>,
         text_tools: Entity<TextTools>,
-        icon_picker: Entity<IconPicker>,
+        (icon_picker, web_page): (Entity<IconPicker>, Entity<WebPageTool>),
         slide_focus: FocusHandle,
         panels: Panels,
         cx: &mut Context<Self>,
@@ -169,6 +173,7 @@ impl Ribbon {
         let grid_changed = cx.observe(&table_grid, |_, _, cx| cx.notify());
         let component_list = cx.new(|cx| ComponentList::new(document.clone(), cx));
         let list_changed = cx.observe(&component_list, |_, _, cx| cx.notify());
+        let web_page_changed = cx.observe(&web_page, |_, _, cx| cx.notify());
         Ribbon {
             document,
             clipboard_tools,
@@ -176,6 +181,7 @@ impl Ribbon {
             icon_picker,
             table_grid,
             component_list,
+            web_page,
             slide_focus,
             animate_focus: cx.focus_handle(),
             tab: RibbonTab::default(),
@@ -186,6 +192,7 @@ impl Ribbon {
             _picker_changed: picker_changed,
             _grid_changed: grid_changed,
             _list_changed: list_changed,
+            _web_page_changed: web_page_changed,
         }
     }
 
@@ -201,6 +208,20 @@ impl Ribbon {
     /// The grid of sizes the Insert tab's Table tool opens.
     pub fn table_grid(&self) -> &Entity<TableGrid> {
         &self.table_grid
+    }
+
+    /// Shows the Insert tab, and the Web page tool's panel on it to change `thing`.
+    pub fn change_web_page(&mut self, thing: Selected, values: [String; 3], window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = RibbonTab::Insert;
+        // The tool is near the row's start, which the panel hangs from.
+        self.scroll.set_offset(Point::default());
+        self.web_page.update(cx, |panel, cx| panel.open_to_change(thing, values, window, cx));
+        cx.notify();
+    }
+
+    /// The panel the Insert tab's Web page tool opens.
+    pub fn web_page(&self) -> &Entity<WebPageTool> {
+        &self.web_page
     }
 
     /// The list of components the Insert tab's Component tool opens.
@@ -585,13 +606,14 @@ impl Render for Ribbon {
             self.icon_picker.update(cx, |picker, cx| picker.close(cx));
             self.table_grid.update(cx, |grid, cx| grid.set_open(false, cx));
             self.component_list.update(cx, |list, cx| list.set_open(false, cx));
+            self.web_page.update(cx, |panel, cx| panel.close(cx));
         }
         let groups = match self.tab {
             RibbonTab::Home => self.home(cx),
             RibbonTab::SlideShow => self.slide_show(cx),
             RibbonTab::View => self.view(cx),
             RibbonTab::Insert => {
-                crate::insert_tools::insert_tab(self.document.is_some(), &self.icon_picker, &self.table_grid, &self.component_list, cx)
+                crate::insert_tools::insert_tab(self.document.is_some(), &self.icon_picker, &self.table_grid, &self.component_list, &self.web_page, cx)
             }
             RibbonTab::Animate => {
                 let here = self.document.as_ref().map(|document| document.update(cx, |document, _| document.animate_here())).unwrap_or_default();

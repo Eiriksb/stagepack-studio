@@ -53,6 +53,7 @@ pub mod text_editing;
 pub mod text_tools;
 pub mod video_player;
 pub mod watcher;
+pub mod web_page_tool;
 pub mod web_view;
 pub mod workspace_view;
 pub mod working_copies;

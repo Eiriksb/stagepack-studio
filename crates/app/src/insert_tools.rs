@@ -1,8 +1,9 @@
-//! The Insert tab's tools: Picture, Video, Model, Map, Terminal recording, the Shapes list, Text box, Button, Icon, Table and Component. What
+//! The Insert tab's tools: Picture, Video, Web page, Model, Map, Terminal recording, the Shapes list, Text box, Button, Icon, Table and Component. What
 //! they put on the slide is [`crate::insert`]'s and [`crate::document::Document`]'s; the window
 //! does what they ask. Icon opens the [`IconPicker`], whose pick the window hears of, Table the
 //! [`TableGrid`], whose square clicked asks for a table that size, and Component the
-//! [`ComponentList`], whose entry clicked asks for that component.
+//! [`ComponentList`], whose entry clicked asks for that component. Web page opens the
+//! [`WebPageTool`], which asks for what's chosen in it.
 
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,6 +16,7 @@ use crate::icon_picker::IconPicker;
 use crate::palette::ComponentList;
 use crate::ribbon::group;
 use crate::table_tools::TableGrid;
+use crate::web_page_tool::WebPageTool;
 
 pub const INSERT_PICTURE_ID: &str = "insert-picture";
 /// The Video tool, which asks for a video file to put on the slide.
@@ -25,6 +27,8 @@ pub const INSERT_MODEL_ID: &str = "insert-model";
 pub const INSERT_MAP_ID: &str = "insert-map";
 /// The Terminal recording tool, which asks for a terminal recording's file to put on the slide.
 pub const INSERT_TERMINAL_ID: &str = "insert-terminal";
+/// The Web page tool, which opens the panel that puts a running page or app on the slide.
+pub const INSERT_WEB_PAGE_ID: &str = "insert-web-page";
 /// The Shapes button, which lists the shapes.
 pub const INSERT_SHAPES_ID: &str = "insert-shapes";
 pub const INSERT_TEXT_BOX_ID: &str = "insert-text-box";
@@ -71,6 +75,7 @@ pub fn insert_tab(
     icon_picker: &Entity<IconPicker>,
     table_grid: &Entity<TableGrid>,
     component_list: &Entity<ComponentList>,
+    web_page: &Entity<WebPageTool>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let shapes = Button::new(INSERT_SHAPES_ID)
@@ -89,53 +94,29 @@ pub fn insert_tab(
         });
     vec![
         group(
-            "Pictures",
+            "Media",
             vec![
                 tool(INSERT_PICTURE_ID, Icons::ImagePlus, "Picture")
                     .tooltip("Put a picture from a file on the slide")
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertPicture.boxed_clone(), cx))
                     .into_any_element(),
-            ],
-            cx,
-        ),
-        group(
-            "Video",
-            vec![
                 tool(INSERT_VIDEO_ID, Icons::Video, "Video")
                     .tooltip("Put a video from a file on the slide")
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertVideo.boxed_clone(), cx))
                     .into_any_element(),
-            ],
-            cx,
-        ),
-        group(
-            "3D models",
-            vec![
                 tool(INSERT_MODEL_ID, Icons::Box, "Model")
                     .tooltip("Put a 3D model from a file on the slide")
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertModel.boxed_clone(), cx))
                     .into_any_element(),
-            ],
-            cx,
-        ),
-        group(
-            "Maps",
-            vec![
                 tool(INSERT_MAP_ID, Icons::Map, "Map")
                     .tooltip("Put a map of a GeoJSON, GPX or CSV file on the slide")
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertMap.boxed_clone(), cx))
                     .into_any_element(),
-            ],
-            cx,
-        ),
-        group(
-            "Recordings",
-            vec![
-                tool(INSERT_TERMINAL_ID, Icons::SquareTerminal, "Terminal recording")
+                tool(INSERT_TERMINAL_ID, Icons::SquareTerminal, "Recording").accessibility_label("Terminal recording")
                     .tooltip("Put a recording of a terminal, made by asciinema, on the slide")
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertTerminal.boxed_clone(), cx))
@@ -143,6 +124,7 @@ pub fn insert_tab(
             ],
             cx,
         ),
+        group("Live", vec![web_page_tool(has_talk, web_page, cx)], cx),
         group(
             "Shapes",
             vec![
@@ -176,6 +158,23 @@ fn component_tool(has_talk: bool, list: &Entity<ComponentList>, cx: &App) -> Any
     Popover::new("insert-component-list")
         .open(list.read(cx).is_open())
         .on_open_change(move |open, _, cx| opened.update(cx, |list, cx| list.set_open(*open, cx)))
+        .trigger(button)
+        .content(move |_, _, _| shown.clone())
+        .into_any_element()
+}
+
+/// The Web page tool, which opens `panel` under it.
+fn web_page_tool(has_talk: bool, panel: &Entity<WebPageTool>, cx: &App) -> AnyElement {
+    let button = tool(INSERT_WEB_PAGE_ID, Icons::Globe, "Web page").tooltip("Show a running page or app, such as one in Docker, on the slide");
+    if !has_talk {
+        return button.disabled(true).into_any_element();
+    }
+    let focus = panel.read(cx).focus(cx);
+    let (opened, shown) = (panel.clone(), panel.clone());
+    Popover::new("insert-web-page-panel")
+        .open(panel.read(cx).is_open())
+        .on_open_change(move |open, window, cx| opened.update(cx, |panel, cx| panel.set_open(*open, window, cx)))
+        .track_focus(&focus)
         .trigger(button)
         .content(move |_, _, _| shown.clone())
         .into_any_element()
