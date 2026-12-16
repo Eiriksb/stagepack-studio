@@ -97,12 +97,20 @@ Done: the spike's (above), and on 15 December 2026, on X11 with one show of a sm
 - Sub-resources of a page (pictures, scripts, fetches) aren't held to this computer; only top-level navigation is.
 - A second tag with the same `src` takes the first one's `run`, `stop` and `wait` (now said in the guide, not by `check`).
 - A service outside the run's process tree (`docker compose up -d`) can't be ended if the app dies: its `stop` never runs then.
-- To fix next: if the app's program is replaced while it runs (a reinstall), later runs go unguarded with no sign, as the guard's program is looked for by name; and if the app dies while a `stop` is running, that `stop` is ended after 3 s, half done.
+- If the app dies while a `stop` is running, stops that hadn't started yet don't run. On Windows the running one is still ended with the app, at once.
 - A `stop` is given 10 s. The drone studio's `make down` allows its container 30 s; in the owner's show it was done in time.
 - Other minor findings: an unplaced `<Web>` becomes a 1280x720 `iframe` in the Slidev export while the app shows nothing; a `<Web>` in a sentence gets two notices; what a `stop` leaves behind is killed with no grace; `install.sh` doesn't notice a missing engine library; the question's "long" counts written lines, not wrapped ones; `swv_*` calls other than `swv_open` don't catch a panic; asking who has the keys is a round trip to X each time; the address parser and some hide rules are thinly tested.
+
+## Fixed after the merge
+
+Both are tested in `web_run_guard`, which plays the app with a copy of itself and kills it with SIGKILL; each scene failed first.
+
+- **A reinstall while the app is open** (Linux). The app looked for its guard by its own file name, which Linux gives as `stagepack-studio (deleted)` once the file is replaced, so later runs went unguarded with no sign. The guard is now the running program itself (`/proc/self/exe`), whatever is at its path.
+- **A `stop` running when the app dies** (Unix). Its guard now lets it finish within the 10 s a `stop` is given, counted from its start, before it sends TERM.
 
 ## The last runs
 
 - On `plan-i9` at 91c9830, `test-all --quick` had four timed tests fail on a busy computer; all pass when rerun. One, `a_run_that_wont_end_when_asked_is_made_to`, didn't wait long enough for its process and now does (64da248). The other three are `slides-components` examples this plan doesn't touch.
 - `the_cargo_file_works_with_cargo` passes again since `serde` 1.0.230 was downloaded.
 - On `main` after the merge (103bca6), `test-all --quick`: **all steps ok** (clippy, workspace, components, packaging).
+- With the two fixes above, the steps of `test-all --quick`: clippy, components and packaging ok; in workspace four tests failed on a busy computer and passed when rerun (`a_guest_that_loops_while_loading_is_stopped`, `any_bytes_read_or_say_why` and its named cases, `the_question_comes_when_an_online_map_is_first_on_screen_in_the_editor`).

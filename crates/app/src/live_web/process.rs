@@ -62,8 +62,10 @@ pub(crate) struct Running {
 
 impl Running {
     /// Starts `program` with `args` in `folder`, in a tree of its own. With `keep_output`, what it
-    /// prints is read for its last line; otherwise it goes nowhere.
-    pub(crate) fn start(program: &str, args: &[String], folder: &Path, keep_output: bool) -> std::io::Result<Running> {
+    /// prints is read for its last line; otherwise it goes nowhere. If the app dies, it may still
+    /// finish by itself until `to_finish` after its start, and is ended then (on Windows it's
+    /// ended with the app, whatever `to_finish` is).
+    pub(crate) fn start(program: &str, args: &[String], folder: &Path, keep_output: bool, to_finish: Duration) -> std::io::Result<Running> {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder).stdin(Stdio::null());
         if keep_output {
@@ -85,7 +87,7 @@ impl Running {
         }
         let mut child = command.spawn()?;
         #[cfg(unix)]
-        let guard = match super::guard::Guard::start(child.id()) {
+        let guard = match super::guard::Guard::start(child.id(), to_finish) {
             Ok(guard) => guard,
             Err(error) => {
                 // A tree nothing would end were the app to die isn't left running.
@@ -95,6 +97,8 @@ impl Running {
                 return Err(std::io::Error::new(error.kind(), format!("the guard that ends it with the app couldn't start: {error}")));
             }
         };
+        #[cfg(not(unix))]
+        let _ = to_finish;
         #[cfg(windows)]
         let job = job::Job::holding(&child);
         let last = Arc::new(Mutex::new(LastLine::default()));

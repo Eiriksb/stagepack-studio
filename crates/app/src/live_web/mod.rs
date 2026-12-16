@@ -331,7 +331,7 @@ impl WebRuns {
             return;
         }
         let words = plan.key().command();
-        command.life = match Running::start(&words[0], &words[1..], &folder, true) {
+        command.life = match Running::start(&words[0], &words[1..], &folder, true, Duration::ZERO) {
             Ok(process) => {
                 command.ours = true;
                 command.process = Some(process);
@@ -422,7 +422,7 @@ impl WebRuns {
             }
             let words = plan.key().command().to_vec();
             let Ok(folder) = self.folder() else { continue };
-            if let Ok(mut process) = Running::start(&words[0], &words[1..], &folder, false) {
+            if let Ok(mut process) = Running::start(&words[0], &words[1..], &folder, false, STOP_WAIT) {
                 self.commands[index].ours = true;
                 process.wait_for(STOP_WAIT);
                 // Whatever it left, or itself if it's still going, ends now.

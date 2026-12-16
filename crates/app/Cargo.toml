@@ -14,6 +14,11 @@ name = "stagepack-studio-console"
 path = "src/bin/stagepack-studio-console.rs"
 required-features = ["windows-console"]
 
+# It plays the app itself, started again under the app's name, so it has its own main.
+[[test]]
+name = "web_run_guard"
+harness = false
+
 [features]
 # Builds the console twin.
 windows-console = []
