@@ -90,7 +90,7 @@ This project fixes those three. It ships a starter set, so a talk with the look 
 
 ### The library
 
-- The library is a folder in the app's data folder (`<data>/components`, laid out as a talk's: `<Name>.rs` and a `build` folder with `index.json`). It is created with the starter set the first time the app runs with this version. A later version of the app adds only starter components the library doesn't have by that name, and never overwrites one.
+- The library is a folder in the app's data folder (`<data>/components`, laid out as a talk's: `<Name>.rs` and a `build` folder with `index.json`). It is created with the starter set the first time the app runs with this version. A later version of the app adds the starter components the library was never given, and (decided 2026-12-17) replaces one that is still, word for word, an earlier version of it. One that was edited, came from someone else or was removed is left as it is.
 - *Components…* in the File menu opens a window listing the library: each component's name, its one-line comment, and whether it's built. From there you can:
   - **open its file** in the computer's editor for `.rs` files;
   - **build it** again;
@@ -188,7 +188,7 @@ Each is one file of a few dozen lines at most, with comments a beginner can foll
 - Named colours are `color.<name>` in the first slide's settings, with the fallbacks above.
 - The starter set is `Kicker`, `Chip`, `Card` and `Steps`. The flow diagram is left out.
 - A component inside text sits on the line and wraps with the words, taking the text's size.
-- A library has its own id, and *Update* is offered only for copies from that library. The starter set is added once, and later versions add only missing names.
+- A library has its own id, and *Update* is offered only for copies from that library. The starter set is added once; later versions add missing names and bring unedited ones up to date.
 - PowerPoint gets a picture for a text box with an element in its text.
 - The component interface's version goes up once for the new building blocks.
 - Choosing a named colour writes its name; names can't be standard colour names.

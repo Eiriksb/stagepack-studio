@@ -76,6 +76,72 @@ fn a_starter_never_overwrites_a_file() {
     assert!(library.entry("Chip").is_none());
 }
 
+/// `Chip` as the starter set had it before its example was added.
+const EARLIER_CHIP: &str = include_str!("support/earlier_chip.txt");
+
+#[test]
+fn an_unedited_starter_is_brought_up_to_date() {
+    for earlier in [EARLIER_CHIP.to_string(), EARLIER_CHIP.replace('\n', "\r\n")] {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(root.path()).unwrap();
+        let now = library.source("Chip").unwrap();
+        let chip = root.path().join("components/chip.rs");
+        std::fs::write(&chip, &earlier).unwrap();
+        assert_ne!(library.source("Chip").unwrap(), now);
+
+        let again = Library::open(root.path()).unwrap();
+        assert_eq!(again.source("Chip").unwrap(), now);
+        assert_eq!(again.id(), library.id());
+        assert!(!again.is_imported("Chip"));
+    }
+}
+
+#[test]
+fn an_edited_or_imported_or_removed_starter_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    let chip = root.path().join("components/chip.rs");
+    let edited = format!("{EARLIER_CHIP}// mine\n");
+    std::fs::write(&chip, &edited).unwrap();
+    Library::open(root.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&chip).unwrap(), edited);
+
+    // One from someone else stays as it came, and isn't taken for one of yours.
+    let theirs = LibraryFile { tag: "Chip".into(), file: "chip".into(), source: EARLIER_CHIP.as_bytes().to_vec(), build: None };
+    assert!(library.add(theirs, true, true).unwrap());
+    Library::open(root.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&chip).unwrap(), EARLIER_CHIP);
+    assert!(library.is_imported("Chip"));
+
+    library.remove("Chip").unwrap();
+    Library::open(root.path()).unwrap();
+    assert!(!chip.exists());
+}
+
+/// Each starter as it is now. When one changes and this fails, add its hash from here to
+/// `EARLIER_STARTERS` in `library/mod.rs`, so that libraries that have it are given the new
+/// one, and then put the new hash here.
+#[test]
+fn a_changed_starter_is_known_by_what_it_was() {
+    let now = [
+        ("Kicker", "e1afa6b3d7c4dcf8c2f07babdd0a70a16dd8f3bcffa4750ffeb1cea17add4c92"),
+        ("Chip", "80f48caeba34479f61970cd5f3a07288eba001d2d78d44ab2b862aa678f4ec08"),
+        ("Card", "a9db96ecb700deac907c7c6046b833c9e217af3a993a04aeffc4febdab22c63b"),
+        ("Steps", "8335bd65ba81fa90d0df84a45fbcb0761fc6f769c91d34227bfc0159f2a1df48"),
+        ("BigNumber", "3b754f5a8a153a0601972d47358aaff786b256de352583b58dd08a8ccca413d9"),
+        ("Quote", "a654a7643f797ce78d063d7ba1dba5d9e9e6b6d7a73ce91d0f89616bb7924842"),
+        ("Timeline", "fb0d04a2060dce7e2a19ff557fef3398eca24c1bf552dab2399c367ad679797c"),
+        ("Compare", "b7f83eb85ee6a2ed4266ee27869bd5d86abea3b3c5e541571233f4eaac481844"),
+        ("Progress", "aa3970f56da3ac2fd2ca7dc3faa484a1681a6219d3e2d3a1d9021a109b87d59d"),
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path()).unwrap();
+    for (tag, hash) in now {
+        let source = String::from_utf8(library.source(tag).unwrap()).unwrap().replace("\r\n", "\n");
+        assert_eq!(slides_components::source_hash(source.as_bytes()), hash, "{tag} changed: see above this test");
+    }
+}
+
 #[test]
 fn an_unreadable_library_json_is_left_alone() {
     let root = tempfile::tempdir().unwrap();

@@ -56,6 +56,20 @@ const STARTERS: [(&str, &str, &str); 9] = [
     ("Progress", "progress", include_str!("../../../../fixtures/components/components/progress.rs")),
 ];
 
+/// The hash of every earlier version of a starter, by tag. A library's file that is one of these
+/// hasn't been edited since it was given, so it's replaced by the starter as it is now. When a
+/// starter changes, the hash of what it was is added here.
+const EARLIER_STARTERS: &[(&str, &str)] = &[
+    ("Kicker", "1a413dcf6ce969432cb224c44f1f56d6bae3a6de6698ad780073cae3a2eae071"),
+    ("Chip", "20487379c768e516648b16c2570564cebb4cb4062d064e6903122d68a6575701"),
+    ("Chip", "cd4b58573e7603e11345dff7b312507fb7bb2ffcd2d964011e2ba9fd8eb83433"),
+    ("Card", "5762e84a231dbcdfe0940f12cc8718899e5c57bff165ea4a789533f443c7f4fb"),
+    ("Card", "86c26a0caa440f802a5512e921668dcb44d686c0180919bbf00d7d0aab83858e"),
+    ("Steps", "c8cea5f0653687c620ac93ac75645b171af47dab8c9ea27c987343533d032961"),
+    ("Steps", "19f1d86ca98575b1ae197016b243042ca8e993aefd1f082f25eb9f4178225175"),
+    ("BigNumber", "d1e197f16f3daabd029c2c1e36a927a48ba3804a5978a89517b726f49cb04196"),
+];
+
 /// What `library.json` holds.
 #[derive(Debug, Serialize, Deserialize)]
 struct LibraryRecord {
@@ -133,7 +147,8 @@ pub struct Library {
 
 impl Library {
     /// The library in `root`, made there if it isn't yet, with each starter it was never given
-    /// and doesn't have written in. A starter is never written over a file.
+    /// and doesn't have written in, and each it has in an earlier version brought up to date. A
+    /// starter is never written over a file that was edited, or came from someone else.
     pub fn open(root: &Path) -> Result<Library, LibraryProblem> {
         std::fs::create_dir_all(root.join(COMPONENTS_FOLDER))?;
         let _one_at_a_time = record_lock();
@@ -148,6 +163,10 @@ impl Library {
         let library = Library { root: root.to_path_buf(), id: record.id.clone(), scans: Arc::default() };
         let had = library.entries();
         for (tag, file, source) in STARTERS {
+            if had.iter().any(|entry| entry.tag == tag && entry.file == file && !entry.imported) && library.has_earlier_starter(tag, file) {
+                write_atomically(&library.source_path(file), |out| out.write_all(source.as_bytes()))?;
+                continue;
+            }
             if record.starters_added.iter().any(|added| added == tag) || had.iter().any(|entry| entry.tag == tag) {
                 continue;
             }
@@ -163,6 +182,18 @@ impl Library {
             write_record(&record_path, &record)?;
         }
         Ok(library)
+    }
+
+    /// Whether the file of the starter `tag` is, word for word, an earlier version of it.
+    fn has_earlier_starter(&self, tag: &str, file: &str) -> bool {
+        if !std::fs::symlink_metadata(self.source_path(file)).is_ok_and(|found| found.is_file()) {
+            return false;
+        }
+        let source = FolderFiles::new(self.root.clone()).read(&format!("{COMPONENTS_FOLDER}/{file}.rs"));
+        let Some(text) = source.and_then(|bytes| String::from_utf8(bytes).ok()) else { return false };
+        // Line endings aside, as a copy made on Windows can have others.
+        let hash = source_hash(text.replace("\r\n", "\n").as_bytes());
+        EARLIER_STARTERS.contains(&(tag, hash.as_str()))
     }
 
     /// The library's id, which a talk's copy of one of its components records.
