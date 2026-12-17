@@ -32,4 +32,4 @@ A talk with a `demo/` container runs its terminals there, so the panel says so a
 
 ## The last run
 
-Clippy ok; the app's unit tests and every test file that uses the Insert tab ok (246 passed, 1 ignored). The full quick suite hadn't been run on this change when it was committed.
+Clippy ok; the app's unit tests and every test file that uses the Insert tab ok (246 passed, 1 ignored). The full quick suite was run on the commit afterwards. Everything passed but two tests with a time limit, `a_big_talk_is_checked_quickly` and `a_picture_of_a_model_ends_cleanly_and_soon`, which were too slow then and again when the suite ran them a second time. Run alone straight after, both passed.

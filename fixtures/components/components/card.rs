@@ -1,7 +1,16 @@
 use toolkit::prelude::*;
 
-/// What's written between the tags, in a box a little lighter or darker than the slide, with
-/// a faint edge and rounded corners.
+/// Some words in a box a little lighter or darker than the slide, with a faint edge and rounded
+/// corners.
+///
+/// For example:
+/// <Card w="640" h="240">
+///
+/// **A heading**
+///
+/// What you want to say about it.
+///
+/// </Card>
 #[component]
 fn Card(children: Children, ctx: &Ctx) -> Element {
     let panel = ctx.colour("panel");

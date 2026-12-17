@@ -37,18 +37,23 @@ struct Case {
     items: u32,
 }
 
-const CASES: [Case; 11] = [
+const CASES: [Case; 16] = [
     Case { file: "bars.rs", tag: "Bars", attrs: &[("data", "assets/sales.csv")], items: 0 },
+    Case { file: "bignumber.rs", tag: "BigNumber", attrs: &[("value", "87%"), ("label", "of teams")], items: 0 },
     Case { file: "callout.rs", tag: "Callout", attrs: &[("title", "Remember")], items: 0 },
     Case { file: "card.rs", tag: "Card", attrs: &[], items: 0 },
     Case { file: "chip.rs", tag: "Chip", attrs: &[("kind", "warn")], items: 0 },
     Case { file: "clock.rs", tag: "Clock", attrs: &[("size", "240")], items: 0 },
+    Case { file: "compare.rs", tag: "Compare", attrs: &[], items: 2 },
     Case { file: "counter.rs", tag: "Counter", attrs: &[], items: 0 },
     Case { file: "flow.rs", tag: "Flow", attrs: &[], items: 5 },
     Case { file: "kicker.rs", tag: "Kicker", attrs: &[], items: 0 },
+    Case { file: "progress.rs", tag: "Progress", attrs: &[("label", "Moved"), ("percent", "60")], items: 0 },
+    Case { file: "quote.rs", tag: "Quote", attrs: &[("name", "Kari")], items: 0 },
     Case { file: "reveal.rs", tag: "Reveal", attrs: &[("first", "One"), ("second", "Two"), ("third", "Three")], items: 0 },
     Case { file: "score.rs", tag: "Score", attrs: &[("team", "Oslo"), ("points", "3"), ("colour", "#2563eb")], items: 0 },
     Case { file: "steps.rs", tag: "Steps", attrs: &[], items: 4 },
+    Case { file: "timeline.rs", tag: "Timeline", attrs: &[], items: 3 },
 ];
 
 #[test]
@@ -213,6 +218,18 @@ fn check_starter(tag: &str, element: &Element) {
             assert_eq!(order, expected, "{element:?}");
         }
         "Flow" => check_flow(element, 5, 1600.0),
+        // A part of each item, or the item itself, is placed once and in order.
+        "Compare" | "Timeline" => {
+            let placed: Vec<u32> = all
+                .iter()
+                .filter_map(|element| match element {
+                    Element::Item { index } | Element::ItemLead { index } => Some(*index),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(placed, if tag == "Compare" { vec![0, 1] } else { vec![0, 1, 2] }, "{element:?}");
+        }
+        "Quote" => assert_eq!(all.iter().filter(|element| matches!(element, Element::Children)).count(), 1, "{element:?}"),
         _ => {}
     }
 }
@@ -266,7 +283,7 @@ fn every_example_builds_and_runs() {
                 assert_ne!(render(&component, case, 0, 0.0).element, output.element);
             }
             "Callout" => assert!(component.schema().children),
-            "Kicker" | "Chip" | "Card" | "Steps" | "Flow" => {
+            "Kicker" | "Chip" | "Card" | "Steps" | "Flow" | "Compare" | "Timeline" | "Quote" => {
                 assert!(component.schema().children, "{file}");
                 assert!(!output.stepped && !output.animated, "{file}");
                 check_starter(case.tag, &output.element);

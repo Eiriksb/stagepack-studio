@@ -30,7 +30,7 @@ use stagepack_studio::library::Library;
 use stagepack_studio::inspector::{INSPECTOR_HEADING_ID, Inspector};
 use stagepack_studio::palette::{
     self, BUILD_IT_FIRST, LIBRARY_HEADING_ID, NEEDS_BUILDING_FIRST, NO_COMPONENTS_ID, NO_COMPONENTS_OF_ITS_OWN, OUT_OF_DATE,
-    STILL_LOADING, YOUR_LIBRARY, default_attrs, entry_id, note_id,
+    STILL_LOADING, YOUR_LIBRARY, about_id, default_attrs, starting_attrs, entry_id, note_id,
 };
 use stagepack_studio::permissions::BuildPermissions;
 use stagepack_studio::ribbon::{MORE_RIGHT_ID, TAB_INSERT_ID};
@@ -164,6 +164,39 @@ fn the_palette_lists_chart_then_the_talks_own(cx: &mut TestAppContext) {
     for left_out in ["Box", "Shape", "Icon", "Picture"] {
         assert!(!is_shown(&typing, cx, entry_id(left_out)), "{left_out} has a tool of its own");
     }
+}
+
+#[gpui_kit::test]
+fn a_component_with_an_example_starts_as_it(cx: &mut TestAppContext) {
+    let dir = components_talk(None);
+    let path = dir.path().join("components/callout.rs");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let example = "/// For example:\n/// <Callout title=\"Remember\" w=\"500\" h=\"200\">\n///\n/// - One thing\n/// - Another\n///\n/// </Callout>\n#[component]";
+    std::fs::write(&path, source.replace("#[component]", example)).unwrap();
+    let typing = open_folder(cx, dir, None);
+    insert(&typing, cx, "Callout");
+    let text = selected_text(&typing, cx).unwrap();
+    assert_eq!(text, "<Callout title=\"Remember\" x=\"710\" y=\"440\" w=\"500\" h=\"200\">\n\n- One thing\n- Another\n\n</Callout>");
+}
+
+#[test]
+fn an_example_gives_only_values_an_argument_can_hold() {
+    let fields = vec![
+        PropField::new("words", PropKind::Text, false),
+        PropField::new("count", PropKind::Whole, false),
+        PropField::new("kind", PropKind::Choice(vec!["a".into(), "b".into()]), false),
+        PropField::new("note", PropKind::Text, true),
+        PropField::new("other", PropKind::Text, true),
+    ];
+    let schema = schema("Label", fields, false);
+    let given = |attrs: &[(&str, &str)]| {
+        let attrs = attrs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        let example = stagepack_studio::library::Example { attrs, body: None };
+        let attrs = starting_attrs(&schema, &Theme::default(), Some(&example));
+        attrs.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(given(&[("count", "7"), ("words", "hi"), ("kind", "b"), ("note", "n")]), "words=hi count=7 kind=b note=n");
+    assert_eq!(given(&[("count", "many"), ("kind", "c"), ("x", "5"), ("stray", "1")]), "words= count=0 kind=a");
 }
 
 #[gpui_kit::test]
@@ -897,13 +930,17 @@ fn the_library_is_listed_after_the_talks_own(cx: &mut TestAppContext) {
     typing.settle(cx);
     let palette = palette_of(&typing, cx);
     let tags: Vec<(&str, bool)> = palette.iter().map(|entry| (entry.tag.as_str(), entry.library)).collect();
-    assert_eq!(tags, [("Chart", false), ("Chip", false), ("Card", true), ("Kicker", true), ("Steps", true)]);
+    assert_eq!(tags, [
+        ("Chart", false), ("Chip", false), ("BigNumber", true), ("Card", true), ("Compare", true), ("Kicker", true), ("Progress", true), ("Quote", true), ("Steps", true), ("Timeline", true),
+    ]);
     assert!(palette.iter().all(PaletteEntry::can_insert), "{palette:?}");
     assert_eq!(label_of(&typing, cx, LIBRARY_HEADING_ID).as_deref(), Some(YOUR_LIBRARY));
     assert_eq!(YOUR_LIBRARY, "Your library");
     let top = |typing: &Typing, cx: &mut TestAppContext, id: String| bounds_of(typing, cx, id).expect("shown").origin.y;
     let heading = bounds_of(&typing, cx, LIBRARY_HEADING_ID).expect("shown").origin.y;
-    assert!(top(&typing, cx, entry_id("Chip")) < heading && heading < top(&typing, cx, entry_id("Card")));
+    assert!(top(&typing, cx, entry_id("Chip")) < heading && heading < top(&typing, cx, entry_id("BigNumber")));
+    let about = label_of(&typing, cx, about_id("BigNumber"));
+    assert_eq!(about.as_deref(), Some("One number, large, with a few words under it."));
     for tag in ["Card", "Kicker", "Steps"] {
         assert!(!is_shown(&typing, cx, note_id(tag)), "nothing to say of {tag}");
     }
@@ -924,7 +961,7 @@ fn an_unbuilt_library_component_says_how_to_build_it(cx: &mut TestAppContext) {
     typing.settle(cx);
     let palette = palette_of(&typing, cx);
     let tags: Vec<&str> = palette.iter().map(|entry| entry.tag.as_str()).collect();
-    assert_eq!(tags, ["Chart", "Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(tags, ["Chart", "BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
     assert_eq!(BUILD_IT_FIRST, "Build it in Components… first.");
     for entry in &palette[1..] {
         assert!(entry.library && !entry.can_insert(), "{entry:?}");

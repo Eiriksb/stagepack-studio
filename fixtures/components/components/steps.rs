@@ -1,7 +1,15 @@
 use toolkit::prelude::*;
 
-/// The items of the list between the tags, one under the other, each after a circle holding
-/// its number.
+/// The items of a list, one under the other, each after its number in a circle.
+///
+/// For example:
+/// <Steps w="640" h="320">
+///
+/// - First, do this
+/// - Then this
+/// - And you're done
+///
+/// </Steps>
 #[component]
 fn Steps(children: Children, ctx: &Ctx) -> Element {
     let mut rows = Vec::new();

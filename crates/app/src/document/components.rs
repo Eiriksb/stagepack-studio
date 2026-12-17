@@ -9,7 +9,7 @@ use super::*;
 use super::clipboard::ComponentBrought;
 use crate::history::FileSwap;
 use crate::library::update::{UpdateOffer, offer_from};
-use crate::library::{Library, LibraryCopy, LibraryEntry, LibraryFile};
+use crate::library::{Example, Library, LibraryCopy, LibraryEntry, LibraryFile, component_comment, component_example};
 
 /// What the form of one of the talk's components offers to do with your library.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -148,6 +148,7 @@ impl Document {
             takes_content,
             loading,
             library: true,
+            about: entry.comment.clone(),
         })
     }
 
@@ -170,7 +171,11 @@ impl Document {
             SchemaLoad::Failed => (false, false),
             _ => (false, state != Some(ComponentState::NeedsBuilding) && !self.palette_given_up.contains(tag)),
         };
-        PaletteEntry { tag: tag.to_string(), label: palette::label(tag), ours: state.is_some(), state, takes_content, loading, library: false }
+        let about = match state {
+            Some(_) => self.component_source(tag).and_then(|source| component_comment(std::str::from_utf8(&source).ok()?)),
+            None => (tag == "Chart").then(|| palette::ABOUT_CHART.to_string()),
+        };
+        PaletteEntry { tag: tag.to_string(), label: palette::label(tag), ours: state.is_some(), state, takes_content, loading, library: false, about }
     }
 
     /// Starts an opening of the palette: each of its components whose build isn't loaded yet is
@@ -231,9 +236,10 @@ impl Document {
         self.deck.modules_loaded()
     }
 
-    /// Puts the component `tag` from the palette on the current slide, [`COMPONENT_SIZE`] big,
-    /// as one step named "Insert component", and selects it: written with what
-    /// [`palette::default_attrs`] gives, and, if it takes content, an empty body. One the
+    /// Puts the component `tag` from the palette on the current slide, as one step named "Insert
+    /// component", and selects it: written with what [`palette::starting_attrs`] gives, as big
+    /// as the example in its comment or [`COMPONENT_SIZE`], and, if it takes content, with the
+    /// words of that example. One the
     /// palette doesn't offer, or one with no build, puts nothing there. One whose build can't
     /// be loaded is refused. Nothing is built. While the caret is in a paragraph, a heading or a
     /// list item, one that isn't interactive or built in goes in its line instead, at the caret,
@@ -249,15 +255,19 @@ impl Document {
             self.palette[at] = self.palette_entry(tag);
         }
         let schema = schema.ok_or(EditRefused::ComponentNotLoaded)?;
-        let attrs = palette::default_attrs(&schema, &self.deck.theme());
+        let source = self.component_source(tag);
+        let example = source.as_deref().and_then(|source| component_example(std::str::from_utf8(source).ok()?, tag));
+        let attrs = palette::starting_attrs(&schema, &self.deck.theme(), example.as_ref());
         let attrs: Vec<(&str, &str)> = attrs.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
         // While the caret is in a line of text, one that can go in a line goes there.
         if self.caret_takes_a_component() && !schema.interactive && !guarded(|| self.deck.is_built_in(tag)).unwrap_or(true) {
             let head = inline_head(tag, &attrs, schema.children).ok_or(EditRefused::CouldNotBeMade)?;
             return self.text_step(INSERT_COMPONENT, |edit| edit.insert_element(head, schema.children));
         }
-        let body = schema.children.then_some("");
-        self.insert_sized(INSERT_COMPONENT, tag, &attrs, COMPONENT_SIZE, body)
+        let words = example.as_ref().and_then(|example| example.body.as_deref()).unwrap_or_default();
+        let body = schema.children.then_some(words);
+        let size = example.as_ref().and_then(Example::size).unwrap_or(COMPONENT_SIZE);
+        self.insert_sized(INSERT_COMPONENT, tag, &attrs, size, body)
     }
 
     /// Whether the caret of the text being typed is in a paragraph, a heading or a list item a

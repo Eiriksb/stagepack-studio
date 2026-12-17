@@ -18,7 +18,7 @@ You don't need to know Rust well. If you have written a function in any language
 A talk is a folder with `slides.md` in it. To start one, choose a template on the app's start screen, or *New presentation…* in the File menu, and save it with *Save As* as a talk folder; or make the folder and `slides.md` yourself. Put each component in its own file in a folder called `components`, next to `slides.md`. Pictures, videos, 3D models, terminal recordings and data files go in a folder called `assets`. The example talk has:
 
 - `slides.md`, the slides.
-- `components/score.rs`, `components/callout.rs` and the other examples, among them the starter set: `kicker.rs`, `chip.rs`, `card.rs` and `steps.rs`.
+- `components/score.rs`, `components/callout.rs` and the other examples, among them the starter set: `bignumber.rs`, `card.rs`, `chip.rs`, `compare.rs`, `kicker.rs`, `progress.rs`, `quote.rs`, `steps.rs` and `timeline.rs`.
 - `assets/sales.csv`, the data for its charts.
 
 The file's name can have only letters, digits, `_` and `-`, and must end in `.rs`. After building, the app puts what it built in a folder called `build`. That folder travels with the talk, so someone who only opens or presents it never needs a compiler.
@@ -183,13 +183,20 @@ A `Color` argument can be given a name too, as `colour="muted"`, and the compone
 
 ## Styling the words between the tags
 
-The four components of the **starter set** are made for this. `Kicker` is the short line above a title, in small spaced capitals. This is `components/kicker.rs`:
+Your library comes with a **starter set** of components. Four of them, `Kicker`, `Chip`, `Card` and `Steps`, style the words between their tags. `Kicker` is the short line above a title, in small spaced capitals. This is `components/kicker.rs`:
 
 ```rust
 use toolkit::prelude::*;
 
-/// A short line above a title, such as "Part two": its words in small, spaced capitals in the
-/// talk's `muted` colour, after a small square in its accent colour.
+/// A short line above a title, such as "Part two", in small spaced capitals. Its words are in
+/// the talk's `muted` colour, after a small square in its accent colour.
+///
+/// For example:
+/// <Kicker w="640" h="40">
+///
+/// Part two
+///
+/// </Kicker>
 #[component]
 fn Kicker(children: Children, ctx: &Ctx) -> Element {
     // A 10-unit square with slightly rounded corners.
@@ -219,8 +226,16 @@ To put a kicker above the slide's title, write `<Region name="title" />` before 
 ```rust
 use toolkit::prelude::*;
 
-/// The items of the list between the tags, one under the other, each after a circle holding
-/// its number.
+/// The items of a list, one under the other, each after its number in a circle.
+///
+/// For example:
+/// <Steps w="640" h="320">
+///
+/// - First, do this
+/// - Then this
+/// - And you're done
+///
+/// </Steps>
 #[component]
 fn Steps(children: Children, ctx: &Ctx) -> Element {
     let mut rows = Vec::new();
@@ -267,6 +282,20 @@ An item with a list of its own has two parts, and a component can place them apa
 `Children` can be copied only by asking: it is `Clone`, not `Copy`. To use `children` twice, such as to call `children.items()` and then `children.lead(i)`, write `children.clone()` for the first. A component that used it twice by value now stops compiling, and says so.
 
 The other two are `components/chip.rs`, a few words in a rounded pill coloured for its `kind` (`neutral`, `ok`, `warn` or `no`), and `components/card.rs`, content in a `panel` box with a faint edge. Both draw their outline 2 units wide, with `.outline_width(2.0)`.
+
+The rest of the starter set are `BigNumber`, `Quote`, `Timeline`, `Compare` and `Progress`, in files of the same names.
+
+### What the list says, and what a new one starts with
+
+The first sentence of the comment above `#[component]` is what the Insert tab's list says under the component's name. After a line `For example:`, the rest of that comment is the tag as you'd write it, and a new one put on a slide starts with those values, those words and that size, if it has a `w` and an `h`. Without an example, text starts empty, a number starts at 0, and the size is 640 by 360.
+
+```rust
+/// One number, large, with a few words under it.
+///
+/// For example:
+/// <BigNumber value="87%" label="of teams ship every week" w="640" h="340" />
+#[component]
+```
 
 ## A flow of steps, side by side
 

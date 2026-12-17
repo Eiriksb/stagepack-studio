@@ -1,7 +1,14 @@
 use toolkit::prelude::*;
 
-/// A short line above a title, such as "Part two": its words in small, spaced capitals in the
-/// talk's `muted` colour, after a small square in its accent colour.
+/// A short line above a title, such as "Part two", in small spaced capitals. Its words are in
+/// the talk's `muted` colour, after a small square in its accent colour.
+///
+/// For example:
+/// <Kicker w="640" h="40">
+///
+/// Part two
+///
+/// </Kicker>
 #[component]
 fn Kicker(children: Children, ctx: &Ctx) -> Element {
     // A 10-unit square with slightly rounded corners.

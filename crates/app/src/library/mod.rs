@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use slides_components::{BuildEntry, Diagnostic, INDEX_FILE, MAX_MODULE_BYTES, Origin, component_tag, safe_stem, source_hash};
 use slides_engine::{COMPONENTS_FOLDER, ComponentState, FolderFiles, MAX_SOURCE_BYTES, TalkComponents, TalkFiles, write_atomically};
 
-pub use comment::component_comment;
+pub use comment::{Example, component_comment, component_example};
 
 use crate::builds::{BuildOutcome, Compile, build_where, read_index, write_build};
 use crate::watcher::{self, TalkWatcher};
@@ -44,11 +44,16 @@ fn record_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// The components every library starts with, by tag, file name without `.rs`, and source.
-const STARTERS: [(&str, &str, &str); 4] = [
+const STARTERS: [(&str, &str, &str); 9] = [
     ("Kicker", "kicker", include_str!("../../../../fixtures/components/components/kicker.rs")),
     ("Chip", "chip", include_str!("../../../../fixtures/components/components/chip.rs")),
     ("Card", "card", include_str!("../../../../fixtures/components/components/card.rs")),
     ("Steps", "steps", include_str!("../../../../fixtures/components/components/steps.rs")),
+    ("BigNumber", "bignumber", include_str!("../../../../fixtures/components/components/bignumber.rs")),
+    ("Quote", "quote", include_str!("../../../../fixtures/components/components/quote.rs")),
+    ("Timeline", "timeline", include_str!("../../../../fixtures/components/components/timeline.rs")),
+    ("Compare", "compare", include_str!("../../../../fixtures/components/components/compare.rs")),
+    ("Progress", "progress", include_str!("../../../../fixtures/components/components/progress.rs")),
 ];
 
 /// What `library.json` holds.

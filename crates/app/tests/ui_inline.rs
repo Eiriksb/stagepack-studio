@@ -262,12 +262,12 @@ fn insert_at_the_caret(cx: &mut TestAppContext) {
     let typing = open_folder(cx, chip_talk(PLAIN), None);
     typing.click_text(cx, 1, pos(0, 5));
     insert_component(&typing, cx, "Chip");
-    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"neutral\"></Chip>here.\n");
+    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"ok\"></Chip>here.\n");
     assert_eq!(typing.selection(cx), caret_at(pos(0, 8)), "the caret is in its words");
     typing.type_text(cx, "AGPL");
-    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"neutral\">AGPL</Chip>here.\n");
+    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"ok\">AGPL</Chip>here.\n");
     undo(&typing, cx);
-    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"neutral\"></Chip>here.\n");
+    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"ok\"></Chip>here.\n");
     undo(&typing, cx);
     assert_eq!(sentence(cx, &typing), PLAIN);
 
@@ -278,13 +278,13 @@ fn insert_at_the_caret(cx: &mut TestAppContext) {
         typing.press(cx, "shift-right");
     }
     insert_component(&typing, cx, "Chip");
-    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"neutral\">here</Chip>.\n");
+    assert_eq!(sentence(cx, &typing), "# T\n\nUses <Chip kind=\"ok\">here</Chip>.\n");
 
     // With no caret, it's put on the slide as a block, as ever.
     let typing = open_folder(cx, chip_talk(PLAIN), None);
     insert_component(&typing, cx, "Chip");
     let inserted = selected_text(&typing, cx).expect("the chip is selected");
-    assert!(inserted.starts_with("<Chip kind=\"neutral\" x="), "{inserted}");
+    assert!(inserted.starts_with("<Chip kind=\"ok\" x="), "{inserted}");
     assert!(sentence(cx, &typing).starts_with(PLAIN), "{}", sentence(cx, &typing));
 }
 

@@ -14,7 +14,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use slides_engine::ComponentState;
@@ -23,6 +23,7 @@ use toolkit::{ComponentSchema, PropKind, Theme};
 use crate::document::Document;
 use crate::insert::hex;
 use crate::inspector::labels::attribute;
+use crate::library::Example;
 
 /// The list the Component tool opens.
 pub const COMPONENT_LIST_ID: &str = "component-list";
@@ -50,6 +51,9 @@ pub const COMPONENT_SIZE: (f32, f32) = (640.0, 360.0);
 /// The built-in components the palette lists. The rest have tools of their own.
 pub(crate) const LISTED_BUILT_INS: [&str; 1] = ["Chart"];
 
+/// What the list says of a chart.
+pub(crate) const ABOUT_CHART: &str = "Numbers as bars, lines or a pie.";
+
 /// What a new chart is written with, so that it shows something at once.
 const NEW_CHART: [(&str, &str); 3] = [("kind", "bar"), ("labels", "A, B, C"), ("values", "3, 5, 2")];
 
@@ -73,6 +77,8 @@ pub struct PaletteEntry {
     /// Whether it's one of your library's, which the talk hasn't one of by that name: put on
     /// the slide, the talk is given a copy of it. `state` is how built it is in the library.
     pub library: bool,
+    /// What it is, in a sentence, if it says.
+    pub about: Option<String>,
 }
 
 impl PaletteEntry {
@@ -93,6 +99,11 @@ pub fn entry_id(tag: &str) -> String {
 /// The id of what the entry for `tag` says beside its name, when it says anything.
 pub fn note_id(tag: &str) -> String {
     format!("component-note-{tag}")
+}
+
+/// The id of the line under the name of the entry for `tag` that says what it is.
+pub fn about_id(tag: &str) -> String {
+    format!("component-about-{tag}")
 }
 
 /// What the list calls `tag`: the tag with a space before each capital but the first, so
@@ -149,6 +160,33 @@ pub fn default_attrs(schema: &ComponentSchema, theme: &Theme) -> Vec<(String, St
             };
             let name = attribute(&prop.name);
             (is_attr_name(&name) && is_writable(&value)).then_some((name, value))
+        })
+        .collect()
+}
+
+/// The attributes a new tag is written with when its component's comment has an `example`: those
+/// of [`default_attrs`], with the example's values where it gives one the argument can hold.
+pub fn starting_attrs(schema: &ComponentSchema, theme: &Theme, example: Option<&Example>) -> Vec<(String, String)> {
+    let defaults = default_attrs(schema, theme);
+    let Some(example) = example else { return defaults };
+    schema
+        .props
+        .iter()
+        .filter_map(|prop| {
+            let name = attribute(&prop.name);
+            let given = example.attrs.iter().find(|(given, _)| *given == name).map(|(_, value)| value.clone()).filter(|value| {
+                let fits = match &prop.kind {
+                    PropKind::Whole => value.parse::<i64>().is_ok(),
+                    PropKind::Number => value.parse::<f32>().is_ok_and(f32::is_finite),
+                    PropKind::Choice(options) => options.contains(value),
+                    // A file would have to be in the talk.
+                    PropKind::File(_) => false,
+                    _ => true,
+                };
+                fits && is_attr_name(&name) && is_writable(value)
+            });
+            let value = given.or_else(|| defaults.iter().find(|(default, _)| *default == name).map(|(_, value)| value.clone()))?;
+            Some((name, value))
         })
         .collect()
 }
@@ -283,15 +321,11 @@ impl Render for ComponentList {
                 .id(SharedString::from(entry_id(&entry.tag)))
                 .test_support()
                 .aria_label(SharedString::from(entry.label.clone()))
-                .flex()
-                .flex_row()
-                .gap_2()
                 .px_2()
                 .py_1()
                 .rounded_sm()
                 .text_sm()
-                .child(entry.label)
-                .when_some(note, |row, note| {
+                .child(h_flex().gap_2().child(entry.label).when_some(note, |row, note| {
                     row.child(
                         div()
                             .id(SharedString::from(note_id(&tag)))
@@ -300,6 +334,11 @@ impl Render for ComponentList {
                             .text_color(muted)
                             .child(note),
                     )
+                }))
+                .when_some(entry.about, |row, about| {
+                    let about = SharedString::from(about);
+                    let said = div().id(SharedString::from(about_id(&tag))).test_support().aria_label(about.clone());
+                    row.child(said.text_xs().text_color(muted).child(about))
                 })
                 .when(can_insert, |row| {
                     row.cursor_pointer()
@@ -317,8 +356,8 @@ impl Render for ComponentList {
         v_flex()
             .id(COMPONENT_LIST_ID)
             .test_support()
-            .min_w(px(200.))
-            .max_h(px(420.))
+            .w(px(460.))
+            .max_h(px(480.))
             .overflow_y_scroll()
             .p_1()
             .gap(px(2.))

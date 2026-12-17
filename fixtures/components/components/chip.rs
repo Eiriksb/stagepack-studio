@@ -10,6 +10,13 @@ enum Kind {
 }
 
 /// A few words in a rounded pill, such as "Done" or "At risk", coloured for their `kind`.
+///
+/// For example:
+/// <Chip kind="ok" w="160" h="40">
+///
+/// Done
+///
+/// </Chip>
 #[component]
 fn Chip(kind: Kind, children: Children, ctx: &Ctx) -> Element {
     // The talk's colour for each kind. Its own `color.ok` and the others are used if it sets them.

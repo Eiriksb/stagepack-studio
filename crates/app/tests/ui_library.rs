@@ -134,6 +134,15 @@ fn words(typing: &Typing, cx: &mut TestAppContext, start: &str) -> Vec<String> {
     typing.document(cx).update(cx, |document, _| document.words_at(0, Moment::START, &range))
 }
 
+/// A library at `root` with four of the starter set, whose rows all fit in the window.
+fn four_starters(root: &Path) -> Library {
+    let library = Library::open(root).unwrap();
+    for tag in ["BigNumber", "Compare", "Progress", "Quote", "Timeline"] {
+        library.remove(tag).unwrap();
+    }
+    library
+}
+
 #[gpui_kit::test]
 fn the_window_lists_the_library(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
@@ -142,11 +151,22 @@ fn the_window_lists_the_library(cx: &mut TestAppContext) {
     let (compile, calls) = sizing_compiler();
     let (opener, opened, _) = recording_opener();
     with_library(&typing, library.clone(), compile, opener, cx);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
 
     show_library(&typing, cx);
     assert!(shows(&typing, cx, LIBRARY_WINDOW_ID));
-    for tag in ["Card", "Chip", "Kicker", "Steps"] {
+    for tag in ["BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"] {
+        // Scrolled along until its row is in view.
+        for _ in 0..20 {
+            if shows(&typing, cx, open_id(tag)) {
+                break;
+            }
+            typing.with_window(cx, |window, cx| {
+                window.render_frame(cx);
+                window.scroll(LIBRARY_WINDOW_ID, ScrollDelta::Pixels(point(px(0.), px(-60.))), cx);
+            });
+            typing.settle(cx);
+        }
         assert!(shows(&typing, cx, row_id(tag)), "{tag}");
         let row = labels_within(&typing, cx, row_id(tag));
         let comment = library.entry(tag).unwrap().comment.expect("a starter says what it is");
@@ -162,7 +182,7 @@ fn the_window_lists_the_library(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn open_file_opens_the_libraries_own_file(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let typing = open(cx, "# One\n");
     let (compile, _) = sizing_compiler();
     let (opener, opened, fails) = recording_opener();
@@ -197,7 +217,7 @@ fn write_talk(folder: &Path, text: &str, own: &[(&str, Vec<u8>, Vec<u8>)], index
 #[gpui_kit::test]
 fn remove_asks_and_a_talk_keeps_its_copy(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let (compile, _) = sizing_compiler();
     build_library(&library, &compile);
     let copy = library.copy("Kicker").expect("built");
@@ -242,7 +262,7 @@ fn remove_asks_and_a_talk_keeps_its_copy(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_imported_component_is_built_only_when_asked(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
     assert!(library.add(badge, false, true).unwrap());
     let typing = open(cx, "# One\n");
@@ -279,7 +299,7 @@ const THEIR_KICKER: &str = "use toolkit::prelude::*;\n\n/// Someone else's kicke
 #[gpui_kit::test]
 fn build_on_one_of_yours_builds_the_library_with_its_checks(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     // Chip and Kicker don't build, so they need building.
     let chip = root.path().join("components/chip.rs");
     let kicker = root.path().join("components/kicker.rs");
@@ -408,7 +428,7 @@ fn the_file_menu_opens_it(cx: &mut TestAppContext) {
     let typing = open(cx, "# One\n");
     let (compile, _) = sizing_compiler();
     let (opener, _, _) = recording_opener();
-    with_library(&typing, Library::open(root.path()).unwrap(), compile, opener, cx);
+    with_library(&typing, four_starters(root.path()), compile, opener, cx);
     assert!(file_menu_has(&typing, cx, "Components…"));
     assert!(!shows(&typing, cx, LIBRARY_WINDOW_ID));
     pick_components(&typing, cx);
@@ -466,7 +486,7 @@ fn close_dialogs(typing: &Typing, cx: &mut TestAppContext) {
 fn export_then_open_in_another_library(cx: &mut TestAppContext) {
     // Library 1: the starter set, Kicker not building.
     let first = tempfile::tempdir().unwrap();
-    let library = Library::open(first.path()).unwrap();
+    let library = four_starters(first.path());
     let kicker = first.path().join("components/kicker.rs");
     let source = std::fs::read_to_string(&kicker).unwrap();
     std::fs::write(&kicker, format!("{source}// broken\n")).unwrap();
@@ -510,7 +530,7 @@ fn export_then_open_in_another_library(cx: &mut TestAppContext) {
 
     // Library 2 has none of them.
     let second = tempfile::tempdir().unwrap();
-    let theirs = Library::open(second.path()).unwrap();
+    let theirs = four_starters(second.path());
     for tag in ["Card", "Chip", "Kicker", "Steps"] {
         theirs.remove(tag).unwrap();
     }
@@ -564,9 +584,9 @@ fn export_then_open_in_another_library(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_name_the_library_has_is_kept_unless_replaced(cx: &mut TestAppContext) {
     let first = tempfile::tempdir().unwrap();
-    let mine = Library::open(first.path()).unwrap();
+    let mine = four_starters(first.path());
     let other = tempfile::tempdir().unwrap();
-    let theirs = Library::open(other.path()).unwrap();
+    let theirs = four_starters(other.path());
     let kicker = LibraryFile { tag: "Kicker".into(), file: "kicker".into(), source: THEIR_KICKER.as_bytes().to_vec(), build: None };
     assert!(theirs.add(kicker, true, false).unwrap());
     let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
@@ -605,7 +625,7 @@ fn a_name_the_library_has_is_kept_unless_replaced(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_damaged_share_file_is_refused_in_one_sentence(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let typing = open(cx, "# One\n");
     let (compile, _) = compiler::fake_compiler();
     let (opener, _, _) = recording_opener();
@@ -625,7 +645,7 @@ fn a_damaged_share_file_is_refused_in_one_sentence(cx: &mut TestAppContext) {
 /// A share file of someone else's Badge, in `folder`.
 fn badge_share(folder: &Path) -> PathBuf {
     let other = tempfile::tempdir().unwrap();
-    let theirs = Library::open(other.path()).unwrap();
+    let theirs = four_starters(other.path());
     let badge = LibraryFile { tag: "Badge".into(), file: "badge".into(), source: BADGE.as_bytes().to_vec(), build: None };
     assert!(theirs.add(badge, false, false).unwrap());
     let out = folder.join("badge.spcomponents");
@@ -643,7 +663,7 @@ fn opening_a_share_file_from_the_open_dialog_imports(cx: &mut TestAppContext) {
     let scratch = tempfile::tempdir().unwrap();
     let share = badge_share(scratch.path());
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
 
     // From the start screen: the import dialog, over the start screen, and no talk.
     let places = tempfile::tempdir().unwrap();
@@ -688,7 +708,7 @@ fn opening_a_share_file_from_the_open_dialog_imports(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_build_that_failed_says_why_under_its_row(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let chip = root.path().join("components/chip.rs");
     let source = std::fs::read_to_string(&chip).unwrap();
     std::fs::write(&chip, format!("{source}// broken\n")).unwrap();
@@ -722,7 +742,7 @@ fn a_build_that_failed_says_why_under_its_row(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn export_names_the_file_as_a_share_file(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     let typing = open(cx, "# One\n");
     let (compile, _) = compiler::fake_compiler();
     let (opener, _, _) = recording_opener();
@@ -748,7 +768,7 @@ fn export_names_the_file_as_a_share_file(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_long_version_is_cut_short_in_the_dialog(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
-    let library = Library::open(root.path()).unwrap();
+    let library = four_starters(root.path());
     build_library(&library, &compiler::fake_compiler().0);
     let scratch = tempfile::tempdir().unwrap();
     let out = scratch.path().join("long.spcomponents");

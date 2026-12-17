@@ -294,7 +294,7 @@ fn importing_keeps_yours_unless_you_say_replace() {
     assert_eq!(import(&library, &share, &BTreeSet::from(["Chip".to_string()])).unwrap(), ["Chip"]);
     assert_eq!(library.source("Chip").unwrap(), OTHER_CHIP.as_bytes());
     assert!(library.is_imported("Chip"));
-    assert_eq!(tags(&library), ["Badge", "Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(tags(&library), ["Badge", "BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
 }
 
 #[test]

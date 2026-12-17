@@ -1362,7 +1362,7 @@ fn a_talk_made_opened_or_brought_back_from_the_start_screen_is_offered_your_libr
         })
     });
     made.settle(cx);
-    let starters = ["Card", "Chip", "Kicker", "Steps"];
+    let starters = ["BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"];
 
     pick(&made, cx, "light");
     assert!(has_talk(&made, cx));

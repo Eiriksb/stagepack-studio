@@ -37,7 +37,7 @@ fn a_new_library_has_an_id_and_the_starter_set() {
     assert_eq!(library.id().len(), 32);
     assert!(library.id().bytes().all(|byte| byte.is_ascii_hexdigit()), "{}", library.id());
     assert_eq!(library.root(), root.path());
-    assert_eq!(tags(&library), ["Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(tags(&library), ["BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
     for entry in library.entries() {
         assert_eq!(entry.state, ComponentState::NeedsBuilding, "{}", entry.tag);
         assert!(!entry.imported, "{}", entry.tag);
@@ -50,7 +50,7 @@ fn a_new_library_has_an_id_and_the_starter_set() {
     assert_eq!(json["id"], library.id());
     let mut added: Vec<String> = json["starters_added"].as_array().unwrap().iter().map(|tag| tag.as_str().unwrap().to_string()).collect();
     added.sort();
-    assert_eq!(added, ["Card", "Chip", "Kicker", "Steps"]);
+    assert_eq!(added, ["BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn the_id_stays_and_a_removed_starter_stays_removed() {
     library.remove("Chip").unwrap();
     let again = Library::open(root.path()).unwrap();
     assert_eq!(again.id(), id);
-    assert_eq!(tags(&again), ["Card", "Kicker", "Steps"]);
+    assert_eq!(tags(&again), ["BigNumber", "Card", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
     assert!(!root.path().join("components/chip.rs").exists());
 }
 
@@ -72,7 +72,7 @@ fn a_starter_never_overwrites_a_file() {
     std::fs::write(root.path().join("components/chip.rs"), BADGE).unwrap();
     let library = Library::open(root.path()).unwrap();
     assert_eq!(std::fs::read_to_string(root.path().join("components/chip.rs")).unwrap(), BADGE);
-    assert_eq!(tags(&library), ["Badge", "Card", "Kicker", "Steps"]);
+    assert_eq!(tags(&library), ["Badge", "BigNumber", "Card", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
     assert!(library.entry("Chip").is_none());
 }
 
@@ -133,6 +133,27 @@ fn an_added_build_is_given_only_while_it_is_up_to_date() {
 }
 
 #[test]
+fn the_example_is_the_tag_after_its_line() {
+    let source = |docs: &str| format!("{docs}#[component]\nfn Label() -> Element {{ todo!() }}\n");
+    let example = |docs: &str| stagepack_studio::library::component_example(&source(docs), "Label");
+    let whole = "/// A label\n/// in two lines. And more.\n///\n/// For example:\n/// <Label words=\"one two\" size=\"3\">\n///\n/// - one\n///   - two\n///\n/// </Label>\n";
+    let found = example(whole).unwrap();
+    assert_eq!(found.attrs, [("words".to_string(), "one two".to_string()), ("size".to_string(), "3".to_string())]);
+    assert_eq!(found.body.as_deref(), Some("- one\n  - two"));
+    assert_eq!(component_comment(&source(whole)).as_deref(), Some("A label in two lines."));
+    assert_eq!(found.size(), None);
+    let size = |attrs: &str| example(&format!("/// For example:\n/// <Label {attrs} />\n")).unwrap().size();
+    assert_eq!(size("w=\"160\" h=\"40\""), Some((160.0, 40.0)));
+    for none in ["w=\"160\"", "w=\"0\" h=\"40\"", "w=\"160\" h=\"1081\"", "w=\"NaN\" h=\"40\""] {
+        assert_eq!(size(none), None, "{none}");
+    }
+    assert_eq!(example("/// For example:\n/// <Label />\n").unwrap().body, None);
+    for none in ["", "/// A label.\n", "/// For example:\n", "/// For example:\n/// <Other />\n", "/// For example:\n/// just words\n"] {
+        assert_eq!(example(none), None, "{none}");
+    }
+}
+
+#[test]
 fn the_comment_is_the_first_doc_line_above_the_component() {
     assert_eq!(
         component_comment("use toolkit::prelude::*;\n\n/// A small label.\n/// More.\n#[component]\nfn Label() -> Element { todo!() }\n").as_deref(),
@@ -147,9 +168,15 @@ fn the_comment_is_the_first_doc_line_above_the_component() {
     let comment = component_comment(&long).unwrap();
     assert_eq!(comment.chars().count(), 120);
     assert!(comment.ends_with('…'), "{comment}");
-    for starter in ["kicker", "chip", "card", "steps"] {
+    for starter in ["kicker", "chip", "card", "steps", "bignumber", "quote", "timeline", "compare", "progress"] {
         let path = format!("{}/../../fixtures/components/components/{starter}.rs", env!("CARGO_MANIFEST_DIR"));
-        assert!(component_comment(&std::fs::read_to_string(path).unwrap()).is_some(), "{starter}");
+        let source = std::fs::read_to_string(path).unwrap();
+        let comment = component_comment(&source).unwrap();
+        assert!(comment.ends_with('.'), "{starter} says what it is in one short sentence: {comment}");
+        let tag = slides_components::component_tag(&source).unwrap();
+        let example = stagepack_studio::library::component_example(&source, &tag).unwrap_or_else(|| panic!("{starter} has an example"));
+        assert!(example.size().is_some(), "{starter}");
+        assert!(!example.attrs.is_empty() || example.body.is_some_and(|body| !body.is_empty()), "{starter}");
     }
 }
 
@@ -210,13 +237,13 @@ fn the_library_builds_its_own_and_not_imports() {
 
     let outcome = build_library(&library, &compile);
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
-    assert_eq!(sorted(outcome.built), ["Card", "Chip", "Kicker", "Steps"]);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(sorted(outcome.built), ["BigNumber", "Card", "Chip", "Compare", "Kicker", "Progress", "Quote", "Steps", "Timeline"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
     assert_eq!(library.entry("Badge").unwrap().state, ComponentState::NeedsBuilding);
     assert!(library.entry("Badge").unwrap().imported);
     // Built, they aren't built again, and Badge still waits to be asked.
     assert!(build_library(&library, &compile).built.is_empty());
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
 
     let outcome = build_imported(&library, &compile, "Badge", &slides_components::source_hash(BADGE.as_bytes()));
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
@@ -366,7 +393,7 @@ fn a_failed_build_is_a_problem_and_the_rest_build() {
     std::fs::write(&kicker, source).unwrap();
     let (compile, _) = fake_compiler();
     let outcome = build_library(&library, &compile);
-    assert_eq!(sorted(outcome.built), ["Card", "Chip", "Steps"]);
+    assert_eq!(sorted(outcome.built), ["BigNumber", "Card", "Chip", "Compare", "Progress", "Quote", "Steps", "Timeline"]);
     assert_eq!(outcome.problems.len(), 1, "{:?}", outcome.problems);
     assert_eq!(outcome.problems[0].file, "components/kicker.rs");
     assert_eq!(library.entry("Kicker").unwrap().state, ComponentState::NeedsBuilding);
@@ -492,7 +519,7 @@ fn with_no_compiler_the_starters_wait(cx: &mut TestAppContext) {
     let root = cx.read(|cx| typing.view.read(cx).library(cx).expect("a library").root().to_path_buf());
     assert_eq!(root, app.path().join(LIBRARY_FOLDER));
     let shown = entries_shown(&typing, cx);
-    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown.len(), 9, "{shown:?}");
     assert!(shown.iter().all(|(_, state)| *state == ComponentState::NeedsBuilding), "{shown:?}");
     cx.read(|cx| {
         let view = typing.view.read(cx);
@@ -513,7 +540,7 @@ fn every_window_shares_the_library_and_sees_it_built(cx: &mut TestAppContext) {
         })
     });
     first.settle(cx);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
     assert!(entries_shown(&first, cx).iter().all(|(_, state)| *state == ComponentState::UpToDate));
 
     // A second window opens none of its own.
@@ -534,7 +561,7 @@ fn every_window_shares_the_library_and_sees_it_built(cx: &mut TestAppContext) {
     cx.update(workspace_view::library_changed_soon);
     cx.executor().advance_clock(workspace_view::RELOAD_DELAY);
     first.settle(cx);
-    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(calls.load(Ordering::SeqCst), 10);
     for typing in [&first, &second] {
         let entry = cx.read(|cx| typing.view.read(cx).library_entries(cx).iter().find(|entry| entry.tag == "Kicker").cloned().unwrap());
         assert_eq!(entry.state, ComponentState::UpToDate);
@@ -581,7 +608,7 @@ fn a_library_given_for_a_test_is_built_with_the_windows_compiler(cx: &mut TestAp
         })
     });
     typing.settle(cx);
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
     assert!(entries_shown(&typing, cx).iter().all(|(_, state)| *state == ComponentState::UpToDate));
 }
 
@@ -655,9 +682,9 @@ fn building_the_library_scans_it_once_or_twice() {
     let (compile, calls) = fake_compiler();
     let before = library.scans_for_test();
     let outcome = build_library(&library, &compile);
-    assert_eq!(outcome.built.len(), 5, "{:?}", outcome.problems);
-    assert_eq!(calls.load(Ordering::SeqCst), 5);
-    assert!(library.scans_for_test() - before <= 2, "{} scans to build 5", library.scans_for_test() - before);
+    assert_eq!(outcome.built.len(), 10, "{:?}", outcome.problems);
+    assert_eq!(calls.load(Ordering::SeqCst), 10);
+    assert!(library.scans_for_test() - before <= 2, "{} scans to build 10", library.scans_for_test() - before);
 }
 
 #[cfg(unix)]
