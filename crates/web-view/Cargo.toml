@@ -17,11 +17,13 @@ crate-type = ["cdylib"]
 wry = "=0.58.2"
 
 # What wry needs from its program on Linux: GTK started and its events run, and the X11 window under
-# the page, so a click can give it the keys. All three come with wry; none adds a build.
+# the page, so a click can give it the keys. And WebKitGTK itself, for a picture of the page. All
+# four come with wry; none adds a build.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "=0.19.0"
 gdkx11 = "=0.19.0"
 x11-dl = "=2.21.0"
+webkit2gtk = "=3.1.0"
 
 [target.'cfg(windows)'.dependencies]
 # Whether the page has the keyboard.

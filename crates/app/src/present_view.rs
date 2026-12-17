@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use slides_engine::{BUTTON_ON_NOTHING, ButtonLayer, Enter, LayerTiming, MapAction, MapAim, MapLayerRef, MapOn, ModelLayer, Moment, Rect, TerminalLayer, Transition, VideoLayer, map_aim, read_map_action};
@@ -36,7 +37,7 @@ pub const INTERACTIVE_HOVER_ID: &str = "interactive-hover";
 pub use crate::interactive::{MAX_EVENTS, PressedIn, RENDER_EVERY, StateStore};
 
 mod pages;
-pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_NO_ENGINE_WINDOWS, WEB_SAYS_ID, WEB_STARTING, wait_pages_ended, web_failed, web_timed_out, web_view_problem};
+pub use pages::{WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_NO_ENGINE, WEB_NO_ENGINE_WINDOWS, WEB_PICTURE_FAILED, WEB_PICTURE_ID, WEB_PICTURE_KEEP, WEB_PICTURE_KEPT, WEB_PICTURE_TAKING, WEB_SAYS_ID, WEB_STARTING, wait_pages_ended, web_failed, web_timed_out, web_view_problem};
 #[cfg(feature = "test-hooks")]
 pub use pages::{FakePage, FakeSurfaces};
 #[cfg(feature = "test-hooks")]
@@ -2371,6 +2372,23 @@ impl Render for PresenterView {
         let outline = hovered.and_then(|thing| hover_outline(&self.current, &document, &thing, cx));
         let current = self.current.clone();
         let pages = self.show.update(cx, |show, cx| show.page_boxes(&current, true, cx));
+        // Only while rehearsing: a show before an audience changes nothing in the talk.
+        let picture = self.rehearsing.then(|| self.show.read(cx).picture_button()).flatten().map(|(label, ready)| {
+            let show = self.show.downgrade();
+            div()
+                // The show keeps the keyboard.
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(
+                    Button::new(WEB_PICTURE_ID)
+                        .outline()
+                        .label(label)
+                        .tooltip("Put a picture of the page as it is now in the talk: the editor, PDF and PowerPoint show it, and the show until the page answers")
+                        .disabled(!ready)
+                        .on_click(move |_, _, cx| {
+                            show.update(cx, |show, cx| show.keep_page_pictures(cx)).ok();
+                        }),
+                )
+        });
 
         let slide_and_figures = v_flex()
             .flex_1()
@@ -2400,6 +2418,7 @@ impl Render for PresenterView {
                     .w_full()
                     .justify_between()
                     .child(readout(TIMER_ID, clock_text(elapsed)))
+                    .children(picture)
                     .child(readout(COUNTER_ID, counter)),
             );
         let next = div()

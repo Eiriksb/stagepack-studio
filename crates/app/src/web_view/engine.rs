@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::num::NonZeroU64;
 use std::sync::OnceLock;
 
-use super::{PaneBox, WebSurface, WebViewError};
+use super::{PagePicture, PaneBox, WebSurface, WebViewError};
 
 /// The environment variable that names the engine library, for tests and for those who keep it
 /// elsewhere. A shipped build ignores it.
@@ -25,10 +25,13 @@ pub const ENGINE_NAME: &str = if cfg!(windows) {
 };
 
 /// The version of the library's functions this app calls; crates/web-view's `SWV_ABI_VERSION`.
-const ABI_VERSION: u32 = 3;
+const ABI_VERSION: u32 = 4;
 /// The library's answers from `swv_open` (crates/web-view's `SWV_*`).
 const SWV_OK: i32 = 0;
 const SWV_NO_ENGINE: i32 = 1;
+/// And from `swv_picture`.
+const SWV_PICTURE_WAITING: i32 = 1;
+const SWV_PICTURE_READY: i32 = 2;
 
 /// A box in the window, in logical pixels: crates/web-view's `SwvBox`.
 #[repr(C)]
@@ -66,6 +69,8 @@ type SetVisibleFn = unsafe extern "C" fn(u64, u8);
 type ViewFn = unsafe extern "C" fn(u64);
 type HasFocusFn = unsafe extern "C" fn(u64) -> u8;
 type LoadFn = unsafe extern "C" fn(u64, *const u8, usize);
+type AskPictureFn = unsafe extern "C" fn(u64) -> u8;
+type PictureFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut u32, *mut u32) -> i32;
 type PumpFn = unsafe extern "C" fn();
 type CountFn = unsafe extern "C" fn() -> usize;
 
@@ -79,6 +84,8 @@ pub(super) struct Engine {
     release_focus: ViewFn,
     has_focus: HasFocusFn,
     load: LoadFn,
+    ask_picture: AskPictureFn,
+    picture: PictureFn,
     close: ViewFn,
     pump: PumpFn,
     open_count: CountFn,
@@ -158,6 +165,8 @@ fn load_at(path: &Path) -> Result<Engine, WebViewError> {
         release_focus: symbol!(c"swv_release_focus", ViewFn),
         has_focus: symbol!(c"swv_has_focus", HasFocusFn),
         load: symbol!(c"swv_load", LoadFn),
+        ask_picture: symbol!(c"swv_ask_picture", AskPictureFn),
+        picture: symbol!(c"swv_picture", PictureFn),
         close: symbol!(c"swv_close", ViewFn),
         pump: symbol!(c"swv_pump", PumpFn),
         open_count: symbol!(c"swv_open_count", CountFn),
@@ -253,6 +262,27 @@ impl WebSurface for EngineSurface {
 
     fn load(&mut self, url: &str) {
         unsafe { (self.engine.load)(self.view.get(), url.as_ptr(), url.len()) }
+    }
+
+    fn ask_picture(&mut self) -> bool {
+        unsafe { (self.engine.ask_picture)(self.view.get()) != 0 }
+    }
+
+    fn picture(&mut self) -> PagePicture {
+        let (mut w, mut h) = (0, 0);
+        // Its size first; then the picture itself, which the library lets go of.
+        match unsafe { (self.engine.picture)(self.view.get(), std::ptr::null_mut(), 0, &mut w, &mut h) } {
+            SWV_PICTURE_WAITING => PagePicture::Waiting,
+            SWV_PICTURE_READY => {
+                let mut rgba = vec![0; w as usize * h as usize * 4];
+                // SAFETY: `rgba`'s length is passed with it.
+                match unsafe { (self.engine.picture)(self.view.get(), rgba.as_mut_ptr(), rgba.len(), &mut w, &mut h) } {
+                    SWV_PICTURE_READY => PagePicture::Ready { w, h, rgba },
+                    _ => PagePicture::None,
+                }
+            }
+            _ => PagePicture::None,
+        }
     }
 }
 

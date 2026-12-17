@@ -18,7 +18,7 @@ mod engine;
 mod registry;
 
 /// The version of the functions below. The app refuses a library with another.
-pub const SWV_ABI_VERSION: u32 = 3;
+pub const SWV_ABI_VERSION: u32 = 4;
 
 /// [`swv_open`] made a view.
 pub const SWV_OK: i32 = 0;
@@ -26,6 +26,15 @@ pub const SWV_OK: i32 = 0;
 pub const SWV_NO_ENGINE: i32 = 1;
 /// The engine is there but the view couldn't be made; the reason is in the error buffer.
 pub const SWV_FAILED: i32 = 2;
+
+/// [`swv_picture`]: no picture was asked for, or this system's engine can't take one.
+pub const SWV_PICTURE_NONE: i32 = 0;
+/// [`swv_picture`]: it's still being taken.
+pub const SWV_PICTURE_WAITING: i32 = 1;
+/// [`swv_picture`]: it's there, of the size given.
+pub const SWV_PICTURE_READY: i32 = 2;
+/// [`swv_picture`]: it couldn't be taken.
+pub const SWV_PICTURE_FAILED: i32 = 3;
 
 /// A box in the window, in logical pixels.
 #[repr(C)]
@@ -200,6 +209,60 @@ pub unsafe extern "C" fn swv_load(id: u64, url: *const u8, url_len: usize) {
     let _ = (id, url);
 }
 
+/// Starts taking a picture of what the page shows, in place of one asked for before; [`swv_picture`]
+/// says when it's there, once [`swv_pump`] has run the engine's events. The view has to be showing.
+/// Answers 1 if it was started, and 0 where this can't be done: for a view that isn't open, and on
+/// Windows (since version 4).
+#[unsafe(no_mangle)]
+pub extern "C" fn swv_ask_picture(id: u64) -> u8 {
+    #[cfg(target_os = "linux")]
+    return u8::from(with_view(id, engine::View::ask_picture).unwrap_or(false));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        0
+    }
+}
+
+/// How the picture asked for is getting on, as one of the `SWV_PICTURE_*`. One that's ready has its
+/// size, in pixels, in `*w` and `*h`; if `buf` holds it whole (`w * h * 4` bytes), it's written
+/// there, as red, green, blue and alpha, row by row from the top, and let go of. One that failed is
+/// let go of too (since version 4).
+///
+/// # Safety
+/// `w` and `h` are writable; `buf` is null or points at `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn swv_picture(id: u64, buf: *mut u8, cap: usize, w: *mut u32, h: *mut u32) -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        with_view(id, |view| {
+            let answer = match view.picture() {
+                None => return SWV_PICTURE_NONE,
+                Some(None) => return SWV_PICTURE_WAITING,
+                Some(Some(Err(_))) => SWV_PICTURE_FAILED,
+                Some(Some(Ok(picture))) => {
+                    // SAFETY: the caller's promise.
+                    unsafe { (*w, *h) = (picture.w, picture.h) };
+                    if buf.is_null() || cap < picture.rgba.len() {
+                        return SWV_PICTURE_READY;
+                    }
+                    // SAFETY: the caller's promise, and it fits.
+                    unsafe { std::ptr::copy_nonoverlapping(picture.rgba.as_ptr(), buf, picture.rgba.len()) };
+                    SWV_PICTURE_READY
+                }
+            };
+            view.forget_picture();
+            answer
+        })
+        .unwrap_or(SWV_PICTURE_NONE)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, buf, cap, w, h);
+        SWV_PICTURE_NONE
+    }
+}
+
 /// Destroys the view, and makes sure its window is gone from the screen before returning.
 #[unsafe(no_mangle)]
 pub extern "C" fn swv_close(id: u64) {
@@ -244,6 +307,10 @@ mod tests {
             let url = "http://127.0.0.1:8765/";
             // SAFETY: a live string and its length.
             unsafe { swv_load(id, url.as_ptr(), url.len()) };
+            assert_eq!(swv_ask_picture(id), 0);
+            let (mut w, mut h) = (0, 0);
+            // SAFETY: no buffer, and two locals.
+            assert_eq!(unsafe { swv_picture(id, std::ptr::null_mut(), 0, &mut w, &mut h) }, SWV_PICTURE_NONE);
             swv_close(id);
             swv_close(id);
         }

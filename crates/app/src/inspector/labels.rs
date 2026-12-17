@@ -99,7 +99,7 @@ const BUILT_INS: [(&str, &[Setting]); 11] = [
             ("run", "Starts it with", "A command that starts what serves the page, such as `make up`. The owner of the talk is asked first, each time it's a new command, before anything runs. Give a `poster` alongside it."),
             ("stop", "Stops it with", "A command that stops what `run` started, when the show ends. The owner of the talk is asked first, with `run`, each time it's a new command."),
             ("wait", "Wait (seconds)", "How long to wait for the page to answer, from 1 to 600. It is 90 if left out."),
-            ("poster", "Still picture", "A picture of the page, shown until the page answers, and in the PDF and PowerPoint exports. Without one, the box shows the address."),
+            ("poster", "Still picture", "A picture of the page, shown until the page answers, and in the PDF and PowerPoint exports. Without one, the box shows the address. On Linux, “Keep a still picture” in the Presenter window of a rehearsal makes one."),
         ],
     ),
 ];

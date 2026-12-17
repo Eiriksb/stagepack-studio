@@ -8221,6 +8221,7 @@ dependencies = [
  "gdkx11",
  "gtk",
  "slides-engine",
+ "webkit2gtk",
  "windows-sys 0.61.2",
  "wry",
  "x11-dl",

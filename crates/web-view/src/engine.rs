@@ -102,6 +102,8 @@ pub(crate) fn open(
         view: Some(view),
         _context: context,
         visible: true,
+        #[cfg(target_os = "linux")]
+        picture: None,
     };
     view.set_zoom(scale, zoom);
     Ok(VIEWS.with(|views| views.borrow_mut().insert(view)))
@@ -168,6 +170,9 @@ pub(crate) struct View {
     #[cfg(target_os = "linux")]
     x11: Option<linux::X11Focus>,
     visible: bool,
+    /// The picture asked for, filled in by the engine while `pump` runs.
+    #[cfg(target_os = "linux")]
+    picture: Option<linux::Asked>,
 }
 
 impl View {
@@ -242,6 +247,25 @@ impl View {
                 !focused.is_null() && (focused == container || IsChild(container, focused) != 0)
             }
         }
+    }
+
+    /// Starts taking a picture of what the page shows. Says whether it was started.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn ask_picture(&mut self) -> bool {
+        let Some(view) = self.view.as_ref().filter(|_| self.visible) else { return false };
+        self.picture = Some(linux::ask_picture(view));
+        true
+    }
+
+    /// The picture asked for, if one was: `Some(None)` while it's being taken.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn picture(&self) -> Option<Option<Result<linux::Picture, String>>> {
+        self.picture.as_ref().map(|asked| asked.borrow().clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn forget_picture(&mut self) {
+        self.picture = None;
     }
 
     pub(crate) fn load(&mut self, url: &str) {
@@ -404,6 +428,65 @@ mod linux {
         f64::from(view.webview().scale_factor().max(1))
     }
 
+    /// A picture of a page: its size in pixels, and red, green, blue and alpha for each, row by row.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Picture {
+        pub(crate) w: u32,
+        pub(crate) h: u32,
+        pub(crate) rgba: Rc<[u8]>,
+    }
+
+    /// A picture asked for: nothing in it until the engine has answered.
+    pub(crate) type Asked = Rc<std::cell::RefCell<Option<Result<Picture, String>>>>;
+
+    /// Asks WebKit for a picture of what `view` shows.
+    pub(super) fn ask_picture(view: &wry::WebView) -> Asked {
+        use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt as _};
+        let asked = Asked::default();
+        let answer = asked.clone();
+        view.webview().snapshot(SnapshotRegion::Visible, SnapshotOptions::empty(), gtk::gio::Cancellable::NONE, move |taken| {
+            let picture = taken.map_err(|e| e.to_string()).and_then(|surface| picture_of(surface).map_err(|e| e.to_string()));
+            if let Err(why) = &picture {
+                eprintln!("stagepack-web-view: no picture of the page: {why}");
+            }
+            *answer.borrow_mut() = Some(picture);
+        });
+        asked
+    }
+
+    /// The pixels of `surface`, an image, over white where it's see-through.
+    pub(super) fn picture_of(surface: gtk::cairo::Surface) -> Result<Picture, Box<dyn std::error::Error>> {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        let image = ImageSurface::try_from(surface).map_err(|_| "the engine's picture isn't an image")?;
+        let (w, h) = (image.width(), image.height());
+        if w < 1 || h < 1 {
+            return Err("the engine's picture is empty".into());
+        }
+        // Drawn onto one of our own, whatever the engine's is made of, pixel for pixel.
+        image.set_device_scale(1., 1.);
+        let mut flat = ImageSurface::create(Format::Rgb24, w, h)?;
+        {
+            let on = Context::new(&flat)?;
+            on.set_source_rgb(1., 1., 1.);
+            on.paint()?;
+            on.set_source_surface(&image, 0., 0.)?;
+            on.paint()?;
+        }
+        flat.flush();
+        let stride = usize::try_from(flat.stride())?;
+        let (w, h) = (u32::try_from(w)?, u32::try_from(h)?);
+        let row = w as usize * 4;
+        let data = flat.data()?;
+        let mut rgba = Vec::with_capacity(row * h as usize);
+        for line in data.chunks(stride).take(h as usize) {
+            for pixel in line[..row].as_chunks::<4>().0 {
+                let [_, r, g, b] = u32::from_ne_bytes(*pixel).to_be_bytes();
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        Ok(Picture { w, h, rgba: rgba.into() })
+    }
+
     /// The X11 window `wry` made for the page, for handing it the keyboard, asking whether it has
     /// it, and handing it back to the app's window. X gives keys to the window with the input
     /// focus, and only a window manager or the program sets that, so a click in the page sets it
@@ -494,6 +577,30 @@ mod linux {
 mod tests {
     use super::webview2_code;
     use crate::{SWV_FAILED, SWV_NO_ENGINE};
+
+    /// Cairo's images need no display.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_picture_keeps_its_pixels_whatever_its_scale_and_is_white_where_see_through() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        // Odd, so that rows may be padded.
+        let image = ImageSurface::create(Format::ARgb32, 3, 2).unwrap();
+        {
+            let on = Context::new(&image).unwrap();
+            on.set_source_rgb(1., 0., 0.);
+            on.rectangle(0., 0., 1., 1.);
+            on.fill().unwrap();
+            on.set_source_rgb(0., 0., 1.);
+            on.rectangle(2., 1., 1., 1.);
+            on.fill().unwrap();
+        }
+        // As on a screen of twice the pixels.
+        image.set_device_scale(2., 2.);
+        let picture = super::linux::picture_of((*image).clone()).unwrap();
+        assert_eq!((picture.w, picture.h), (3, 2));
+        let (red, blue, white) = ([255, 0, 0, 255], [0, 0, 255, 255], [255; 4]);
+        assert_eq!(*picture.rgba, [red, white, white, white, white, blue].concat());
+    }
 
     #[test]
     fn only_a_missing_webview2_runtime_is_a_missing_engine() {

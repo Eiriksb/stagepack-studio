@@ -1112,6 +1112,16 @@ impl Document {
         Ok(path)
     }
 
+    /// Keeps `png`, a picture of the live web page whose tag is at `source` on slide `slide`, as a
+    /// file of the talk, and sets the tag's `poster` to it, as [`Self::keep_terminal_recording`]
+    /// keeps a recording. Returns its path.
+    pub fn keep_page_picture(&mut self, slide: usize, source: std::ops::Range<usize>, png: Vec<u8>) -> Result<String, InsertFailed> {
+        let thing = crate::selection::Selected { slide, source };
+        let path = self.add_file(FileKind::Picture, "web-page", png).map_err(InsertFailed::File)?;
+        self.set_attr_of(&thing, "poster", Some(&path)).map_err(InsertFailed::Edit)?;
+        Ok(path)
+    }
+
     /// The talk's fonts, to draw with on another thread, as a recording played is.
     pub fn fonts_seed(&mut self) -> slides_engine::FontsSeed {
         self.deck.fonts_mut().seed()

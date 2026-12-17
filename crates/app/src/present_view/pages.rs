@@ -23,7 +23,7 @@ use crate::interactive::{InteractiveKind, InteractiveThing};
 use crate::live_terminal::{RunAnswer, RunPermissions, SessionYes, ask_web_to_run};
 use crate::live_web::{PageState, WebRuns};
 use crate::slide_canvas::{KEYS_FRAME_WIDTH, SLIDE_WIDTH, SlideCanvas};
-use crate::web_view::{self, PaneBox, WebSurface, WebViewError, zoom_for};
+use crate::web_view::{self, PagePicture, PaneBox, WebSurface, WebViewError, zoom_for};
 
 /// What a page's box says while it waits for its page to answer.
 pub const WEB_STARTING: &str = "Starting…";
@@ -42,6 +42,18 @@ pub const WEB_SAYS_ID: &str = "web-says";
 pub const WEB_KEYS_FRAME_ID: &str = "web-keys-frame";
 /// [`WEB_KEYS_HINT`], under the page.
 pub const WEB_HINT_ID: &str = "web-keys-hint";
+
+/// The presenter's button, while rehearsing, that keeps a picture of the page on the slide.
+pub const WEB_PICTURE_ID: &str = "web-picture";
+/// What the button says: before, while the picture is taken, and once it's in the talk.
+pub const WEB_PICTURE_KEEP: &str = "Keep a still picture";
+pub const WEB_PICTURE_TAKING: &str = "Taking the picture…";
+pub const WEB_PICTURE_KEPT: &str = "Still picture kept";
+/// What the button says when the engine gave no picture; pressed again, it tries again.
+pub const WEB_PICTURE_FAILED: &str = "No picture came: try again";
+
+/// How long the engine is given to take a picture of a page.
+const PICTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// How often what serves the pages is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
@@ -103,6 +115,47 @@ enum Hint {
     Done,
 }
 
+/// How the pictures last asked for, of the pages of one slide, are getting on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keeping {
+    Taking,
+    Kept,
+    Failed,
+}
+
+/// The pictures asked for of the pages of the talk's slide `slide`.
+struct Pictures {
+    slide: usize,
+    since: Instant,
+    /// The layers, with their addresses, whose pictures the engine is still taking.
+    waiting: Vec<(usize, String)>,
+    /// How many are there and being written as files.
+    writing: usize,
+    failed: bool,
+}
+
+impl Pictures {
+    fn now(&self) -> Keeping {
+        if !self.waiting.is_empty() || self.writing > 0 {
+            Keeping::Taking
+        } else if self.failed {
+            Keeping::Failed
+        } else {
+            Keeping::Kept
+        }
+    }
+}
+
+/// A page's picture as the engine gave it.
+struct Taken {
+    slide: usize,
+    layer: usize,
+    src: String,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
+
 /// A show's web pages: what serves them, and their views.
 pub(crate) struct ShowPages {
     web: Option<WebRuns>,
@@ -121,6 +174,7 @@ pub(crate) struct ShowPages {
     /// Whether the pages are answered for, and wait to begin until the pages of the shows ended
     /// before have ended: a service the last show is still stopping isn't this show's "already up".
     begin_due: bool,
+    pictures: Option<Pictures>,
     looking: Option<Task<()>>,
     #[cfg(feature = "test-hooks")]
     fakes: Option<FakeSurfaces>,
@@ -138,6 +192,7 @@ impl ShowPages {
             data: None,
             question_due: false,
             begin_due: false,
+            pictures: None,
             looking: None,
             #[cfg(feature = "test-hooks")]
             fakes: NEXT_FAKES.with(|next| next.borrow_mut().take()),
@@ -185,6 +240,62 @@ impl ShowPages {
     /// on it give it the keys.
     pub(crate) fn shows(&self, layer: usize) -> bool {
         self.here.and_then(|slide| self.pages.get(&(slide, layer))).is_some_and(|slot| slot.shown && slot.surface.is_some())
+    }
+
+    /// Asks for a picture of every page that shows on the slide placed last.
+    fn ask_pictures(&mut self, now: Instant) {
+        let Some(slide) = self.here else { return };
+        let (mut waiting, mut failed) = (Vec::new(), false);
+        for (key, slot) in &mut self.pages {
+            let Some(surface) = slot.surface.as_mut().filter(|_| key.0 == slide && slot.shown) else { continue };
+            if surface.ask_picture() {
+                waiting.push((key.1, slot.src.clone()));
+            } else {
+                failed = true;
+            }
+        }
+        if failed || !waiting.is_empty() {
+            self.pictures = Some(Pictures { slide, since: now, waiting, writing: 0, failed });
+        }
+    }
+
+    /// The pictures that have come since the last look. Any that didn't, or not in time, are given
+    /// up. Says whether what the button says may have changed.
+    fn pictures_taken(&mut self, now: Instant) -> (Vec<Taken>, bool) {
+        let Some(pictures) = self.pictures.as_mut().filter(|pictures| !pictures.waiting.is_empty()) else { return (Vec::new(), false) };
+        let before = pictures.waiting.len();
+        let late = now.saturating_duration_since(pictures.since) >= PICTURE_WAIT;
+        let mut taken = Vec::new();
+        for (layer, src) in std::mem::take(&mut pictures.waiting) {
+            let slot = self.pages.get_mut(&(pictures.slide, layer)).filter(|slot| slot.src == src);
+            match slot.and_then(|slot| slot.surface.as_mut()).map_or(PagePicture::None, |surface| surface.picture()) {
+                PagePicture::Waiting if !late => pictures.waiting.push((layer, src)),
+                PagePicture::Waiting | PagePicture::None => pictures.failed = true,
+                PagePicture::Ready { w, h, rgba } => {
+                    pictures.writing += 1;
+                    taken.push(Taken { slide: pictures.slide, layer, src, w, h, rgba });
+                }
+            }
+        }
+        let changed = pictures.waiting.len() != before;
+        (taken, changed)
+    }
+
+    /// What the button that keeps a picture says now, and whether it can be pressed: `None` when no
+    /// page shows on the slide, or none can be taken on this computer.
+    fn picture_button(&self) -> Option<(&'static str, bool)> {
+        let here = self.here?;
+        let showing = self.pages.iter().any(|(key, slot)| key.0 == here && slot.shown && slot.surface.is_some());
+        if !web_view::TAKES_PICTURES || !showing {
+            return None;
+        }
+        Some(match self.pictures.as_ref().map(|pictures| (pictures.slide == here, pictures.now())) {
+            // One at a time, wherever it's of.
+            Some((_, Keeping::Taking)) => (WEB_PICTURE_TAKING, false),
+            Some((true, Keeping::Kept)) => (WEB_PICTURE_KEPT, true),
+            Some((true, Keeping::Failed)) => (WEB_PICTURE_FAILED, true),
+            _ => (WEB_PICTURE_KEEP, true),
+        })
     }
 
     /// Gives the page of layer `layer`, on the slide placed last, the keys, if it shows.
@@ -415,6 +526,13 @@ fn data_folder() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// The picture of `w` by `h` pixels `rgba`, none of them see-through, as a PNG.
+fn png_of(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut picture = slides_engine::Pixmap::new(w, h).filter(|picture| picture.data().len() == rgba.len()).ok_or("it came empty")?;
+    picture.data_mut().copy_from_slice(rgba);
+    picture.encode_png().map_err(|why| why.to_string())
+}
+
 /// What one page's box has over it.
 struct BoxSays {
     rect: Rect,
@@ -523,6 +641,7 @@ impl Presentation {
                     if show.pages.look(now) {
                         cx.notify();
                     }
+                    show.take_in_pictures(now, cx);
                     // A question that couldn't be put is put once no other is open.
                     if show.pages.question_due && !show.ended && !show.ask_pending && !show.question_showing(cx) {
                         show.ask_pages(cx);
@@ -662,6 +781,74 @@ impl Presentation {
         draw_boxes(canvas.read(cx), boxes, accent)
     }
 
+    /// What the button that keeps a picture of the page says, and whether it can be pressed, if
+    /// it's to be there.
+    pub(super) fn picture_button(&self) -> Option<(&'static str, bool)> {
+        self.pages.picture_button().filter(|_| !self.ended)
+    }
+
+    /// The button pressed: a picture of each page that shows is asked for. The show's look takes it
+    /// in once it's there.
+    pub(super) fn keep_page_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.picture_button().is_some_and(|(_, ready)| ready) {
+            self.pages.ask_pictures(cx.background_executor().now());
+            cx.notify();
+        }
+    }
+
+    /// Writes the pictures that have come as files, off the window's thread, and then puts each in
+    /// the talk.
+    fn take_in_pictures(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let (taken, changed) = self.pages.pictures_taken(now);
+        for Taken { slide, layer, src, w, h, rgba } in taken {
+            let written = cx.background_executor().spawn(async move { png_of(w, h, &rgba) });
+            cx.spawn(async move |show, cx| {
+                let written = written.await;
+                show.update(cx, |show, cx| {
+                    let kept = written.and_then(|png| show.keep_picture(slide, layer, &src, png, cx));
+                    if let Some(pictures) = &mut show.pages.pictures {
+                        pictures.writing = pictures.writing.saturating_sub(1);
+                        pictures.failed |= kept.is_err();
+                    }
+                    show.tell(
+                        match kept {
+                            Ok(path) => format!("The picture of the page is in the talk as {path}."),
+                            Err(why) => format!("The picture of the page couldn't be kept: {why}"),
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Puts `png` in the talk as the still of the page at `src`, layer `layer` of the talk's slide
+    /// `slide`, as one step Undo takes back. The talk may have changed since the picture was asked
+    /// for: the page is looked for as it is now. Returns the picture's path.
+    fn keep_picture(&mut self, slide: usize, layer: usize, src: &str, png: Vec<u8>, cx: &mut Context<Self>) -> Result<String, String> {
+        let moment = self.moment_at(self.session.place(), 0.);
+        let kept = self.document.update(cx, |document, cx| {
+            let webs = document.web_layers_at(slide, moment);
+            let source = webs.into_iter().find(|web| web.layer == layer && web.on.src == src).and_then(|web| web.source);
+            let source = source.ok_or("the page isn't on its slide any more")?;
+            let kept = document.keep_page_picture(slide, source, png).map_err(|why| why.to_string());
+            cx.notify();
+            kept
+        });
+        if kept.is_ok()
+            && let Some((workspace, _)) = &self.owner
+        {
+            workspace.update(cx, |workspace, cx| workspace.edited_by_show(cx)).ok();
+        }
+        kept
+    }
+
     /// Whether a page has the keys.
     pub(super) fn page_keys_held(&self) -> bool {
         self.pages.keys_held()
@@ -707,13 +894,14 @@ pub struct FakePage {
     pub layer: usize,
     pub calls: std::rc::Rc<std::cell::RefCell<Vec<web_view::SurfaceCall>>>,
     pub focused: std::rc::Rc<std::cell::Cell<bool>>,
+    pub picture: std::rc::Rc<std::cell::RefCell<PagePicture>>,
 }
 
 #[cfg(feature = "test-hooks")]
 impl FakeSurfaces {
     fn make(&self, (slide, layer): (usize, usize)) -> Box<dyn WebSurface> {
         let surface = web_view::FakeSurface::new();
-        self.0.borrow_mut().push(FakePage { slide, layer, calls: surface.calls.clone(), focused: surface.focused.clone() });
+        self.0.borrow_mut().push(FakePage { slide, layer, calls: surface.calls.clone(), focused: surface.focused.clone(), picture: surface.picture.clone() });
         Box::new(surface)
     }
 

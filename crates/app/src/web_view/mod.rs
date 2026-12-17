@@ -43,6 +43,27 @@ pub trait WebSurface {
     fn has_focus(&self) -> bool;
     /// Opens `url` in the page.
     fn load(&mut self, url: &str);
+    /// Starts taking a picture of what the page shows, which has to be showing; [`WebSurface::picture`]
+    /// says when it's there. Says whether it was started.
+    fn ask_picture(&mut self) -> bool;
+    /// How the picture asked for is getting on. One that's there is handed over once.
+    fn picture(&mut self) -> PagePicture;
+}
+
+/// Whether a picture of a page can be taken on this system: the engine library takes one with
+/// WebKitGTK, and not yet with WebView2.
+pub const TAKES_PICTURES: bool = cfg!(target_os = "linux");
+
+/// A picture asked for of a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PagePicture {
+    /// None was asked for, or it couldn't be taken.
+    #[default]
+    None,
+    /// It's being taken.
+    Waiting,
+    /// Its size in pixels, and red, green, blue and alpha for each, row by row from the top.
+    Ready { w: u32, h: u32, rgba: Vec<u8> },
 }
 
 /// Why no page could be shown.
@@ -119,6 +140,7 @@ pub enum SurfaceCall {
     Focus,
     ReleaseFocus,
     Load(String),
+    AskPicture,
     /// It was dropped.
     Closed,
 }
@@ -131,6 +153,8 @@ pub enum SurfaceCall {
 pub struct FakeSurface {
     pub calls: std::rc::Rc<std::cell::RefCell<Vec<SurfaceCall>>>,
     pub focused: std::rc::Rc<std::cell::Cell<bool>>,
+    /// What it answers of a picture asked for; its test sets it.
+    pub picture: std::rc::Rc<std::cell::RefCell<PagePicture>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -171,6 +195,20 @@ impl WebSurface for FakeSurface {
 
     fn load(&mut self, url: &str) {
         self.calls.borrow_mut().push(SurfaceCall::Load(url.to_string()));
+    }
+
+    fn ask_picture(&mut self) -> bool {
+        *self.picture.borrow_mut() = PagePicture::Waiting;
+        self.calls.borrow_mut().push(SurfaceCall::AskPicture);
+        true
+    }
+
+    fn picture(&mut self) -> PagePicture {
+        let now = self.picture.borrow().clone();
+        if now != PagePicture::Waiting {
+            *self.picture.borrow_mut() = PagePicture::None;
+        }
+        now
     }
 }
 

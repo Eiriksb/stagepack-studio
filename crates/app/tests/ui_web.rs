@@ -27,10 +27,10 @@ use slides_engine::Fonts;
 use stagepack_studio::document::Document;
 use stagepack_studio::live_terminal::{RUN_ASK_ID, RUN_LINE_ID, RUN_NO_ID, RUN_YES_ID, RunPermissions};
 use stagepack_studio::present_view::{
-    COUNTER_ID, FakeSurfaces, Presentation, wait_pages_ended, WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_SAYS_ID, WEB_STARTING, start_show,
+    COUNTER_ID, FakeSurfaces, Presentation, wait_pages_ended, WEB_HINT_ID, WEB_KEYS_FRAME_ID, WEB_KEYS_HINT, WEB_LIVE_ELSEWHERE, WEB_PICTURE_FAILED, WEB_PICTURE_ID, WEB_PICTURE_KEEP, WEB_PICTURE_KEPT, WEB_PICTURE_TAKING, WEB_SAYS_ID, WEB_STARTING, start_show,
 };
 use stagepack_studio::slide_canvas::SlideCanvas;
-use stagepack_studio::web_view::{PaneBox, SurfaceCall};
+use stagepack_studio::web_view::{PagePicture, PaneBox, SurfaceCall};
 use stagepack_studio::workspace_view;
 
 /// Where the page's box is on its slide, in slide units.
@@ -104,6 +104,18 @@ impl Show {
     fn until_shown(&self, cx: &mut TestAppContext) {
         let shown = self.until(cx, 10, |show, _| show.first_calls().last() == Some(&SurfaceCall::SetVisible(true)));
         assert!(shown, "the page shows: {:?}", self.first_calls());
+    }
+
+    /// Waits for the file at `path` to be written, with the show ended.
+    #[cfg(target_os = "linux")]
+    fn until_saved(&self, cx: &mut TestAppContext, path: &Path) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !path.is_file() && Instant::now() < end {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(25));
+            cx.executor().advance_clock(Duration::from_millis(250));
+        }
+        path.is_file()
     }
 
     /// What the first page's view made was asked to do.
@@ -366,6 +378,72 @@ fn the_presenter_window_says_live_on_the_audience_screen(cx: &mut TestAppContext
     assert_eq!(show.says(cx, show.presenter), vec![WEB_LIVE_ELSEWHERE.to_string()]);
     assert!(show.says(cx, show.audience).is_empty(), "the live page says nothing over itself");
     assert_eq!(show.fakes.pages().len(), 1, "the presenter's window has no view of its own");
+    show.end(cx);
+}
+
+/// What the button that keeps a picture says, if it's there.
+fn picture_button(show: &Show, cx: &mut TestAppContext) -> Option<String> {
+    cx.update_window(show.presenter, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(WEB_PICTURE_ID).and_then(|button| button.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn a_picture_of_the_page_is_kept_in_the_talk_as_one_step(cx: &mut TestAppContext) {
+    let page = Server::start(|_| ok("a page"));
+    set_up(cx);
+    let scratch = tempfile::tempdir().unwrap();
+    let source = format!("# One\n\n---\n\n{}\n\n---\n\n# Three\n", web(&format!("src=\"{}\"", page.url("/"))));
+    let typing = typing::open(cx, &source);
+    let show = rehearse_from(&typing, cx, RunPermissions::load(scratch.path().join("terminal-permissions.json")));
+    assert_eq!(picture_button(&show, cx), None, "there's no page on this slide");
+    show.key(cx, "right");
+    show.until_shown(cx);
+    assert_eq!(picture_button(&show, cx).as_deref(), Some(WEB_PICTURE_KEEP));
+
+    click(cx, show.presenter, WEB_PICTURE_ID);
+    assert!(show.first_calls().contains(&SurfaceCall::AskPicture), "{:?}", show.first_calls());
+    assert_eq!(picture_button(&show, cx).as_deref(), Some(WEB_PICTURE_TAKING));
+    assert_eq!(typing.source(cx), source, "nothing changes until it's there");
+
+    // The picture comes with the show on another slide already: it's still that page's.
+    show.key(cx, "right");
+    *show.fakes.pages()[0].picture.borrow_mut() = PagePicture::Ready { w: 2, h: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+    assert!(show.until(cx, 5, |_, cx| typing.source(cx) != source), "the picture is put in the talk");
+    let kept = typing.source(cx);
+    assert!(kept.contains("poster=\"assets/web-page.png\""), "{kept}");
+    show.key(cx, "left");
+    assert_eq!(picture_button(&show, cx).as_deref(), Some(WEB_PICTURE_KEPT));
+    assert_eq!(loads(&show.first_calls()), 1, "the page went on as it was: {:?}", show.first_calls());
+    show.end(cx);
+
+    // It's the picture taken, and saved with the talk.
+    typing.press(cx, "ctrl-s");
+    let png = typing.file.parent().unwrap().join("assets/web-page.png");
+    assert!(show.until_saved(cx, &png), "saved as {}", png.display());
+    let picture = image::open(&png).unwrap().to_rgb8();
+    assert_eq!(picture.dimensions(), (2, 1));
+    assert_eq!(picture.into_raw(), [255, 0, 0, 0, 0, 255]);
+
+    typing.press(cx, "ctrl-z");
+    assert_eq!(typing.source(cx), source, "one step takes it back");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn a_picture_that_does_not_come_says_so_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let page = Server::start(|_| ok("a page"));
+    let show = rehearse(cx, &format!("{}\n", web(&format!("src=\"{}\"", page.url("/")))));
+    show.until_shown(cx);
+    click(cx, show.presenter, WEB_PICTURE_ID);
+    // The engine never answers.
+    assert!(show.until(cx, 10, |show, cx| picture_button(show, cx).as_deref() == Some(WEB_PICTURE_FAILED)), "it's given up");
+    click(cx, show.presenter, WEB_PICTURE_ID);
+    assert_eq!(picture_button(&show, cx).as_deref(), Some(WEB_PICTURE_TAKING));
+    assert_eq!(show.counter(cx), "1 / 1");
     show.end(cx);
 }
 

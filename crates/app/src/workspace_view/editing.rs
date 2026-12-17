@@ -223,6 +223,11 @@ impl WorkspaceView {
         self.show_slide(cx);
     }
 
+    /// Shows the talk as a show of it changed it.
+    pub(crate) fn edited_by_show(&mut self, cx: &mut Context<Self>) {
+        self.edited(cx);
+    }
+
     pub(super) fn add_slide(&mut self, layout: &str, cx: &mut Context<Self>) {
         self.edit(|document| document.add_slide(layout), cx);
     }
