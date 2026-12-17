@@ -293,7 +293,7 @@ The first sentence of the comment above `#[component]` is what the Insert tab's 
 /// One number, large, with a few words under it.
 ///
 /// For example:
-/// <BigNumber value="87%" label="of teams ship every week" w="640" h="340" />
+/// <BigNumber value="87%" label="of teams ship every week" w="640" h="380" />
 #[component]
 ```
 

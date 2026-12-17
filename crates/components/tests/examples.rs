@@ -283,6 +283,19 @@ fn every_example_builds_and_runs() {
                 assert_ne!(render(&component, case, 0, 0.0).element, output.element);
             }
             "Callout" => assert!(component.schema().children),
+            "BigNumber" => {
+                // The number grows with the width of its tag, at any width, with no height given.
+                let size_at = |width: f32| {
+                    let drawn = render_at(&component, case, width).element;
+                    let sizes = every(&drawn).into_iter().filter_map(|element| match element {
+                        Element::Text { text, size, .. } if text == "87%" => *size,
+                        _ => None,
+                    });
+                    sizes.max_by(f32::total_cmp).expect("the number has a size")
+                };
+                let sizes = [200.0, 400.0, 640.0, 1200.0].map(size_at);
+                assert!(sizes.windows(2).all(|pair| pair[0] < pair[1]), "{sizes:?}");
+            }
             "Kicker" | "Chip" | "Card" | "Steps" | "Flow" | "Compare" | "Timeline" | "Quote" => {
                 assert!(component.schema().children, "{file}");
                 assert!(!output.stepped && !output.animated, "{file}");
