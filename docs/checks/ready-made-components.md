@@ -26,3 +26,5 @@ The nine were also drawn with their own examples, by `check` and `picture`, and 
 ## The last run
 
 Clippy ok; the app's unit tests, every test file that uses the list or the library, and the components step with the compiler ok. The full quick suite hadn't been run on this change when it was committed.
+
+It was run afterwards, on 057947e (2026-12-17). Clippy and the packaging step ok. In the workspace step six tests failed, all by running past a time limit: `a_big_talk_is_checked_quickly`, `a_picture_of_a_model_ends_cleanly_and_soon`, `a_component_placing_its_content_many_times_shows_a_box`, `a_guest_that_loops_while_loading_is_stopped`, `a_models_still_is_drawn_at_its_view` and `pictures_are_drawn_off_the_windows_thread_and_stop_with_the_session`. The first failed the same way in the components step. Each passed when the script ran it again alone. So there hasn't been one run with everything passing. The packaging tests that stage the app and the release timing step were skipped, as `--quick` does.
