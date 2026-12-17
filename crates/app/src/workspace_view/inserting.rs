@@ -140,6 +140,25 @@ impl WorkspaceView {
         self.ribbon.update(cx, |ribbon, cx| ribbon.change_web_page(thing, values, window, cx));
     }
 
+    /// Puts the live terminal `chosen` in the Terminal tool's panel on the slide, or makes the one
+    /// being changed run what was chosen, as one step.
+    pub(super) fn use_live_terminal(&mut self, chosen: &crate::live_terminal_tool::LiveTerminalChosen, cx: &mut Context<Self>) {
+        match &chosen.change {
+            Some(thing) => self.edit(|document| document.set_attrs_of(thing, &[("run", Some(chosen.run.as_str()))]), cx),
+            None => self.edit(|document| document.insert_live_terminal(&chosen.run), cx),
+        };
+    }
+
+    /// Opens the Terminal tool's panel to change the terminal selected, if one is.
+    pub(super) fn change_live_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else { return };
+        let document = document.read(cx);
+        let Some(thing) = document.selected().cloned() else { return };
+        let Some(tag) = slides_format::find_tag(document.talk(), thing.slide, &thing.source).filter(|tag| tag.name == "Terminal") else { return };
+        let run = tag.attr("run").unwrap_or_default().to_string();
+        self.ribbon.update(cx, |ribbon, cx| ribbon.change_live_terminal(thing, run, window, cx));
+    }
+
     /// Asks for pictures in the system's dialog, and puts each on the slide.
     pub(super) fn ask_for_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {

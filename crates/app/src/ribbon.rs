@@ -21,6 +21,7 @@ use crate::layout_picker::{SetLayout, layout_tiles};
 use crate::palette::ComponentList;
 use crate::table_tools::{self, TableGrid};
 use crate::text_tools::TextTools;
+use crate::live_terminal_tool::LiveTerminalTool;
 use crate::web_page_tool::WebPageTool;
 use crate::workspace_view::{
     AddSlide, DeleteSlide, DuplicateSlide, KEY_CONTEXT, NewSlide, Present, Redo, Rehearse, Save,
@@ -136,6 +137,8 @@ pub struct Ribbon {
     component_list: Entity<ComponentList>,
     /// What the Insert tab's Web page tool opens.
     web_page: Entity<WebPageTool>,
+    /// What the Insert tab's Terminal tool opens.
+    live_terminal: Entity<LiveTerminalTool>,
     /// The slide's keyboard, which the Arrange menu gives back once it closes.
     slide_focus: FocusHandle,
     /// What holds the Animate tab's tools: the keyboard can go there, as to a menu they open,
@@ -152,6 +155,7 @@ pub struct Ribbon {
     _grid_changed: Subscription,
     _list_changed: Subscription,
     _web_page_changed: Subscription,
+    _live_terminal_changed: Subscription,
 }
 
 impl Ribbon {
@@ -159,7 +163,7 @@ impl Ribbon {
         document: Option<Entity<Document>>,
         clipboard_tools: Entity<ClipboardTools>,
         text_tools: Entity<TextTools>,
-        (icon_picker, web_page): (Entity<IconPicker>, Entity<WebPageTool>),
+        (icon_picker, web_page, live_terminal): (Entity<IconPicker>, Entity<WebPageTool>, Entity<LiveTerminalTool>),
         slide_focus: FocusHandle,
         panels: Panels,
         cx: &mut Context<Self>,
@@ -174,6 +178,7 @@ impl Ribbon {
         let component_list = cx.new(|cx| ComponentList::new(document.clone(), cx));
         let list_changed = cx.observe(&component_list, |_, _, cx| cx.notify());
         let web_page_changed = cx.observe(&web_page, |_, _, cx| cx.notify());
+        let live_terminal_changed = cx.observe(&live_terminal, |_, _, cx| cx.notify());
         Ribbon {
             document,
             clipboard_tools,
@@ -182,6 +187,7 @@ impl Ribbon {
             table_grid,
             component_list,
             web_page,
+            live_terminal,
             slide_focus,
             animate_focus: cx.focus_handle(),
             tab: RibbonTab::default(),
@@ -193,6 +199,7 @@ impl Ribbon {
             _grid_changed: grid_changed,
             _list_changed: list_changed,
             _web_page_changed: web_page_changed,
+            _live_terminal_changed: live_terminal_changed,
         }
     }
 
@@ -217,6 +224,20 @@ impl Ribbon {
         self.scroll.set_offset(Point::default());
         self.web_page.update(cx, |panel, cx| panel.open_to_change(thing, values, window, cx));
         cx.notify();
+    }
+
+    /// Shows the Insert tab, and the Terminal tool's panel on it to change what `thing` runs.
+    pub fn change_live_terminal(&mut self, thing: Selected, run: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = RibbonTab::Insert;
+        // The tool is near the row's start, which the panel hangs from.
+        self.scroll.set_offset(Point::default());
+        self.live_terminal.update(cx, |panel, cx| panel.open_to_change(thing, run, window, cx));
+        cx.notify();
+    }
+
+    /// The panel the Insert tab's Terminal tool opens.
+    pub fn live_terminal(&self) -> &Entity<LiveTerminalTool> {
+        &self.live_terminal
     }
 
     /// The panel the Insert tab's Web page tool opens.
@@ -613,7 +634,7 @@ impl Render for Ribbon {
             RibbonTab::SlideShow => self.slide_show(cx),
             RibbonTab::View => self.view(cx),
             RibbonTab::Insert => {
-                crate::insert_tools::insert_tab(self.document.is_some(), &self.icon_picker, &self.table_grid, &self.component_list, &self.web_page, cx)
+                crate::insert_tools::insert_tab(self.document.is_some(), &self.icon_picker, &self.table_grid, &self.component_list, (&self.web_page, &self.live_terminal), cx)
             }
             RibbonTab::Animate => {
                 let here = self.document.as_ref().map(|document| document.update(cx, |document, _| document.animate_here())).unwrap_or_default();

@@ -247,38 +247,11 @@ impl WebPageTool {
 
     /// The ways found, each a row that picks it.
     fn way_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (muted, border, chosen, hover, radius) =
-            (cx.theme().muted_foreground, cx.theme().border, cx.theme().primary, cx.theme().accent, cx.theme().radius);
-        self.ways()
-            .iter()
-            .enumerate()
-            .map(|(index, way)| {
-                let on = self.picked == Some(index);
-                let name = SharedString::from(if index == 0 { format!("{} (suggested)", way.title) } else { way.title.clone() });
-                v_flex()
-                    .id(way_id(index))
-                    .test_support()
-                    .aria_label(name.clone())
-                    .px_2()
-                    .py_1()
-                    .border_1()
-                    .border_color(if on { chosen } else { border })
-                    .rounded(radius)
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .text_sm()
-                            .child(name)
-                            .child(div().text_xs().text_color(muted).child(SharedString::from(way.from.clone()))),
-                    )
-                    .when(!way.about.is_empty(), |row| row.child(div().text_xs().text_color(muted).child(SharedString::from(way.about.clone()))))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick(index, window, cx)))
-                    .into_any_element()
-            })
-            .collect()
+        let rows = self.ways().iter().enumerate().map(|(index, way)| {
+            let pick = cx.listener(move |this, _: &ClickEvent, window, cx| this.pick(index, window, cx));
+            way_row(way_id(index), way, index == 0, self.picked == Some(index), pick, cx)
+        });
+        rows.collect()
     }
 
     /// What to say under the fields: what's in the way, then what to know.
@@ -305,13 +278,41 @@ impl WebPageTool {
     }
 }
 
+/// The row for `way` in a list of the ways found: the `first` is suggested, and one is `picked`.
+pub(crate) fn way_row(id: SharedString, way: &Way, first: bool, picked: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
+    let name = SharedString::from(if first { format!("{} (suggested)", way.title) } else { way.title.clone() });
+    v_flex()
+        .id(id)
+        .test_support()
+        .aria_label(name.clone())
+        .px_2()
+        .py_1()
+        .border_1()
+        .border_color(if picked { cx.theme().primary } else { cx.theme().border })
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .hover(move |row| row.bg(hover))
+        .child(
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .text_sm()
+                .child(name)
+                .child(div().text_xs().text_color(muted).child(SharedString::from(way.from.clone()))),
+        )
+        .when(!way.about.is_empty(), |row| row.child(div().text_xs().text_color(muted).child(SharedString::from(way.about.clone()))))
+        .on_click(on_click)
+        .into_any_element()
+}
+
 /// Whether `program` is on this computer.
-fn here(program: &str) -> bool {
+pub(crate) fn here(program: &str) -> bool {
     resolve_program(program, None::<&Path>, std::env::var_os("PATH").as_deref()).is_ok()
 }
 
 /// The program containers are run with here: Docker, unless there's only Podman.
-fn engine() -> &'static str {
+pub(crate) fn engine() -> &'static str {
     if !here("docker") && here("podman") { "podman" } else { "docker" }
 }
 

@@ -123,6 +123,14 @@ impl Document {
         self.insert_sized(insert::INSERT_WEB_PAGE, slides_engine::WEB_TAG, &attrs, insert::WEB_PAGE_SIZE, None)
     }
 
+    /// Puts a live terminal that runs `run` on the current slide, as [`Self::insert_sized`] does.
+    pub fn insert_live_terminal(&mut self, run: &str) -> Result<Vec<usize>, EditRefused> {
+        let (cols, rows) = insert::LIVE_SCREEN;
+        let (cols, rows) = (cols.to_string(), rows.to_string());
+        let attrs = [("run", run), ("cols", cols.as_str()), ("rows", rows.as_str())];
+        self.insert_sized(insert::INSERT_LIVE_TERMINAL, "Terminal", &attrs, insert::terminal_size(insert::LIVE_SCREEN), None)
+    }
+
     /// Starts typing in a new text box on the current slide, which isn't written until something
     /// is typed in it: the first character typed writes it, with that character, as one step
     /// named "Insert text box". Till then it's nothing of the talk's: no change, no step, nothing

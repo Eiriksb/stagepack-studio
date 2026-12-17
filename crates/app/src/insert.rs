@@ -37,6 +37,10 @@ pub const INSERT_MAP: &str = "Insert map";
 pub const INSERT_TERMINAL: &str = "Insert terminal recording";
 pub const INSERT_BUTTON: &str = "Insert button";
 pub const INSERT_WEB_PAGE: &str = "Insert web page";
+pub const INSERT_LIVE_TERMINAL: &str = "Insert live terminal";
+
+/// The columns and rows of a new live terminal: few enough to be read from the back of a room.
+pub const LIVE_SCREEN: (u16, u16) = (80, 24);
 
 /// The size of a new web page: large enough to be used, with the slide's heading above it.
 pub const WEB_PAGE_SIZE: (f32, f32) = (1600.0, 800.0);

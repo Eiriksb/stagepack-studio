@@ -1,5 +1,5 @@
-//! How a project could be started for a live web page: the ways found by reading its Makefile,
-//! compose file and Dockerfile. Nothing is run to find out, neither the project's nor Docker, and
+//! How a project could be started for a live web page, or used in a live terminal: the ways found
+//! by reading its Makefile, compose file and Dockerfile. Nothing is run to find out, neither the project's nor Docker, and
 //! what's found is only a suggestion: it's shown, can be changed, and is asked about as any
 //! `run` is before it runs.
 
@@ -16,10 +16,18 @@ const MOST_WAYS: usize = 8;
 const GUESSED_PORT: u16 = 8080;
 
 pub const NOTHING_FOUND: &str = "There's no Makefile, compose file or Dockerfile here that starts something. You can still write the address and the command yourself.";
+pub const NOTHING_TO_RUN: &str = "There's no Makefile, compose file or Dockerfile here to suggest a command from. You can still write it yourself.";
 pub const CANT_WRITE: &str = "This project's path has a character a command can't hold, such as a quote. Rename or move the folder.";
 pub const NO_SHELL: &str = "A Dockerfile on its own can't be started on Windows yet. Add a compose file beside it.";
 
-/// One way to start a project.
+/// What the ways are for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Page,
+    Terminal,
+}
+
+/// One way to start a project, or to use it in a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Way {
     /// What it is, as `make up`.
@@ -75,6 +83,31 @@ fn kind_of(name: &str) -> Option<Kind> {
 /// only one read. `engine` is the program containers are run with, `docker` or `podman`. Paths
 /// inside `talk`, the talk's folder, are written from there, so they move with the talk.
 pub fn look_at(path: &Path, talk: Option<&Path>, engine: &'static str) -> Found {
+    look(path, talk, engine, For::Page, NOTHING_FOUND)
+}
+
+/// What could be run in a live terminal from the project at `path`, as [`look_at`] looks at it: a
+/// shell in each of its containers, what they say, its Makefile's own, and last, for a folder, a
+/// shell there, which is the program `shell`. These ways have no address, no stop and no wait.
+pub fn look_for_terminal(path: &Path, talk: Option<&Path>, engine: &'static str, shell: &str) -> Found {
+    let mut found = look(path, talk, engine, For::Terminal, NOTHING_TO_RUN);
+    // Containers first: they're what a project is usually shown by.
+    found.ways.sort_by_key(|way| way.program == "make");
+    if cfg!(unix) && path.is_dir() {
+        let inside = talk.and_then(|talk| path.strip_prefix(talk).ok());
+        let way = inside.unwrap_or(path).to_str().filter(|root| !root.is_empty()).map(|root| {
+            let run = format!("sh -c \"cd \\\"$1\\\" && exec {shell}\" sh {}", word(root));
+            terminal_way("Shell in the project's folder".to_string(), root, String::new(), run, "sh")
+        });
+        if let Some(way) = way.filter(|way| command_ok(&way.run)) {
+            found.ways.truncate(MOST_WAYS - 1);
+            found.ways.push(way);
+        }
+    }
+    found
+}
+
+fn look(path: &Path, talk: Option<&Path>, engine: &'static str, wanted: For, nothing: &'static str) -> Found {
     let mut ways = Vec::new();
     let mut note = None;
     if path.is_file() {
@@ -85,17 +118,17 @@ pub fn look_at(path: &Path, talk: Option<&Path>, engine: &'static str) -> Found 
         let kind = kind_of(&name).or((lower.ends_with(".yaml") || lower.ends_with(".yml")).then_some(Kind::Compose));
         if let Some(kind) = kind {
             let root = if kind == Kind::Docker { context_of(project) } else { project };
-            read_one(path, kind, root, talk, engine, &mut ways, &mut note);
+            read_one(path, kind, root, (talk, engine, wanted), &mut ways, &mut note);
         }
     } else {
         let (files, folders) = listed(path);
         for (file, kind) in files {
-            read_one(&file, kind, path, talk, engine, &mut ways, &mut note);
+            read_one(&file, kind, path, (talk, engine, wanted), &mut ways, &mut note);
         }
         for folder in folders {
             for (file, kind) in listed(&folder).0 {
                 let root = if kind == Kind::Docker { context_of(&folder) } else { &folder };
-                read_one(&file, kind, root, talk, engine, &mut ways, &mut note);
+                read_one(&file, kind, root, (talk, engine, wanted), &mut ways, &mut note);
             }
         }
     }
@@ -106,7 +139,7 @@ pub fn look_at(path: &Path, talk: Option<&Path>, engine: &'static str) -> Found 
     }
     ways.truncate(MOST_WAYS);
     if ways.is_empty() && note.is_none() {
-        note = Some(NOTHING_FOUND);
+        note = Some(nothing);
     }
     Found { ways, note }
 }
@@ -147,7 +180,7 @@ fn listed(folder: &Path) -> (Vec<(PathBuf, Kind)>, Vec<PathBuf>) {
     (files, folders)
 }
 
-fn read_one(file: &Path, kind: Kind, root: &Path, talk: Option<&Path>, engine: &'static str, ways: &mut Vec<Way>, note: &mut Option<&'static str>) {
+fn read_one(file: &Path, kind: Kind, root: &Path, (talk, engine, wanted): (Option<&Path>, &'static str, For), ways: &mut Vec<Way>, note: &mut Option<&'static str>) {
     let mut bytes = Vec::new();
     if std::fs::File::open(file).and_then(|opened| opened.take(MOST_BYTES).read_to_end(&mut bytes)).is_err() {
         return;
@@ -167,13 +200,18 @@ fn read_one(file: &Path, kind: Kind, root: &Path, talk: Option<&Path>, engine: &
         _ => file_word.clone(),
     };
     match kind {
+        Kind::Make if wanted == For::Terminal => make_terminals(&text, &root_word, &from, ways),
         Kind::Make => make_ways(&text, &root_word, &from, ways),
+        Kind::Compose if wanted == For::Terminal => compose_terminals(&text, &file_word, &from, engine, ways),
         Kind::Compose => compose_ways(&text, &file_word, &from, engine, ways),
         Kind::Docker if cfg!(windows) => *note = Some(NO_SHELL),
         Kind::Docker => {
             let project = std::path::absolute(root).ok();
             let name = project.as_deref().and_then(Path::file_name).map(|name| slug(&name.to_string_lossy())).unwrap_or_default();
-            ways.push(docker_way(&text, &file_word, &root_word, &from, &name, engine));
+            match wanted {
+                For::Page => ways.push(docker_way(&text, &file_word, &root_word, &from, &name, engine)),
+                For::Terminal => docker_terminals(&file_word, &root_word, &from, &name, engine, ways),
+            }
         }
     }
 }
@@ -351,6 +389,68 @@ fn compose_ways(text: &str, file: &str, from: &str, engine: &'static str, ways: 
     }
 }
 
+/// A way to use a project in a terminal: it has no page, and ends with the terminal.
+fn terminal_way(title: String, from: &str, about: String, run: String, program: &'static str) -> Way {
+    Way { title, from: from.to_string(), about, address: None, run, stop: None, wait: 0, program }
+}
+
+/// The targets of a Makefile that are worth watching, or typing into, in a terminal.
+fn make_terminals(text: &str, root: &str, from: &str, ways: &mut Vec<Way>) {
+    let rules = text.lines().filter(|line| !line.starts_with(['\t', '#', ' '])).filter_map(|line| {
+        let (names, rest) = line.split_once(':')?;
+        (!rest.starts_with('=') && !names.contains('=')).then_some((names, rest))
+    });
+    let targets: Vec<(&str, &str)> =
+        rules.flat_map(|(names, rest)| names.split_whitespace().map(move |name| (name, rest.split_once("## ").map_or("", |(_, about)| about)))).collect();
+    let root = word(root);
+    for name in ["shell", "bash", "console", "repl", "demo", "logs", "run"] {
+        if let Some((_, about)) = targets.iter().find(|(target, _)| *target == name) {
+            ways.push(terminal_way(format!("make {name}"), from, short(about), format!("make -C {root} {name}"), "make"));
+        }
+    }
+}
+
+/// A shell in each service of a compose file, then what they all say. Each waits until there's
+/// something to join, as a web page on the same talk may still be starting it.
+fn compose_terminals(text: &str, file: &str, from: &str, engine: &'static str, ways: &mut Vec<Way>) {
+    let file = word(file);
+    let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let mut any = false;
+    for Service { name, .. } in services(text).into_iter().filter(|service| !service.profiled && plain(&service.name)) {
+        any = true;
+        let run = if cfg!(windows) {
+            format!("{engine} compose -f {file} exec {name} sh")
+        } else {
+            let compose = format!("{engine} compose -f \\\"$1\\\"");
+            format!("sh -c \"echo Waiting for {name} to start; until {compose} exec -T {name} true 2>/dev/null; do sleep 1; done; exec {compose} exec {name} sh\" sh {file}")
+        };
+        ways.push(terminal_way(format!("Shell inside {name}"), from, "Joins it once it's running, such as from a web page in this talk".to_string(), run, engine));
+    }
+    if any {
+        let run = if cfg!(windows) {
+            format!("{engine} compose -f {file} logs -f --tail 50")
+        } else {
+            // It ends at once while nothing is running yet, so it's asked again.
+            format!("sh -c \"while :; do {engine} compose -f \\\"$1\\\" logs -f --tail 50; sleep 2; done\" sh {file}")
+        };
+        ways.push(terminal_way("What the containers say".to_string(), from, "Follows their logs".to_string(), run, engine));
+    }
+}
+
+/// A shell in a container of its own built from a Dockerfile, and one in the container a web page
+/// made from the same Dockerfile ([`docker_way`]) runs in.
+fn docker_terminals(file: &str, root: &str, from: &str, project: &str, engine: &'static str, ways: &mut Vec<Way>) {
+    let (image, own) = (format!("stagepack-{project}"), format!("stagepack-{project}-shell"));
+    // The container can outlive the program that started it, so it's taken away as this ends.
+    let script = format!(
+        "{engine} build -t {image} -f \\\"$1\\\" \\\"$2\\\"; end() {{ {engine} rm -f {own} >/dev/null 2>&1; }}; trap end EXIT; trap exit HUP TERM; {engine} run --rm -it --init --pull=never --name {own} --entrypoint sh {image}"
+    );
+    let run = format!("sh -c \"{script}\" sh {} {}", word(file), word(root));
+    ways.push(terminal_way("Shell in a new container".to_string(), from, "Builds the image, then opens a shell in it".to_string(), run, engine));
+    let run = format!("sh -c \"echo Waiting for {image} to start; until {engine} exec {image} true 2>/dev/null; do sleep 1; done; exec {engine} exec -it {image} sh\"");
+    ways.push(terminal_way("Shell inside its web page's container".to_string(), from, "For a talk that shows this project as a web page too".to_string(), run, engine));
+}
+
 /// A Dockerfile built and run, on the port it exposes.
 fn docker_way(text: &str, file: &str, root: &str, from: &str, project: &str, engine: &'static str) -> Way {
     let mut exposed = text.lines().filter_map(|line| {
@@ -509,5 +609,66 @@ mod tests {
         for name in ["it's here", "two  spaces"] {
             assert_eq!(look_at(&folder.path().join(name), None, "docker"), Found { ways: Vec::new(), note: Some(CANT_WRITE) }, "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_is_offered_a_shell_in_each_container_then_the_makefiles_own() {
+        let folder = project(&[
+            ("Makefile", "SHELL := bash\nup:\nshell: ## Open a prompt\nlogs:\n"),
+            ("compose.yaml", "services:\n  web:\n    image: x\n  db:\n    image: y\n  odd$name:\n    image: z\n  extra:\n    profiles: [a]\n"),
+        ]);
+        let found = look_for_terminal(folder.path(), None, "docker", "bash");
+        let titles: Vec<_> = found.ways.iter().map(|way| way.title.as_str()).collect();
+        assert_eq!(titles, ["Shell inside web", "Shell inside db", "What the containers say", "make shell", "make logs", "Shell in the project's folder"]);
+        assert_eq!(found.ways[3].about, "Open a prompt");
+        assert!(found.ways.iter().all(|way| command_ok(&way.run) && way.stop.is_none() && way.address.is_none()));
+        // The talk's own folder is where a terminal opens anyway.
+        let here = look_for_terminal(folder.path(), Some(folder.path()), "docker", "bash");
+        assert_eq!(here.ways.last().unwrap().title, "make logs");
+        let file = look_for_terminal(&folder.path().join("compose.yaml"), None, "docker", "bash");
+        assert_eq!(file.ways.len(), 3, "a file picked by hand is the only one read");
+    }
+
+    /// Runs `way`'s command for real with `docker` standing in for Docker, and says what it was
+    /// asked, a line for each time.
+    #[cfg(unix)]
+    fn asked_of(way: &Way, docker: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = project(&[("bin/docker", &format!("#!/bin/sh\necho \"$@\" >> \"$LOG\"\n{docker}\n")), ("bin/sleep", "#!/bin/sh\n")]);
+        for name in ["docker", "sleep"] {
+            std::fs::set_permissions(folder.path().join("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let log = folder.path().join("log");
+        let words = slides_terminal::split_command(&way.run).unwrap();
+        std::process::Command::new("/bin/sh").args(&words[1..]).env("PATH", folder.path().join("bin")).env("LOG", &log).status().unwrap();
+        std::fs::read_to_string(log).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_in_a_service_waits_for_it_to_run() {
+        let folder = project(&[("my $app/compose.yaml", "services:\n  web:\n    image: x\n")]);
+        let file = folder.path().join("my $app/compose.yaml");
+        let found = look_for_terminal(&file, None, "docker", "bash");
+        // It isn't running the first time it's asked for.
+        let said = asked_of(&found.ways[0], "[ \"$7\" != true ] || [ -e \"$LOG.asked\" ] || { : > \"$LOG.asked\"; exit 1; }").replace(file.to_str().unwrap(), "FILE");
+        assert_eq!(said, "compose -f FILE exec -T web true\ncompose -f FILE exec -T web true\ncompose -f FILE exec web sh\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dockerfiles_shell_leaves_no_container_behind() {
+        let folder = project(&[("my $app/Dockerfile", "FROM x\n")]);
+        let app = folder.path().join("my $app");
+        let found = look_for_terminal(&app, None, "docker", "bash");
+        let build = "build -t stagepack-my-app -f APP/Dockerfile APP\n";
+        let run = "run --rm -it --init --pull=never --name stagepack-my-app-shell --entrypoint sh stagepack-my-app\n";
+        // Ended as a terminal ends it, with the program that runs the container gone first.
+        for docker in ["", "[ \"$1\" != run ] || kill -TERM $PPID"] {
+            let said = asked_of(&found.ways[0], docker).replace(app.to_str().unwrap(), "APP");
+            assert_eq!(said, format!("{build}{run}rm -f stagepack-my-app-shell\n"), "{docker}");
+        }
+        assert_eq!(asked_of(&found.ways[1], ""), "exec stagepack-my-app true\nexec -it stagepack-my-app sh\n");
     }
 }

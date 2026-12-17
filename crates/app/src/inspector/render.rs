@@ -157,6 +157,13 @@ impl Render for Inspector {
                 .tooltip("Choose a folder, a Dockerfile or a compose file, and see how it can be started")
                 .on_click(|_, window, cx| window.dispatch_action(crate::web_page_tool::ChangeWebPage.boxed_clone(), cx))
         });
+        let runs = (form.shape.tag.as_deref() == Some("Terminal") && matches!(form.target, Subject::Thing(_))).then(|| {
+            Button::new(INSPECTOR_LIVE_TERMINAL_ID)
+                .small()
+                .label("Choose what it runs…")
+                .tooltip("Write a command, or choose a project and see what could be run from it")
+                .on_click(|_, window, cx| window.dispatch_action(crate::live_terminal_tool::ChangeLiveTerminal.boxed_clone(), cx))
+        });
         // An area moved from where its layout has it can be put back.
         let put_back = match &form.target {
             Subject::Area { moved, .. } => Some(
@@ -191,6 +198,7 @@ impl Render for Inspector {
             })
             .children(library_row)
             .children(project)
+            .children(runs)
             .when_some(facts.map(SharedString::from), |this, facts| {
                 this.child(
                     div()

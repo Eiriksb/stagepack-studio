@@ -1,9 +1,9 @@
-//! The Insert tab's tools: Picture, Video, Web page, Model, Map, Terminal recording, the Shapes list, Text box, Button, Icon, Table and Component. What
+//! The Insert tab's tools: Picture, Video, Model, Map, Web page, Terminal, the Shapes list, Text box, Button, Icon, Table and Component. What
 //! they put on the slide is [`crate::insert`]'s and [`crate::document::Document`]'s; the window
 //! does what they ask. Icon opens the [`IconPicker`], whose pick the window hears of, Table the
 //! [`TableGrid`], whose square clicked asks for a table that size, and Component the
 //! [`ComponentList`], whose entry clicked asks for that component. Web page opens the
-//! [`WebPageTool`], which asks for what's chosen in it.
+//! [`WebPageTool`] and Terminal the [`LiveTerminalTool`], which ask for what's chosen in them.
 
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,6 +16,7 @@ use crate::icon_picker::IconPicker;
 use crate::palette::ComponentList;
 use crate::ribbon::group;
 use crate::table_tools::TableGrid;
+use crate::live_terminal_tool::LiveTerminalTool;
 use crate::web_page_tool::WebPageTool;
 
 pub const INSERT_PICTURE_ID: &str = "insert-picture";
@@ -25,7 +26,9 @@ pub const INSERT_VIDEO_ID: &str = "insert-video";
 pub const INSERT_MODEL_ID: &str = "insert-model";
 /// The Map tool, which asks for a map's GeoJSON, GPX or CSV file to put on the slide.
 pub const INSERT_MAP_ID: &str = "insert-map";
-/// The Terminal recording tool, which asks for a terminal recording's file to put on the slide.
+/// The Terminal tool, which opens the panel that puts a live terminal on the slide.
+pub const INSERT_LIVE_TERMINAL_ID: &str = "insert-live-terminal";
+/// The Terminal tool's button that asks for a terminal recording's file to put on the slide.
 pub const INSERT_TERMINAL_ID: &str = "insert-terminal";
 /// The Web page tool, which opens the panel that puts a running page or app on the slide.
 pub const INSERT_WEB_PAGE_ID: &str = "insert-web-page";
@@ -75,7 +78,7 @@ pub fn insert_tab(
     icon_picker: &Entity<IconPicker>,
     table_grid: &Entity<TableGrid>,
     component_list: &Entity<ComponentList>,
-    web_page: &Entity<WebPageTool>,
+    (web_page, live_terminal): (&Entity<WebPageTool>, &Entity<LiveTerminalTool>),
     cx: &App,
 ) -> Vec<AnyElement> {
     let shapes = Button::new(INSERT_SHAPES_ID)
@@ -116,15 +119,10 @@ pub fn insert_tab(
                     .disabled(!has_talk)
                     .on_click(|_, window, cx| window.dispatch_action(InsertMap.boxed_clone(), cx))
                     .into_any_element(),
-                tool(INSERT_TERMINAL_ID, Icons::SquareTerminal, "Recording").accessibility_label("Terminal recording")
-                    .tooltip("Put a recording of a terminal, made by asciinema, on the slide")
-                    .disabled(!has_talk)
-                    .on_click(|_, window, cx| window.dispatch_action(InsertTerminal.boxed_clone(), cx))
-                    .into_any_element(),
             ],
             cx,
         ),
-        group("Live", vec![web_page_tool(has_talk, web_page, cx)], cx),
+        group("Live", vec![web_page_tool(has_talk, web_page, cx), live_terminal_tool(has_talk, live_terminal, cx)], cx),
         group(
             "Shapes",
             vec![
@@ -172,6 +170,23 @@ fn web_page_tool(has_talk: bool, panel: &Entity<WebPageTool>, cx: &App) -> AnyEl
     let focus = panel.read(cx).focus(cx);
     let (opened, shown) = (panel.clone(), panel.clone());
     Popover::new("insert-web-page-panel")
+        .open(panel.read(cx).is_open())
+        .on_open_change(move |open, window, cx| opened.update(cx, |panel, cx| panel.set_open(*open, window, cx)))
+        .track_focus(&focus)
+        .trigger(button)
+        .content(move |_, _, _| shown.clone())
+        .into_any_element()
+}
+
+/// The Terminal tool, which opens `panel` under it.
+fn live_terminal_tool(has_talk: bool, panel: &Entity<LiveTerminalTool>, cx: &App) -> AnyElement {
+    let button = tool(INSERT_LIVE_TERMINAL_ID, Icons::SquareTerminal, "Terminal").tooltip("Put a terminal you can type in while presenting, or a recording of one, on the slide");
+    if !has_talk {
+        return button.disabled(true).into_any_element();
+    }
+    let focus = panel.read(cx).focus(cx);
+    let (opened, shown) = (panel.clone(), panel.clone());
+    Popover::new("insert-live-terminal-panel")
         .open(panel.read(cx).is_open())
         .on_open_change(move |open, window, cx| opened.update(cx, |panel, cx| panel.set_open(*open, window, cx)))
         .track_focus(&focus)

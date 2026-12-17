@@ -997,6 +997,7 @@ fn a_chosen_recording_is_put_on_the_slide(cx: &mut TestAppContext) {
     let typing = keeping_editor(cx, PLAIN_TALK, work.path());
     // The Insert tab has it.
     click_on(&typing, cx, stagepack_studio::ribbon::TAB_INSERT_ID);
+    click_on(&typing, cx, stagepack_studio::insert_tools::INSERT_LIVE_TERMINAL_ID);
     typing.with_window(cx, |window, cx| {
         window.render_frame(cx);
         let tool = window.find(stagepack_studio::insert_tools::INSERT_TERMINAL_ID);

@@ -72,6 +72,8 @@ pub const INSPECTOR_TERMINAL_PROBLEM_ID: &str = "inspector-terminal-problem";
 pub const INSPECTOR_MODEL_VIEWS_ID: &str = "inspector-model-views";
 /// The button that opens the Web page tool's panel for the web page selected.
 pub const INSPECTOR_WEB_PAGE_ID: &str = "inspector-web-page";
+/// The button that opens the Terminal tool's panel to choose what a terminal selected runs.
+pub const INSPECTOR_LIVE_TERMINAL_ID: &str = "inspector-live-terminal";
 /// The button that adds the view a 3D model being turned is shown from to its views.
 pub const INSPECTOR_ADD_VIEW_ID: &str = "inspector-add-view";
 /// The button that takes away a 3D model's views.
